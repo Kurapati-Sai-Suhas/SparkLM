@@ -152,9 +152,10 @@ class Command(BaseCommand):
     # ── reporting ─────────────────────────────────────────────────────
 
     def _payload(self, identity, options, reports, elapsed, queries, peak):
-        languages = {}
+        languages, states = {}, {}
         for report in reports:
             for entry in report.language_readiness:
+                states.setdefault(entry.language, Counter())[entry.state] += 1
                 bucket = languages.setdefault(entry.language, Counter())
                 bucket[f"{entry.verdict}" + (f":{entry.cause}" if entry.cause else "")] += 1
                 if entry.served:
@@ -180,6 +181,12 @@ class Command(BaseCommand):
             "adaptive_eligible": sum(1 for r in reports if r.is_adaptive_eligible),
             "languages": {lang: dict(sorted(c.items()))
                           for lang, c in sorted(languages.items())},
+            # QP-L1: how many questions sit at each pipeline state, per
+            # language, in pipeline order.
+            "language_states": {
+                lang: {state: counts[state]
+                       for state in readiness.LANGUAGE_STATES if counts[state]}
+                for lang, counts in sorted(states.items())},
             "measurements": {"elapsed_seconds": round(elapsed, 1),
                              "queries": queries,
                              "peak_python_bytes": peak},
@@ -188,7 +195,7 @@ class Command(BaseCommand):
 
     def _render(self, payload):
         write = self.stdout.write
-        write(self.style.MIGRATE_HEADING("QUESTION READINESS (QP1) - READ-ONLY"))
+        write(self.style.MIGRATE_HEADING("QUESTION READINESS (QP1 + QP-L1) - READ-ONLY"))
         db = payload["database"]
         write(f"  database {db['database']}  role {db['role']}  production "
               f"{db['is_production']}  read-only role {db['read_only']}")
@@ -214,3 +221,13 @@ class Command(BaseCommand):
         write("\nLanguages")
         for lang, counts in payload["languages"].items():
             write(f"  {lang:11} {counts}")
+        write("\nPer-language pipeline state (QP-L1)")
+        order = list(payload["language_states"])
+        write("  " + "state".ljust(24)
+              + "".join(f"{lang:>12}" for lang in order))
+        for state in readiness.LANGUAGE_STATES:
+            row = [payload["language_states"][lang].get(state, 0)
+                   for lang in order]
+            if any(row):
+                write("  " + state.ljust(24)
+                      + "".join(f"{n:12}" for n in row))

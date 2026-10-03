@@ -118,15 +118,16 @@ def test_a_structural_type_is_not_ready_in_python():
     assert "TreeNode" in result.reason
 
 
-def test_java_with_a_solution_class_is_unknown_not_ready_or_broken():
+def test_java_with_a_bindable_solution_is_decided_ready():
     """
-    Honest verdict: the shape is right and no compiler is available here, so
-    the checker declines to claim more than it can prove.
+    Decided, not UNKNOWN (QP-L1): one public method whose int parameter the
+    v1 harness parses and whose int return it prints. What the harness does
+    with this starter is fixed text, so there is nothing left to guess.
     """
     result = lr.assess_source(JAVA_OK, "java")
 
-    assert result.verdict == lr.UNKNOWN
-    assert result.ready is True          # UNKNOWN is servable
+    assert result.verdict == lr.READY
+    assert result.ready is True
 
 
 def test_javascript_prototype_form_is_accepted():
@@ -359,12 +360,16 @@ def test_java_untyped_starter_is_held_to_the_same_declaration(topic):
 
 
 @pytest.mark.django_db
-def test_v2_keeps_its_unknown_where_the_adapter_builds_the_structure(topic):
-    """No false NOT_READY: v2 builds TreeNode, so the honest answer stays UNKNOWN."""
+def test_v2_is_ready_where_the_adapter_builds_the_structure(topic):
+    """
+    No false NOT_READY: v2 builds TreeNode from the declared kinds, and the
+    JavaScript harness finds the one prototype method, so the decided answer
+    (QP-L1) is READY.
+    """
     question = make_question(topic, 9502, {"python": PY_STRUCTURAL,
                                            "javascript": JS_UNTYPED},
                              contract="v2")
-    assert lr.assess(question, "javascript").verdict == lr.UNKNOWN
+    assert lr.assess(question, "javascript").verdict == lr.READY
 
 
 @pytest.mark.django_db
@@ -382,16 +387,19 @@ def test_an_unsupported_structure_is_refused_under_every_contract(topic):
                          ids=["no-structure", "unannotated", "no-python"])
 def test_no_declaration_means_no_claim(topic, python):
     """
-    UNKNOWN stays UNKNOWN when the Python starter proves nothing: no
-    structure, a structure it never annotates (only execution could tell), or
-    no Python starter at all. Converting those would be a claim without
-    evidence.
+    No STRUCTURAL claim when the Python starter proves nothing: no structure,
+    a structure it never annotates (only execution could tell), or no Python
+    starter at all. Converting those would be a claim without evidence. The
+    harness-level verdict (QP-L1) is still decided: one prototype method of
+    the declared arity is READY.
     """
     boilerplate = {"javascript": JS_UNTYPED}
     if python is not None:
         boilerplate["python"] = python
     question = make_question(topic, 9504, boilerplate)
-    assert lr.assess(question, "javascript").verdict == lr.UNKNOWN
+    result = lr.assess(question, "javascript")
+    assert result.verdict == lr.READY
+    assert result.cause not in lr.STRUCTURAL_CAUSES
 
 
 @pytest.mark.django_db
@@ -416,6 +424,10 @@ def test_self_contained_languages_are_not_held_to_the_declaration(topic):
     assert lr.assess(question, "c").verdict == lr.READY
 
 
-def test_the_source_level_entry_point_is_unchanged():
-    """No question, no declaration to read: a lone JS starter stays UNKNOWN."""
-    assert lr.assess_source(JS_UNTYPED, "javascript", "v1").verdict == lr.UNKNOWN
+def test_the_source_level_entry_point_reads_only_the_starter():
+    """
+    No question, no declaration to read: a lone JS starter is judged by the
+    harness alone — one prototype method, so READY — and never by a
+    structure it cannot see.
+    """
+    assert lr.assess_source(JS_UNTYPED, "javascript", "v1").verdict == lr.READY

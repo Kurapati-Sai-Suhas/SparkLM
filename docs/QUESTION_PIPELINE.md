@@ -15,6 +15,12 @@ python manage.py question_readiness --out readiness.json  # full per-question JS
 The per-question JSON quotes stored inputs inside refusal details, so it is
 grading data: keep `--out` files outside the repository.
 
+**Per language (QP-L1, schema 2).** Every report also carries, for each of the
+five languages the website offers, a pipeline `state` (NOT_SUPPORTED …
+ADAPTIVE_ELIGIBLE) and the blockers holding it there. Java and JavaScript are
+decided — no verdict is UNKNOWN — and C/C++ are judged by their self-contained
+contract. See [LANGUAGE_PIPELINE.md](LANGUAGE_PIPELINE.md).
+
 ## 1. The lifecycle
 
 ```
@@ -78,7 +84,7 @@ Exactly one per question, chosen by deterministic precedence (section 4).
 | C | HUMAN_REVIEW | needs judgement: not authored, malformed suite, input semantics no rule can repair, a wrong-type answer key, a trust invariant broken, awaiting promotion or publication | operator-authored change or decision through an existing command | ADAPTIVE_ELIGIBLE, after human work |
 | D | REFERENCE_REQUIRED | checkable in Python, missing the next trust artifact: reference, oracle evidence, suite expansion or a passing quality approval | `reference_create` -> `reference_review` -> `oracle_execute` -> suite expansion -> `quality_gate` -> `question_approve` -> `question_promote` -> `question_status` | ADAPTIVE_ELIGIBLE |
 | E | CONTRACT_REPAIR | the starter is not ready, a parameter is unannotated, or the inputs bind only under v3/v2 | `remediate_boilerplate`, `declare_signature`, or `remediate_contract` (a contract change is a product decision) | CHECKABLE |
-| F | LANGUAGE_REPAIR | Python is clean, but a SERVED JavaScript/Java harness mis-binds a case | repair that language's starter/contract, or withdraw the language | CHECKABLE (that language) |
+| F | LANGUAGE_REPAIR | Python is clean, but a SERVED JavaScript/Java harness mis-binds a case or cannot print a stored answer (QP-L1) | repair that language's starter/contract, or withdraw the language | CHECKABLE (that language) |
 | G | STRUCTURAL_REPAIR | undeliverable under its contract, with a v2 path (`SAFE_TO_MIGRATE` or blocked by a fixable starter/test contract) | `migrate_contract_v2` (reviewed) | CHECKABLE |
 | H | QUARANTINE | in the quarantine registry, a structure no contract builds, an in-place (`-> None`) method, or an own wrapper the validators cannot model | withhold; nothing until a new contract or a human resolution | AUTHORED |
 | I | DESIGN_FLAWED | no `Solution` method: a design-class question no harness can call | remove from serving, or redesign as authoring | AUTHORED |
@@ -154,7 +160,9 @@ inputs do not bind still shows the trust artifacts it holds.
 | Servable | `coding_views._servable_questions()` |
 | Structurally deliverable | `deliverability.blocker` / `undeliverable_ids` |
 | Language readiness (5 languages; C/C++ self-contained) | `language_readiness.assess` |
-| Case admission, input and answer form | `suite_admission.check_case` |
+| Each harness's binding and printing, per language (QP-L1) | `language_contract` |
+| Case admission, input and answer form, per language | `suite_admission.check_case` |
+| Per-language pipeline state | `question_readiness._language_state` |
 | Suite well-formedness and floor | `hidden_tests.validate_suite`, `is_gradable`, `MIN_HIDDEN_TESTS` |
 | v2 structural path | `migration_readiness.classify` |
 | v1 input repair feasibility | `input_repair.plan` |
@@ -162,7 +170,8 @@ inputs do not bind still shows the trust artifacts it holds.
 | Quality verdict | `question_artifact.QualityOutcome` |
 | Adaptive eligibility | `Question.is_adaptive_eligible`, `adaptive_eligible_for` |
 
-QP1 owns only the stage order and the category precedence.
+QP1 owns only the stage order and the category precedence; QP-L1 adds only
+the per-language state order.
 
 ## 8. Read-only, and how that is enforced
 
@@ -208,3 +217,7 @@ the number of questions. Measured on the production bank (2026-10-01):
 Servable 1,601; adaptive-eligible 6; questions below the 12-case floor among
 the checkable: 606. These numbers are evidence of the day, not targets, and
 nothing in the code depends on them.
+
+After QP-L1 (2026-10-02) the language validators decide what UNKNOWN hid:
+A 6, B 176, C 1,452, D 472, E 492, F 59, G 108, H 96, I 65. The moves and the
+per-language state table are in [LANGUAGE_PIPELINE.md](LANGUAGE_PIPELINE.md#8-baseline-production-read-only-2026-10-02).

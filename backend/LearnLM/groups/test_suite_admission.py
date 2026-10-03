@@ -243,6 +243,26 @@ def test_v1_refuses_an_answer_the_method_cannot_print():
     assert refused(question(PAIR), "3\n4", "seven") == REFLECTION
 
 
+@pytest.mark.parametrize("returns,stdin,never,printed", [
+    # Python prints a list with `json.dumps(...).replace(" ", "")`, so a
+    # stored answer with any space can never match (QP-L1).
+    ("list[int]", "[[4,6]]", "[4, 6]", "[4,6]"),
+    # A float prints its repr: 2.0, never 2.
+    ("float", "[[4,6]]", "5", "5.0"),
+    # A tuple prints its repr, not JSON.
+    ("tuple[int, int]", "[[4,6]]", "[4,6]", "(4, 6)"),
+])
+def test_v1_python_refuses_any_answer_form_it_never_prints(
+        returns, stdin, never, printed):
+    starter = ("class Solution:\n"
+               f"    def f(self, nums: list[int]) -> {returns}:\n        pass\n")
+    refusal = verdicts(question(starter), stdin, never)["python"]
+    assert refusal.refused
+    assert (refusal.stage, refusal.cause) == (sa.STAGE_OUTPUT,
+                                              "OUTPUT_NOT_IN_FORM")
+    assert not verdicts(question(starter), stdin, printed)["python"].refused
+
+
 # ═════════════════════════════════════════════════════════════
 # v2 — structural and not
 # ═════════════════════════════════════════════════════════════

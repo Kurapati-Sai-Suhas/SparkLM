@@ -37,11 +37,13 @@ import types
 from dataclasses import dataclass, field
 
 from common import languages
-from groups import (content_quarantine, deliverability, hidden_tests,
-                    input_repair, language_readiness, migration_readiness,
-                    suite_admission)
+from groups import (content_quarantine, deliverability, execution_contract,
+                    hidden_tests, input_repair, language_contract,
+                    language_readiness, migration_readiness, suite_admission)
+from groups.utils import normalize_output
 
-SCHEMA_VERSION = 1
+#: 2 (QP-L1): every language carries a pipeline `state` and its blockers.
+SCHEMA_VERSION = 2
 
 # ── stages ────────────────────────────────────────────────────────────────
 
@@ -88,6 +90,35 @@ NOT_PUBLISHED = "NOT_PUBLISHED"
 NOT_ADAPTIVE_ELIGIBLE = "NOT_ADAPTIVE_ELIGIBLE"
 QUARANTINED = "QUARANTINED"
 TRUST_INVARIANT_BROKEN = "TRUST_INVARIANT_BROKEN"
+
+# ── per-language pipeline states (QP-L1) ──────────────────────────────────
+#
+# One per language, in pipeline order: a language's state is the FIRST stage
+# it fails, so a later state always means every earlier one holds. The trust
+# states read the stored `trust_state` x `verified_language` — trust in one
+# language never implies trust in another.
+
+NOT_AUTHORED = "NOT_AUTHORED"
+QUARANTINED_STATE = "QUARANTINED"
+NOT_SUPPORTED = "NOT_SUPPORTED"
+STARTER_MISSING = "STARTER_MISSING"
+CONTRACT_INVALID = "CONTRACT_INVALID"
+INPUT_BINDING_INVALID = "INPUT_BINDING_INVALID"
+OUTPUT_INVALID = "OUTPUT_INVALID"
+EXECUTION_INVALID = "EXECUTION_INVALID"
+REFERENCE_MISSING = "REFERENCE_MISSING"
+REFERENCE_INVALID = "REFERENCE_INVALID"
+TEST_SUITE_INVALID = "TEST_SUITE_INVALID"
+TRUST_PENDING = "TRUST_PENDING"
+TRUST_VERIFIED = "TRUST_VERIFIED"
+LANGUAGE_ADAPTIVE_ELIGIBLE = "ADAPTIVE_ELIGIBLE"
+
+LANGUAGE_STATES = (
+    NOT_AUTHORED, QUARANTINED_STATE, NOT_SUPPORTED, STARTER_MISSING,
+    CONTRACT_INVALID, INPUT_BINDING_INVALID, OUTPUT_INVALID,
+    EXECUTION_INVALID, REFERENCE_MISSING, REFERENCE_INVALID,
+    TEST_SUITE_INVALID, TRUST_PENDING, TRUST_VERIFIED,
+    LANGUAGE_ADAPTIVE_ELIGIBLE)
 
 BLOCKER_CODES = (
     NOT_AUTHORED_PLACEHOLDER, NO_HIDDEN_TESTS, STRUCTURAL_UNDELIVERABLE,
@@ -170,6 +201,18 @@ _CONTRACT_LANGUAGE = suite_admission.CONTRACT_LANGUAGE
 class Approval:
     quality_passed: bool
     promoted: bool
+    #: The language of the reference the approval was granted against.
+    language: str = ""
+
+
+@dataclass(frozen=True)
+class OracleRun:
+    """One recorded reference execution, as the per-language ladder reads it."""
+    language: str
+    reference_id: int
+    case_digest: str
+    status: str
+    output: str
 
 
 @dataclass
@@ -188,6 +231,10 @@ class BankContext:
     oracle_success: dict = field(default_factory=dict)
     #: question id -> [Approval, ...]
     approvals: dict = field(default_factory=dict)
+    #: question id -> {language: id of the APPROVED, active reference}
+    reference_ids: dict = field(default_factory=dict)
+    #: question id -> [OracleRun, ...] (QP-L1: per-language evidence)
+    oracle_runs: dict = field(default_factory=dict)
 
     @classmethod
     def load(cls, question_ids=None):
@@ -199,8 +246,6 @@ class BankContext:
         alias's facts beside the default's servable set would mix two
         databases in one report.
         """
-        from django.db.models import Count
-
         from groups.coding_views import _servable_questions
         from groups.models import (OracleExecution, QuestionApproval,
                                    ReferenceSolution)
@@ -214,31 +259,43 @@ class BankContext:
         servable_ids = frozenset(scoped(_servable_questions(), "pk")
                                  .values_list("pk", flat=True))
 
-        references = {}
-        for qid, language in scoped(
+        references, reference_ids = {}, {}
+        for qid, language, pk in scoped(
                 ReferenceSolution.objects.filter(
                     review_state=ReferenceSolution.REVIEW_APPROVED,
                     is_active=True), "question_id").values_list(
-                        "question_id", "language"):
+                        "question_id", "language", "pk"):
             references.setdefault(qid, []).append(language)
+            key = languages.canonical(language) or (language or "").lower()
+            reference_ids.setdefault(qid, {})[key] = pk
 
-        oracle_success = dict(
-            scoped(OracleExecution.objects.filter(
-                status=OracleExecution.STATUS_SUCCESS), "question_id")
-            .values("question_id").annotate(n=Count("pk"))
-            .values_list("question_id", "n"))
+        # ONE read for both the success counts and the per-language evidence
+        # (QP-L1), so the context still costs the same number of queries.
+        oracle_success, oracle_runs = {}, {}
+        for qid, language, reference_id, digest, status, output in scoped(
+                OracleExecution.objects, "question_id").values_list(
+                    "question_id", "language", "reference_id", "case_digest",
+                    "status", "produced_output"):
+            if status == OracleExecution.STATUS_SUCCESS:
+                oracle_success[qid] = oracle_success.get(qid, 0) + 1
+            oracle_runs.setdefault(qid, []).append(OracleRun(
+                languages.canonical(language) or (language or "").lower(),
+                reference_id, digest, status, output or ""))
 
         approvals = {}
-        for qid, outcome, promoted_at in scoped(
+        for qid, outcome, promoted_at, language in scoped(
                 QuestionApproval.objects, "question_id").values_list(
-                    "question_id", "quality_outcome", "promoted_at"):
+                    "question_id", "quality_outcome", "promoted_at",
+                    "reference__language"):
             approvals.setdefault(qid, []).append(Approval(
                 quality_passed=QualityOutcome.from_mapping(outcome or {}).passed,
-                promoted=promoted_at is not None))
+                promoted=promoted_at is not None,
+                language=languages.canonical(language) or (language or "")))
 
         return cls(servable_ids=servable_ids,
                    references={k: tuple(sorted(v)) for k, v in references.items()},
-                   oracle_success=oracle_success, approvals=approvals)
+                   oracle_success=oracle_success, approvals=approvals,
+                   reference_ids=reference_ids, oracle_runs=oracle_runs)
 
 
 # ── the report ────────────────────────────────────────────────────────────
@@ -265,11 +322,27 @@ class LanguageReadiness:
     #: Cases this language's harness refuses, or None when not applicable.
     refused_cases: object
     adaptive_eligible: bool
+    #: QP-L1: the language's pipeline state (one of LANGUAGE_STATES) and the
+    #: blockers that hold it there.
+    state: str = ""
+    blockers: tuple = ()
+    #: "stored", "platform_skeleton" (C/C++: the editor's compilable main)
+    #: or "missing".
+    starter: str = ""
+    input_refused: int = 0
+    output_refused: int = 0
+    notes: tuple = ()
 
     def as_dict(self):
-        return {"verdict": self.verdict, "cause": self.cause,
+        return {"state": self.state,
+                "blockers": [b.as_dict() for b in self.blockers],
+                "starter": self.starter,
+                "verdict": self.verdict, "cause": self.cause,
                 "served": self.served, "self_contained": self.self_contained,
                 "refused_cases": self.refused_cases,
+                "input_refused": self.input_refused,
+                "output_refused": self.output_refused,
+                "notes": list(self.notes),
                 "adaptive_eligible": self.adaptive_eligible}
 
 
@@ -338,7 +411,9 @@ class _Facts:
     duplicates: int
     below_floor: bool
     refusals: dict            # language -> [(case, LanguageCheck)] refused only
+    unserved: dict            # language -> detail, when its starter cannot run
     answer_form_refusals: int
+    admitted_notes: dict      # language -> notes on admitted cases
     tf_respell: bool
     verdicts: dict            # language -> language_readiness.Readiness
 
@@ -397,7 +472,9 @@ def _facts(question, context):
                        if p.message.startswith("duplicate")),
         below_floor=len(cases) < hidden_tests.MIN_HIDDEN_TESTS,
         refusals={lang: [] for lang in _REFLECTION},
+        unserved={},
         answer_form_refusals=0,
+        admitted_notes={},
         tf_respell=False,
         verdicts=verdicts,
     )
@@ -410,15 +487,18 @@ def _facts(question, context):
         for check in suite_admission.check_case(question, case):
             if check.language in facts.refusals and check.refused:
                 facts.refusals[check.language].append((case, check))
+            elif check.outcome == suite_admission.UNSERVED:
+                facts.unserved.setdefault(check.language, check.detail)
+            elif check.notes:
+                facts.admitted_notes.setdefault(check.language, set()).update(
+                    check.notes)
 
     python_refused = facts.refusals[_CONTRACT_LANGUAGE]
     if node is not None:
-        # `_answer_form` reads a TEXT answer; `check_case` refuses a non-text
-        # one before ever asking it, so neither may this.
+        # The refusal names its stage (QP-L1). A non-text answer is refused
+        # at the input stage, before any answer form is read.
         answer_form = [(case, check) for case, check in python_refused
-                       if isinstance(case.get("expected_output"), str)
-                       and check.detail == suite_admission._answer_form(
-                           node, case.get("expected_output"))]
+                       if check.stage == suite_admission.STAGE_OUTPUT]
         facts.answer_form_refusals = len(answer_form)
         declared = ast.unparse(node.returns) if node.returns is not None else ""
         facts.tf_respell = bool(
@@ -441,7 +521,10 @@ def _python_admits_all(question, version):
             return False
         check = next(c for c in suite_admission.check_case(view, case)
                      if c.language == _CONTRACT_LANGUAGE)
-        if check.refused:
+        # The INPUTS are what a contract change rebinds; an answer stored in
+        # a form no contract prints is the next category's work, and must
+        # not hide that the inputs would bind (QP-L1).
+        if check.refused and check.stage != suite_admission.STAGE_OUTPUT:
             return False
     return True
 
@@ -635,20 +718,236 @@ def _refusal_category(question, facts, codes):
 
 # ── per-language readiness ────────────────────────────────────────────────
 
-def _languages(question, facts):
-    out = []
+def _languages(question, facts, context):
     authored = not facts.authored_problems
+    out = []
     for lang in languages.REGISTRY:
         verdict = facts.verdicts[lang.key]
         refused = None
         if authored and lang.key in facts.refusals:
             refused = len(facts.refusals[lang.key])
+        state, blockers, notes, counts = _language_state(
+            question, lang, facts, context)
+        stored = language_readiness.boilerplate_for(question, lang.key)
         out.append(LanguageReadiness(
             language=lang.key, verdict=verdict.verdict, cause=verdict.cause,
             served=verdict.ready, self_contained=lang.self_contained,
             refused_cases=refused,
-            adaptive_eligible=question.adaptive_eligible_for(lang.key)))
+            adaptive_eligible=question.adaptive_eligible_for(lang.key),
+            state=state, blockers=tuple(blockers),
+            starter=("stored" if stored else
+                     "platform_skeleton" if lang.self_contained else "missing"),
+            input_refused=counts[0], output_refused=counts[1],
+            notes=tuple(sorted(notes))))
     return tuple(out)
+
+
+def _language_state(question, lang, facts, context):
+    """
+    (state, blockers, notes, (input_refused, output_refused)) for ONE
+    language, by the first pipeline stage it fails.
+
+    Every verdict is read from its owner — `language_readiness` for the
+    starter, `suite_admission` for each case, `language_contract` for a
+    self-contained suite's formats, and the context's per-language evidence
+    for reference, Oracle and approval — so this adds order, not rules.
+    """
+    key = lang.key
+    notes = set()
+    counts = (0, 0)
+
+    def stop(state, code, detail=""):
+        blockers = [Blocker(code, state, (detail or "")[:200])]
+        if (question.adaptive_eligible_for(key)
+                and state != LANGUAGE_ADAPTIVE_ELIGIBLE):
+            blockers.append(Blocker(TRUST_INVARIANT_BROKEN, state,
+                                    f"adaptive-eligible in {key}, derived "
+                                    f"state {state}"))
+        return state, blockers, notes, counts
+
+    if facts.authored_problems:
+        return stop(NOT_AUTHORED, facts.authored_problems[0].code,
+                    facts.authored_problems[0].detail)
+    if content_quarantine.is_quarantined(question.pk):
+        return stop(QUARANTINED_STATE, QUARANTINED, "content quarantine")
+    version = question.execution_contract_version or "v1"
+    if version == execution_contract.CONTRACT_V3 and key != _CONTRACT_LANGUAGE:
+        return stop(NOT_SUPPORTED, "CONTRACT_PYTHON_ONLY",
+                    f"{version} is defined for Python only; the grader "
+                    f"refuses a {lang.label} submission")
+    if not facts.servable:
+        return stop(CONTRACT_INVALID, STRUCTURAL_UNDELIVERABLE,
+                    f"the question is not servable "
+                    f"({facts.undeliverable_cause})")
+    if key in facts.own_wrappers:
+        return stop(CONTRACT_INVALID, OWN_WRAPPER,
+                    "graded by the question's own wrapper; no validator "
+                    "models its input or output format")
+    stored = language_readiness.boilerplate_for(question, key)
+    if stored is None and not lang.self_contained:
+        return stop(STARTER_MISSING, "NO_STARTER",
+                    f"no {lang.label} starter is stored; the harness binds "
+                    f"the method a starter declares")
+
+    readiness = facts.verdicts[key]
+    if stored is not None and not readiness.ready:
+        return stop(CONTRACT_INVALID, (readiness.cause or "NOT_READY").upper(),
+                    readiness.reason)
+    if key == _CONTRACT_LANGUAGE:
+        if facts.method is None:
+            return stop(CONTRACT_INVALID, NO_GRADED_METHOD,
+                        "no Solution method for any harness to call")
+        if facts.unannotated:
+            return stop(CONTRACT_INVALID, UNANNOTATED_PARAMETER,
+                        ", ".join(facts.unannotated))
+        if facts.returns_none:
+            return stop(CONTRACT_INVALID, IN_PLACE_RETURN,
+                        "the graded method is declared -> None")
+
+    cases = question.hidden_test_cases
+    if lang.self_contained:
+        problem_in, problem_out = _self_contained_suite(question, lang, facts)
+        if problem_in is not None:
+            return stop(INPUT_BINDING_INVALID, problem_in.cause,
+                        problem_in.detail)
+        if problem_out is not None:
+            return stop(OUTPUT_INVALID, problem_out.cause, problem_out.detail)
+    else:
+        refused = facts.refusals.get(key, [])
+        contract_refusals = [c for _case, c in refused
+                             if c.stage == suite_admission.STAGE_CONTRACT]
+        inputs = [c for _case, c in refused
+                  if c.stage == suite_admission.STAGE_INPUT]
+        outputs = [c for _case, c in refused
+                   if c.stage == suite_admission.STAGE_OUTPUT]
+        counts = (len(inputs), len(outputs))
+        if contract_refusals:
+            return stop(CONTRACT_INVALID, "CASE_CONTRACT",
+                        contract_refusals[0].detail)
+        if key in facts.unserved:
+            return stop(CONTRACT_INVALID, "UNSERVED", facts.unserved[key])
+        if inputs:
+            return stop(INPUT_BINDING_INVALID,
+                        inputs[0].cause or "INPUT_REFUSED",
+                        f"{len(inputs)} of {len(cases)} case(s); first: "
+                        f"{inputs[0].detail}")
+        if outputs:
+            return stop(OUTPUT_INVALID, outputs[0].cause or "OUTPUT_REFUSED",
+                        f"{len(outputs)} of {len(cases)} case(s); first: "
+                        f"{outputs[0].detail}")
+        notes.update(facts.admitted_notes.get(key, ()))
+
+    if languages.judge0_id(key) is None:
+        return stop(EXECUTION_INVALID, "NO_EXECUTOR",
+                    f"no executor id is registered for {lang.label}")
+
+    reference_id = context.reference_ids.get(question.pk, {}).get(key)
+    if reference_id is None:
+        return stop(REFERENCE_MISSING, NO_APPROVED_REFERENCE,
+                    f"no APPROVED, active {lang.label} reference")
+    coverage = _oracle_coverage(question, key, reference_id, context)
+    if coverage:
+        return stop(REFERENCE_INVALID, NO_ORACLE_EVIDENCE, coverage)
+
+    approvals = [a for a in context.approvals.get(question.pk, [])
+                 if a.language == key]
+    if facts.duplicates:
+        return stop(TEST_SUITE_INVALID, DUPLICATE_CASES,
+                    f"{facts.duplicates} duplicate input(s)")
+    if facts.below_floor:
+        return stop(TEST_SUITE_INVALID, BELOW_MIN_TESTS,
+                    f"{len(cases)} case(s); the quality gate requires "
+                    f"{hidden_tests.MIN_HIDDEN_TESTS}")
+    if not any(a.quality_passed for a in approvals):
+        return stop(TEST_SUITE_INVALID, NO_PASSING_QUALITY_APPROVAL,
+                    f"no approval of the {lang.label} reference froze a "
+                    f"passing quality verdict")
+
+    verified_in = languages.canonical(question.verified_language)
+    if not (question.trust_state == question.TRUST_ORACLE_VERIFIED
+            and verified_in == key):
+        detail = (f"verified in {verified_in}, which says nothing about "
+                  f"{lang.label}" if verified_in else
+                  "approved but not promoted (question_promote)")
+        return stop(TRUST_PENDING, NOT_ORACLE_VERIFIED, detail)
+    if question.status != question.STATUS_PUBLISHED:
+        return stop(TRUST_VERIFIED, NOT_PUBLISHED, f"status {question.status}")
+    if not question.adaptive_eligible_for(key):
+        return stop(TRUST_VERIFIED, NOT_ADAPTIVE_ELIGIBLE, "")
+    return LANGUAGE_ADAPTIVE_ELIGIBLE, [], notes, counts
+
+
+def _self_contained_suite(question, lang, facts):
+    """
+    (input_problem, output_problem) for C/C++ — a Verdict or None each.
+
+    The program reads the raw stdin and prints the answer itself, so what can
+    be checked is that the suite has ONE input format and ONE answer form.
+    """
+    from groups.services import ExecutionContractError, GradingService
+
+    suite = question.hidden_test_cases
+    if not all(isinstance(c, dict) and isinstance(c.get("stdin"), str)
+               and isinstance(c.get("expected_output"), str) for c in suite):
+        return (language_contract.Verdict(
+            language_contract.INVALID, language_contract.NON_TEXT_CASE,
+            "a case is not text stdin and text expected_output"), None)
+    try:
+        prepared = [GradingService.prepare_stdin(question, lang.key,
+                                                 c["stdin"]) for c in suite]
+    except ExecutionContractError as exc:
+        return (language_contract.Verdict(
+            language_contract.INVALID, "NOT_EXECUTABLE", str(exc)), None)
+    decls, returns = (), language_contract.ANY
+    if facts.method is not None:
+        decls = tuple(language_contract.declared(
+            ast.unparse(a.annotation) if a.annotation else "")
+            for a in facts.method.args.args if a.arg not in ("self", "cls"))
+        if facts.method.returns is not None:
+            returns = language_contract.declared(
+                ast.unparse(facts.method.returns))
+    stdin = language_contract.suite_stdin_consistency(prepared, decls)
+    if not stdin.valid:
+        return stdin, None
+    answers = language_contract.suite_answer_consistency(
+        [normalize_output(c["expected_output"]) for c in suite], returns)
+    return None, (None if answers.valid else answers)
+
+
+def _oracle_coverage(question, language, reference_id, context):
+    """
+    "" when every current case has a SUCCESS execution of THIS language's
+    active reference whose output equals the stored answer, else why not.
+    """
+    from groups import provenance
+
+    runs = [r for r in context.oracle_runs.get(question.pk, [])
+            if r.language == language and r.reference_id == reference_id]
+    if not any(r.status == "SUCCESS" for r in runs):
+        return (f"the {language} reference has no SUCCESS Oracle execution "
+                f"(oracle_execute)")
+    by_case = {}
+    for run in runs:
+        by_case.setdefault(run.case_digest, []).append(run)
+    uncovered, conflicts = 0, 0
+    for case in question.hidden_test_cases:
+        if not isinstance(case, dict):
+            uncovered += 1
+            continue
+        digest = provenance.case_identity(str(case.get("stdin", "")))
+        successes = [r for r in by_case.get(digest, [])
+                     if r.status == "SUCCESS"]
+        if not successes:
+            uncovered += 1
+            continue
+        expected = normalize_output(str(case.get("expected_output", "")))
+        if any(normalize_output(r.output) != expected for r in successes):
+            conflicts += 1
+    if uncovered or conflicts:
+        return (f"{uncovered} case(s) without a SUCCESS execution and "
+                f"{conflicts} whose execution disagrees with the stored "
+                f"answer, of {len(question.hidden_test_cases)}")
+    return ""
 
 
 # ── the entry point ───────────────────────────────────────────────────────
@@ -688,7 +987,7 @@ def assess(question, context):
         contract_version=question.execution_contract_version or "v1",
         servable=facts.servable,
         case_count=len(cases) if isinstance(cases, list) else 0,
-        language_readiness=_languages(question, facts),
+        language_readiness=_languages(question, facts, context),
         is_adaptive_eligible=question.is_adaptive_eligible,
         evidence=evidence,
     )

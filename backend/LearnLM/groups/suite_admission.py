@@ -44,6 +44,25 @@ A language whose input format nothing here models — a question's own
 waved through. A language the contract does not grade at all (v3 outside
 Python) is reported as NOT_DEFINED: that is a property of the question,
 shared by every case it already has, not of the addition.
+
+── Served languages are checked end to end (QP-L1) ─────────────────────────
+
+Java was bound by counting lines, because this module did not read Java's
+parameter types; JavaScript was bound against the PYTHON signature, whatever
+its own starter declared; and only Python's answer form was checked, for two
+return types. A language whose question ships a READY starter is now checked
+the way its harness runs: Java's lines coerced by the Java starter's declared
+types, JavaScript's arguments read with JSON.parse and passed to the first
+prototype method, and in every language the stored answer compared with what
+that harness prints for the value it means (`language_contract`). The value a
+case means is the one Python — the contract language — binds and reads.
+
+A language whose stored starter cannot run the question at all is UNSERVED:
+`language_readiness` already names why, no case can bind in it until the
+starter is repaired, and refusing the CASE for it would blame an addition for
+a property of the question. A language with no stored starter keeps the
+checks it always had (the declared signature), since a learner writing one
+from scratch is held to that signature.
 """
 
 import ast
@@ -53,8 +72,8 @@ import re
 from dataclasses import dataclass
 
 from common import languages
-from groups import execution_adapter, execution_contract, language_readiness
-from groups import migration_readiness
+from groups import execution_adapter, execution_contract, language_contract
+from groups import language_readiness, migration_readiness
 
 #: Outcomes, per language.
 VALIDATED = "validated"
@@ -63,6 +82,14 @@ REFUSED = "refused"
 RAW_STDIN = "raw_stdin"
 #: The contract has no harness for this language at all.
 NOT_DEFINED = "not_defined"
+#: The language's stored starter cannot run this question (QP-L1); see
+#: `language_readiness.assess` for why. Not a refusal of the case.
+UNSERVED = "unserved"
+
+#: Which part of the contract a refusal is about (QP-L1).
+STAGE_CONTRACT = "contract"
+STAGE_INPUT = "input"
+STAGE_OUTPUT = "output"
 
 #: The language whose starter declares the contract of record.
 CONTRACT_LANGUAGE = "python"
@@ -79,6 +106,12 @@ class LanguageCheck:
     language: str
     outcome: str
     detail: str
+    #: STAGE_CONTRACT, STAGE_INPUT or STAGE_OUTPUT for a refusal; "" else.
+    stage: str = ""
+    #: `language_contract` cause code for a refusal, when it has one.
+    cause: str = ""
+    #: Annotations on an admission (e.g. FLOAT_FORMAT_ASSUMED).
+    notes: tuple = ()
 
     @property
     def refused(self):
@@ -100,7 +133,9 @@ def check_case(question, case):
         # key held as a JSON number. Nothing can be bound from a non-text
         # field, in any language.
         return tuple(LanguageCheck(lang.key, REFUSED,
-                                   "stdin and expected_output must be text")
+                                   "stdin and expected_output must be text",
+                                   STAGE_INPUT,
+                                   language_contract.NON_TEXT_CASE)
                      for lang in languages.REGISTRY)
 
     validate = _REFLECTION[version]
@@ -143,6 +178,42 @@ class _Context:
         if verdict.cause in language_readiness.STRUCTURAL_CAUSES:
             return verdict.reason
         return None
+
+    # ── QP-L1: the served languages' own starters ──────────────────────
+
+    def stored_starter(self, language):
+        """The language's own stored starter, or None."""
+        return language_readiness.boilerplate_for(self.question, language)
+
+    def readiness(self, language):
+        """`language_readiness.assess` for this question and language."""
+        if not hasattr(self, "_readiness"):
+            self._readiness = {}
+        if language not in self._readiness:
+            self._readiness[language] = language_readiness.assess(
+                self.question, language)
+        return self._readiness[language]
+
+    def contract(self, render_version=None):
+        """The `language_contract.Contract` this question declares."""
+        key = render_version or self.version
+        if not hasattr(self, "_contracts"):
+            self._contracts = {}
+        if key not in self._contracts:
+            node, _problem = _graded_method(self.starter)
+            self._contracts[key] = language_contract.contract_of(
+                node, self.stored_starter("java"),
+                self.stored_starter("javascript"), key)
+        return self._contracts[key]
+
+    def python_values(self):
+        """
+        The arguments Python's v1 harness binds for this case when Python
+        admits it — the value the case means — else None.
+        """
+        if not hasattr(self, "_python_values"):
+            self._python_values = _v1_python_values(self)
+        return self._python_values
 
 
 def _own_wrapper(question, language):
@@ -269,7 +340,14 @@ def _v1_value_problem(name, value, annotation_text):
     """A declared parameter the v1 JSON binding hands the wrong type."""
     declared = _exact(annotation_text)
     if declared is None:
-        return None
+        # Nested and compound declarations (QP-L1): `list[list[int]]`,
+        # `dict[str, int]`, `Optional[int]`, … are checked recursively by
+        # the shared type model rather than left unchecked.
+        decl = language_contract.declared(annotation_text)
+        if language_contract.fits_input(value, decl):
+            return None
+        return (f"{name} is declared {annotation_text}, but v1 passes "
+                f"{type(value).__name__} {value!r:.40}")
     element, sequence = declared
     shown = f"list[{element}]" if sequence else element
     if sequence:
@@ -433,16 +511,27 @@ def _v1(context, lang):
             lang.key, REFUSED,
             f"the question declares a structure v1 cannot build ({blocker}). "
             f"No v1 harness builds one in any language, so no case of this "
-            f"question executes as intended; migrate it to v2 first")
+            f"question executes as intended; migrate it to v2 first",
+            STAGE_CONTRACT)
     node, problem = _graded_method(context.starter)
     if problem:
         return LanguageCheck(lang.key, REFUSED,
                              f"{problem}; there is no declared signature to "
-                             f"bind against")
-    signature = _signature(node)
-    prepared = context.prepared(lang.key)
+                             f"bind against", STAGE_CONTRACT)
 
+    if lang.key == CONTRACT_LANGUAGE:
+        return _v1_python(context, lang, node)
+    if context.stored_starter(lang.key) is not None:
+        readiness = context.readiness(lang.key)
+        if not readiness.ready:
+            return _unserved(lang, readiness)
+        return _served(context, lang, context.contract())
+
+    # A language with no stored starter: the learner writes the class from
+    # scratch and is held to the declared signature, as before QP-L1.
+    prepared = context.prepared(lang.key)
     if lang.key == "java":
+        signature = _signature(node)
         lines = _java_lines(prepared)
         arity = sum(1 for p in signature.parameters.values()
                     if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD))
@@ -453,54 +542,150 @@ def _v1(context, lang):
                 f"{len(lines)} line(s) against {arity} declared parameter(s) "
                 f"of {node.name} — "
                 + ("the surplus is silently ignored" if len(lines) > arity
-                   else "the missing arguments are passed as null"))
-        detail = (f"{len(lines)} line(s) for {arity} parameter(s); each line "
-                  f"is coerced by the Java starter's own parameter type, "
-                  f"which this check does not read")
+                   else "the missing arguments are passed as null"),
+                STAGE_INPUT, language_contract.INPUT_ARITY)
+        detail = (f"{len(lines)} line(s) for {arity} parameter(s); no Java "
+                  f"starter declares the types they are coerced to")
     else:
-        mode, arguments = v1_binding(prepared, strict=lang.key != "python")
-        if mode == KEYWORD and lang.key != "python":
-            return LanguageCheck(
-                lang.key, REFUSED,
-                "a top-level JSON object binds as KEYWORD arguments in "
-                "Python's v1 harness but as ONE positional argument in "
-                f"{lang.label}'s; the two cannot both be right")
-        try:
-            if mode == KEYWORD:
-                bound = signature.bind(**arguments)
-            else:
-                bound = signature.bind(*arguments)
-        except TypeError as exc:
-            silently = ("" if lang.key == "python" else
-                        f" ({lang.label} does not check arity, so this would "
-                        f"mis-bind silently rather than fail)")
-            return LanguageCheck(
-                lang.key, REFUSED,
-                f"the v1 harness calls {node.name} with "
-                f"{_describe(mode, arguments)}, which does not fit "
-                f"{node.name}{signature}: {exc}{silently}")
-        spelled = (execution_adapter.quoted_literal(arguments[0])
-                   if mode == RAW else None)
-        if spelled is not None:
-            return LanguageCheck(
-                lang.key, REFUSED,
-                f"the input {arguments[0][:40]!r} is a quoted literal that v1 "
-                f"cannot decode as JSON, so it passes the characters as "
-                f"stored and the method receives the quotes, not "
-                f"{spelled[:30]!r}. Store one JSON value per line")
-        annotations = {argument.arg: _annotation(argument)
-                       for argument in node.args.args}
-        for name, value in bound.arguments.items():
-            problem = _v1_value_problem(name, value, annotations.get(name))
-            if problem:
-                return LanguageCheck(lang.key, REFUSED, problem)
-        detail = (f"binds as {_describe(mode, arguments)} to "
-                  f"{node.name}{signature}")
+        _values, refusal, detail = _v1_bind_declared(context, lang, node,
+                                                     prepared)
+        if refusal is not None:
+            return refusal
 
     answer = _answer_form(node, context.expected)
     if answer:
-        return LanguageCheck(lang.key, REFUSED, answer)
+        return LanguageCheck(lang.key, REFUSED, answer, STAGE_OUTPUT,
+                             language_contract.OUTPUT_NOT_IN_FORM)
     return LanguageCheck(lang.key, VALIDATED, detail)
+
+
+def _v1_bind_declared(context, lang, node, prepared):
+    """
+    (values, refusal, detail) for the v1 reflection binding of `prepared`
+    against the DECLARED signature, as Python's harness (or JavaScript's,
+    when no JS starter exists) derives it.
+    """
+    signature = _signature(node)
+    mode, arguments = v1_binding(prepared, strict=lang.key != "python")
+    if mode == KEYWORD and lang.key != "python":
+        return None, LanguageCheck(
+            lang.key, REFUSED,
+            "a top-level JSON object binds as KEYWORD arguments in "
+            "Python's v1 harness but as ONE positional argument in "
+            f"{lang.label}'s; the two cannot both be right",
+            STAGE_INPUT, language_contract.INPUT_MISBINDS), ""
+    try:
+        if mode == KEYWORD:
+            bound = signature.bind(**arguments)
+        else:
+            bound = signature.bind(*arguments)
+    except TypeError as exc:
+        silently = ("" if lang.key == "python" else
+                    f" ({lang.label} does not check arity, so this would "
+                    f"mis-bind silently rather than fail)")
+        return None, LanguageCheck(
+            lang.key, REFUSED,
+            f"the v1 harness calls {node.name} with "
+            f"{_describe(mode, arguments)}, which does not fit "
+            f"{node.name}{signature}: {exc}{silently}",
+            STAGE_INPUT, language_contract.INPUT_ARITY), ""
+    spelled = (execution_adapter.quoted_literal(arguments[0])
+               if mode == RAW else None)
+    if spelled is not None:
+        return None, LanguageCheck(
+            lang.key, REFUSED,
+            f"the input {arguments[0][:40]!r} is a quoted literal that v1 "
+            f"cannot decode as JSON, so it passes the characters as "
+            f"stored and the method receives the quotes, not "
+            f"{spelled[:30]!r}. Store one JSON value per line",
+            STAGE_INPUT, language_contract.INPUT_MISBINDS), ""
+    annotations = {argument.arg: _annotation(argument)
+                   for argument in node.args.args}
+    for name, value in bound.arguments.items():
+        problem = _v1_value_problem(name, value, annotations.get(name))
+        if problem:
+            return None, LanguageCheck(lang.key, REFUSED, problem,
+                                       STAGE_INPUT,
+                                       language_contract.INPUT_MISBINDS), ""
+    # The values exactly as the harness passes them: positional arguments in
+    # order (a *args tuple flattened), then any keyword-only ones. Defaults
+    # are NOT applied — a parameter the input leaves out takes its value from
+    # the starter, which no other language shares.
+    values = list(bound.args) + list(bound.kwargs.values())
+    return values, None, (f"binds as {_describe(mode, arguments)} to "
+                          f"{node.name}{signature}")
+
+
+def _v1_python_values(context):
+    """Python's admitted v1 arguments for the case, or None (see Context)."""
+    if not isinstance(context.stdin, str):
+        return None
+    node, problem = _graded_method(context.starter)
+    if problem or context.declared_blocker():
+        return None
+    values, refusal, _detail = _v1_bind_declared(
+        context, languages.get(CONTRACT_LANGUAGE), node,
+        context.prepared(CONTRACT_LANGUAGE))
+    return None if refusal is not None else values
+
+
+def _v1_python(context, lang, node):
+    """
+    Python, the contract language: its binding defines the value a case
+    means, and its renderer the value an answer means. A stored answer
+    Python cannot print — `[1, 2]` for a list (it strips every space), `2`
+    for a float — is refused here, not only `bool` and `int` forms.
+    """
+    prepared = context.prepared(lang.key)
+    _values, refusal, detail = _v1_bind_declared(context, lang, node,
+                                                 prepared)
+    if refusal is not None:
+        return refusal
+    answer = _answer_form(node, context.expected)
+    if answer:
+        return LanguageCheck(lang.key, REFUSED, answer, STAGE_OUTPUT,
+                             language_contract.OUTPUT_NOT_IN_FORM)
+    output = language_contract.output_verdict(
+        lang.key, context.contract(execution_contract.CONTRACT_V1),
+        context.expected)
+    if not output.valid:
+        return LanguageCheck(lang.key, REFUSED, output.detail, STAGE_OUTPUT,
+                             output.cause)
+    return LanguageCheck(lang.key, VALIDATED, detail, notes=output.notes)
+
+
+def _unserved(lang, readiness):
+    return LanguageCheck(
+        lang.key, UNSERVED,
+        f"{lang.label}'s stored starter cannot run this question "
+        f"({readiness.cause}): {readiness.reason}")
+
+
+def _served(context, lang, contract):
+    """
+    A language with a READY stored starter, checked as its harness runs:
+    its own binding against the value Python binds, then its own printing
+    of the value the stored answer means.
+    """
+    prepared = context.prepared(lang.key)
+    python_values = context.python_values()
+    if lang.key == "java":
+        verdict = language_contract.java_input_verdict(contract, prepared,
+                                                       python_values)
+    else:
+        verdict = language_contract.javascript_input_verdict(
+            contract, prepared, python_values)
+    if not verdict.valid:
+        return LanguageCheck(lang.key, REFUSED, verdict.detail, STAGE_INPUT,
+                             verdict.cause)
+    output = language_contract.output_verdict(lang.key, contract,
+                                              context.expected)
+    if not output.valid:
+        return LanguageCheck(lang.key, REFUSED, output.detail, STAGE_OUTPUT,
+                             output.cause)
+    return LanguageCheck(lang.key, VALIDATED,
+                         f"{verdict.detail}; prints the stored answer",
+                         notes=output.notes)
 
 
 def _annotation(argument):
@@ -520,22 +705,24 @@ def _describe(mode, arguments):
 def _v2(context, lang):
     if execution_contract.V2_WRAPPERS.get(lang.key) is None:
         return LanguageCheck(lang.key, REFUSED,
-                             f"no v2 harness exists for {lang.label}")
+                             f"no v2 harness exists for {lang.label}",
+                             STAGE_CONTRACT)
     blocker = context.declared_blocker()
     if blocker:
         return LanguageCheck(lang.key, REFUSED,
                              f"the question declares a structure no contract "
-                             f"builds ({blocker})")
+                             f"builds ({blocker})", STAGE_CONTRACT)
     node, problem = _graded_method(context.starter)
     if problem:
         return LanguageCheck(lang.key, REFUSED,
                              f"{problem}; there is no declared signature to "
-                             f"bind against")
+                             f"bind against", STAGE_CONTRACT)
     if node.args.vararg or node.args.kwarg or node.args.kwonlyargs:
         return LanguageCheck(
             lang.key, REFUSED,
             f"{node.name} takes *args, **kwargs or keyword-only parameters; v2 "
-            f"binds exactly one line per declared positional parameter")
+            f"binds exactly one line per declared positional parameter",
+            STAGE_CONTRACT)
 
     kinds = execution_contract.v2_parameter_kinds(context.starter)
     return_kind = execution_contract.v2_return_kind(context.starter)
@@ -545,7 +732,14 @@ def _v2(context, lang):
         return LanguageCheck(
             lang.key, REFUSED,
             f"the signature declares {sorted(set(structural))} but no "
-            f"structural adapter is wired into the {lang.label} v2 harness")
+            f"structural adapter is wired into the {lang.label} v2 harness",
+            STAGE_CONTRACT)
+    served = (lang.key != CONTRACT_LANGUAGE
+              and context.stored_starter(lang.key) is not None)
+    if served:
+        readiness = context.readiness(lang.key)
+        if not readiness.ready:
+            return _unserved(lang, readiness)
 
     prepared = context.prepared(lang.key)
     if len(kinds) > 1 and execution_adapter.wrapped_in_one_literal(prepared):
@@ -554,7 +748,7 @@ def _v2(context, lang):
             f"the whole input {prepared.strip()[:40]!r} is one quoted literal "
             f"wrapped around {len(kinds)} lines; v2 reads each line as stored, "
             f"so the first argument would open with the quote and the last "
-            f"close with it")
+            f"close with it", STAGE_INPUT, language_contract.INPUT_MISBINDS)
     arguments = migration_readiness.parse_arguments(prepared)
     if len(arguments) > len(kinds) and any(
             value.strip() for value in arguments[len(kinds):]):
@@ -562,13 +756,14 @@ def _v2(context, lang):
             lang.key, REFUSED,
             f"{len(arguments)} line(s) against {len(kinds)} declared "
             f"parameter(s); the surplus {arguments[len(kinds):]!r} would be "
-            f"dropped by every v2 harness")
+            f"dropped by every v2 harness", STAGE_INPUT,
+            language_contract.INPUT_ARITY)
     if len(arguments) < len(kinds):
         return LanguageCheck(
             lang.key, REFUSED,
             f"{len(arguments)} line(s) against {len(kinds)} declared "
             f"parameter(s); spell an empty argument as an empty line rather "
-            f"than leaving it out")
+            f"than leaving it out", STAGE_INPUT, language_contract.INPUT_ARITY)
 
     _name, declared = execution_adapter.declared_signature(context.starter)
     for position, kind in enumerate(kinds):
@@ -579,20 +774,36 @@ def _v2(context, lang):
             problem = _v2_line_problem(position + 1, line,
                                        declared[position][1])
             if problem:
-                return LanguageCheck(lang.key, REFUSED, problem)
+                return LanguageCheck(lang.key, REFUSED, problem, STAGE_INPUT,
+                                     language_contract.INPUT_MISBINDS)
             continue
         fixed, canonical = migration_readiness.canonical_round_trip(line, kind)
         if canonical is None:
             return LanguageCheck(
                 lang.key, REFUSED,
                 f"argument {position + 1} is declared {kind} and "
-                f"{line[:48]!r} does not build one")
+                f"{line[:48]!r} does not build one", STAGE_INPUT,
+                language_contract.INPUT_THROWS)
         if not fixed:
             return LanguageCheck(
                 lang.key, REFUSED,
                 f"argument {position + 1} ({kind}) is not canonical: store "
-                f"{canonical[:48]!r}, or duplicate detection cannot see it")
+                f"{canonical[:48]!r}, or duplicate detection cannot see it",
+                STAGE_INPUT, language_contract.INPUT_MISBINDS)
 
+    contract = context.contract()
+    if served and lang.key == "java":
+        # Java's v2 harness coerces each line by the JAVA parameter type
+        # (QP-L1); the lines above only prove the declared kinds.
+        try:
+            language_contract.java_bind(prepared, contract.java_method,
+                                        execution_contract.CONTRACT_V2)
+        except language_contract.JavaThrows as exc:
+            return LanguageCheck(lang.key, REFUSED,
+                                 f"the Java v2 harness throws: {exc}",
+                                 STAGE_INPUT, language_contract.INPUT_THROWS)
+
+    notes = ()
     if return_kind in execution_contract.STRUCTURAL_KINDS:
         fixed, canonical = migration_readiness.canonical_round_trip(
             context.expected, return_kind)
@@ -603,23 +814,35 @@ def _v2(context, lang):
                 f"prints canonically; the stored answer "
                 f"{(context.expected or '')[:48]!r} "
                 + ("is not one" if canonical is None
-                   else f"canonicalises to {canonical[:48]!r}"))
+                   else f"canonicalises to {canonical[:48]!r}"),
+                STAGE_OUTPUT, language_contract.OUTPUT_NOT_IN_FORM)
     else:
         answer = _answer_form(node, context.expected)
         if answer:
-            return LanguageCheck(lang.key, REFUSED, answer)
+            return LanguageCheck(lang.key, REFUSED, answer, STAGE_OUTPUT,
+                                 language_contract.OUTPUT_NOT_IN_FORM)
+        if lang.key == CONTRACT_LANGUAGE or served:
+            output = language_contract.output_verdict(lang.key, contract,
+                                                      context.expected)
+            if not output.valid:
+                return LanguageCheck(lang.key, REFUSED, output.detail,
+                                     STAGE_OUTPUT, output.cause)
+            notes = output.notes
 
     return LanguageCheck(
         lang.key, VALIDATED,
         f"one line per declared parameter, kinds {kinds}"
         + (f", returning {return_kind}" if return_kind else "")
-        + " — the vector render_v2 injects into this harness")
+        + " — the vector render_v2 injects into this harness", notes=notes)
 
 
 # ── v3 ────────────────────────────────────────────────────────────────────
 
 def _v3(context, lang):
-    """Unchanged from the command's original check, for Python."""
+    """
+    The command's original check, for Python, plus the answer: v3 runs v1's
+    harness, so the stored answer must be what v1's renderer prints.
+    """
     if lang.key != CONTRACT_LANGUAGE:
         from groups.services import ExecutionContractError
 
@@ -633,13 +856,22 @@ def _v3(context, lang):
         return LanguageCheck(
             lang.key, REFUSED,
             f"does not bind under {context.version}: {invocation.outcome} — "
-            f"{invocation.detail}")
+            f"{invocation.detail}", STAGE_INPUT,
+            language_contract.INPUT_MISBINDS)
     if invocation.warnings:
         return LanguageCheck(
             lang.key, REFUSED,
-            f"binds only by guessing ({', '.join(invocation.warnings)})")
+            f"binds only by guessing ({', '.join(invocation.warnings)})",
+            STAGE_INPUT, language_contract.INPUT_MISBINDS)
+    output = language_contract.output_verdict(
+        lang.key, context.contract(execution_contract.CONTRACT_V1),
+        context.expected)
+    if not output.valid:
+        return LanguageCheck(lang.key, REFUSED, output.detail, STAGE_OUTPUT,
+                             output.cause)
     return LanguageCheck(lang.key, VALIDATED,
-                         f"binds as {invocation.envelope()[:60]}")
+                         f"binds as {invocation.envelope()[:60]}",
+                         notes=output.notes)
 
 
 _REFLECTION = {

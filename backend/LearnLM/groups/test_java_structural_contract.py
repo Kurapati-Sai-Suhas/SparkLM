@@ -513,10 +513,12 @@ READINESS = (
      language_readiness.NOT_READY, language_readiness.STRUCTURAL_TYPE),
     ("Node is unsupported", JAVA_NODE, ec.CONTRACT_V2,
      language_readiness.NOT_READY, language_readiness.STRUCTURAL_UNSUPPORTED),
-    ("v2 tree is decidable no further", JAVA_TREE, ec.CONTRACT_V2,
-     language_readiness.UNKNOWN, ""),
-    ("v2 scalar is unchanged", JAVA_SCALAR, ec.CONTRACT_V2,
-     language_readiness.UNKNOWN, ""),
+    # Decided (QP-L1): v2 binds a TreeNode parameter through the structural
+    # adapter this module executes, and an int by Integer.parseInt.
+    ("v2 tree is decided READY", JAVA_TREE, ec.CONTRACT_V2,
+     language_readiness.READY, ""),
+    ("v2 scalar is decided READY", JAVA_SCALAR, ec.CONTRACT_V2,
+     language_readiness.READY, ""),
 )
 
 
@@ -545,17 +547,28 @@ def test_a_v1_structural_java_question_is_no_longer_hidden_in_UNKNOWN():
     assert "v1" in result.reason
 
 
-def test_a_v2_structural_java_question_is_not_claimed_READY():
+def test_a_v2_structural_java_question_is_decided_not_left_unknown():
     """
-    The adapter existing does not make a question READY. Without a compiler a
-    checker cannot establish more than that the shape is right, and claiming
-    otherwise would be claiming a compile.
+    READY means what it means for Python: no blocker is provable without
+    executing — not that a compile happened. Whether the v2 harness can bind
+    this starter is decidable from its declared types (QP-L1): TreeNode is
+    bound by the structural adapter, which the tests above EXECUTE under
+    javac, and the boolean return prints. Leaving it UNKNOWN would keep a
+    decided question undecided.
+
+    The adapter alone is still not enough: a parameter type no v2 binder
+    handles is refused, structure or not.
     """
     result = language_readiness.assess_source(JAVA_TREE, "java",
                                               ec.CONTRACT_V2)
+    assert result.verdict == language_readiness.READY
 
-    assert result.verdict == language_readiness.UNKNOWN
-    assert result.verdict != language_readiness.READY
+    unbindable = JAVA_TREE.replace("TreeNode root",
+                                   "TreeNode root, List<Integer> xs")
+    refused = language_readiness.assess_source(unbindable, "java",
+                                               ec.CONTRACT_V2)
+    assert refused.verdict == language_readiness.NOT_READY
+    assert refused.cause == "java_parameter_unbindable"
 
 
 def test_the_adapter_list_is_read_off_the_templates():

@@ -175,10 +175,14 @@ def make_trusted(topic, operator, pk, *, approve=True, oracle=True,
     reference = approved_reference(question, approver=operator)
     reference.refresh_from_db()
     if oracle:
-        provenance.record_execution(
-            question=question, reference=reference, stdin="[[4]]",
-            produced_output="4", status=OracleExecution.STATUS_SUCCESS,
-            execution_contract_version="v1")
+        # One SUCCESS run per case, agreeing with its answer — the coverage a
+        # promotion actually rests on (QP-L1 reads it per language).
+        for case in question.hidden_test_cases:
+            provenance.record_execution(
+                question=question, reference=reference, stdin=case["stdin"],
+                produced_output=case["expected_output"],
+                status=OracleExecution.STATUS_SUCCESS,
+                execution_contract_version="v1")
     if approve:
         QuestionApproval.objects.create(
             question=question, reference=reference,
@@ -526,6 +530,36 @@ def test_a_true_answer_on_an_int_method_is_not_a_true_false_respell(topic):
 
 
 @pytest.mark.django_db
+def test_an_answer_form_defect_does_not_hide_that_v3_binds_the_inputs(topic):
+    """
+    `1 2` binds two ints only through the v3 envelope, and the answer `3.0`
+    is no int any harness prints. The category is the FIRST actionable fix
+    — the contract (QP-L1: contract admission is judged on inputs) — not
+    "input semantics", which would send a bindable question to a human.
+    """
+    make(topic, 9604, boilerplate_code={"python": TWO_INTS["python"]},
+         hidden_test_cases=[{"stdin": "1 2", "expected_output": "3.0"}])
+    report = report_for(9604)
+    assert (report.category, report.reason) == ("E", "CONTRACT_V3_ADMITS")
+    assert qr.PYTHON_INPUT_REFUSED in {b.code for b in report.blockers}
+
+
+@pytest.mark.django_db
+def test_every_language_reports_a_pipeline_state(bank):
+    """Schema v2: each language carries a state and the blockers holding it."""
+    report = report_for(TRUSTED_ID).as_dict()
+    assert report["schema_version"] == 2
+    python = report["language_readiness"]["python"]
+    assert python["state"] == qr.LANGUAGE_ADAPTIVE_ELIGIBLE
+    assert python["blockers"] == []
+    for language in ("javascript", "java", "c", "cpp"):
+        entry = report["language_readiness"][language]
+        assert entry["state"] in qr.LANGUAGE_STATES
+        assert entry["state"] != qr.LANGUAGE_ADAPTIVE_ELIGIBLE
+        assert entry["blockers"], language
+
+
+@pytest.mark.django_db
 def test_a_served_language_that_mis_binds_is_reported(bank):
     report = report_for(SHAPE_IDS["F_java_mismatch"])
     blocker = next(b for b in report.blockers
@@ -562,7 +596,7 @@ def test_the_context_costs_the_same_for_one_question_or_all(bank):
 def test_the_context_reads_references_oracle_and_approvals(bank):
     context = qr.BankContext.load()
     assert context.references[TRUSTED_ID] == ("python",)
-    assert context.oracle_success[TRUSTED_ID] == 1
+    assert context.oracle_success[TRUSTED_ID] == len(TWELVE)
     assert context.approvals[TRUSTED_ID][0].quality_passed
     assert TRUSTED_ID in context.servable_ids
     scoped = qr.BankContext.load(question_ids=[SHAPE_IDS["D_reference_required"]])

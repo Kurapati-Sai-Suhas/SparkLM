@@ -608,7 +608,14 @@ def _require_admitted_after(question, repair):
     for case_plan, case in zip(repair.cases, view.hidden_test_cases):
         for language in repair.languages:
             verdict = _check(view, case, language)
-            if verdict.refused:
+            # Python, the contract language, must admit the whole case. Any
+            # other served language must RECEIVE it: since QP-L1 its
+            # admission also reads its own answer printing, which an input
+            # repair does not touch and cannot change, so a defect there is
+            # reported by readiness rather than blocking this repair.
+            if verdict.refused and (
+                    language == suite_admission.CONTRACT_LANGUAGE
+                    or verdict.stage != suite_admission.STAGE_OUTPUT):
                 raise RepairRefused(
                     f"case {case_plan.case} is still refused in {language} "
                     f"after its input is repaired ({verdict.detail[:120]}); "

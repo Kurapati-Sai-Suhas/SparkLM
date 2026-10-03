@@ -40,6 +40,18 @@ nonsense. Where the check cannot decide, it says UNKNOWN rather than READY —
 the gate treats UNKNOWN as servable, because refusing every question a
 checker cannot fully prove would be hiding failures behind a checker's
 limits, which is precisely what M1 forbids.
+
+── Java and JavaScript are decided (QP-L1) ─────────────────────────────────
+
+Both used to stop at "the starter names `Solution`" and answer UNKNOWN. What
+the harness does next is fixed and readable: the v1 Java harness coerces five
+parameter types and hands every other type to `Method.invoke` as a String,
+which throws; it prints an `int[][]` as identity hashes; `public class
+Solution` cannot compile beside its `public class Main`; and the JavaScript
+harness calls the first method on `Solution.prototype`, never a static one or
+one assigned to `this`. `language_contract` reads exactly that, so these
+starters are now READY or NOT_READY with a named cause — and, given the
+question, their signature must agree with the declared one in Python.
 """
 
 import ast
@@ -49,7 +61,7 @@ import re
 from dataclasses import asdict, dataclass
 
 from common import languages
-from groups import execution_contract, structural_types
+from groups import execution_contract, language_contract, structural_types
 
 #: Verdicts.
 READY = "READY"
@@ -81,6 +93,11 @@ UNREGISTERED = "unregistered_language"
 #: Reporting both as "structural_type" hid that the first is a scheduling
 #: question and the second is an architecture question.
 STRUCTURAL_UNSUPPORTED = "structural_unsupported"
+
+#: The language's starter disagrees with the question's declared signature
+#: (QP-L1): a different arity, parameter type or return type than the Python
+#: starter declares, or a first prototype method that is not the graded one.
+SIGNATURE_DISAGREES = "signature_disagrees"
 
 #: The two causes that describe the QUESTION's declared signature rather than
 #: one starter's shape (Phase 1 M17). Both mean the harness, not the learner,
@@ -175,11 +192,43 @@ def assess(question, language):
 
     version = execution_contract.contract_version(question)
     result = assess_source(source, lang.key, version)
-    if result.verdict == UNKNOWN:
+    if result.ready and lang.key != "python" and not lang.self_contained:
         declared = _declared_structure_blocker(question, lang, version)
         if declared is not None:
             return declared
+        disagreement = _signature_disagreement(question, lang, source, version)
+        if disagreement is not None:
+            return disagreement
     return result
+
+
+def _signature_disagreement(question, lang, source, version):
+    """
+    The starter grades a different signature than the question declares
+    (QP-L1), or None.
+
+    Only a question has a declared signature, so this lives here rather than
+    in `assess_source`: the harness can run the starter, but it would grade
+    the wrong method, or bind a different number or type of arguments than
+    the stored cases were written for.
+    """
+    from groups import execution_adapter
+
+    python = boilerplate_for(question, "python")
+    if python is None:
+        return None
+    node, is_method = execution_adapter.chosen_function(python)
+    if node is None or not is_method:
+        return None
+    if lang.key == "java":
+        contract = language_contract.contract_of(node, source, None, version)
+        verdict = language_contract.java_signature_agreement(contract)
+    else:
+        contract = language_contract.contract_of(node, None, source, version)
+        verdict = language_contract.javascript_signature_agreement(contract)
+    if verdict.valid:
+        return None
+    return Readiness(lang.key, NOT_READY, verdict.detail, SIGNATURE_DISAGREES)
 
 
 def _declared_structure_blocker(question, lang, version):
@@ -283,14 +332,22 @@ def _assess_reflection(lang, source, version):
         return _assess_python(lang, source, version)
 
     structural = _assess_declared_structures(lang, source, version)
-    if structural is not None:
+    if structural is not None and not structural.ready:
         return structural
 
-    # Java and JavaScript are structurally checked only as far as the shape
-    # above. Deciding more would need a compiler (Java) or would duplicate
-    # the prototype-chain walk the JS harness already does correctly.
-    return Readiness(lang.key, UNKNOWN,
-                     "starter shape is right; execution not statically decidable")
+    # What the harness does with this starter is decidable (QP-L1): read the
+    # class the way reflection will, and the declared types the way the
+    # binder and the renderer will.
+    if lang.key == "java":
+        verdict = language_contract.java_contract(
+            language_contract.java_starter(source), version)
+    else:
+        verdict = language_contract.javascript_contract(
+            language_contract.javascript_starter(source))
+    if not verdict.valid:
+        return Readiness(lang.key, NOT_READY, verdict.detail,
+                         verdict.cause.lower())
+    return Readiness(lang.key, READY)
 
 
 def _assess_declared_structures(lang, source, version):

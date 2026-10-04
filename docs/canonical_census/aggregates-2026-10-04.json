@@ -1,0 +1,320 @@
+{
+ "ambiguity_codes": {
+  "CASES_REFUSED": 1041,
+  "CONTRADICTORY_CASES": 4,
+  "CPP_SIGNATURE_DISAGREES": 19,
+  "FLOAT_TOLERANCE": 22,
+  "JAVASCRIPT_SIGNATURE_DISAGREES": 6,
+  "JAVA_SIGNATURE_DISAGREES": 1144,
+  "KIND_IN_PLACE_TARGET": 21,
+  "KIND_OPERATIONS": 49,
+  "NAME_RESERVED": 1,
+  "NO_GRADED_METHOD": 37,
+  "OWN_WRAPPER": 3,
+  "SET_MAPPING": 1,
+  "STATEMENT_ALLOWS_SEVERAL_ANSWERS": 84,
+  "STRUCTURAL_ENCODING": 113,
+  "TUPLE_LIST_MAPPING": 9,
+  "TYPE_UNDECLARED": 1472,
+  "VALUE_EXCEEDS_DECLARED_WIDTH": 3,
+  "WIDTH_UNDECLARED": 733
+ },
+ "candidate_kind": {
+  "function": 2819,
+  "in_place": 21,
+  "operations": 49,
+  "undetermined": 37
+ },
+ "canonicalization_status": {
+  "CANONICAL_ALREADY": 0,
+  "HUMAN_REVIEW_REQUIRED": 1547,
+  "QUARANTINE": 1146,
+  "SAFELY_CONVERTIBLE": 195,
+  "UNSUPPORTED": 38
+ },
+ "case_refusal_reasons": {
+  "ANSWER_FORM": 20,
+  "DEFAULT_ARGUMENT": 5,
+  "INPUT_ARITY": 73,
+  "INPUT_NOT_JSON": 92,
+  "MALFORMED_CASE": 96,
+  "PYTHON_CONTRACT:REFUSED": 49,
+  "PYTHON_INPUT:INPUT_ARITY": 2554,
+  "PYTHON_INPUT:INPUT_MISBINDS": 388,
+  "PYTHON_OUTPUT:OUTPUT_NOT_IN_FORM": 203,
+  "VALUE_EXCEEDS_DECLARED_WIDTH": 3,
+  "VALUE_OUTSIDE_MODEL": 19,
+  "VALUE_SHAPE": 43
+ },
+ "cases": {
+  "ambiguous": 2232,
+  "convertible": 851,
+  "malformed": 96,
+  "refused": 3545,
+  "total": 6628
+ },
+ "contract_issues": {
+  "CPP_SIGNATURE_DISAGREES": 9,
+  "JAVASCRIPT_SIGNATURE_DISAGREES": 6,
+  "JAVA_SIGNATURE_DISAGREES": 1144,
+  "STATEMENT_ALLOWS_SEVERAL_ANSWERS": 84
+ },
+ "database": {
+  "database": "neondb",
+  "is_production": true,
+  "latest_migration": "0054_contract_migration_action_class",
+  "read_only": true,
+  "role": "learnlm_census_ro"
+ },
+ "errors": 0,
+ "filters": {
+  "limit": 0,
+  "questions": null
+ },
+ "generated_at": "2026-10-04T17:20:11.759650+00:00",
+ "hidden_test_issues": {
+  "BELOW_MIN_TESTS": 1781,
+  "DUPLICATE_INPUTS": 6
+ },
+ "integer_width_evidence": {
+  "cpp only": 3,
+  "java+cpp agree": 756,
+  "none": 1613
+ },
+ "languages": {
+  "c": {
+   "NOT_TESTED": 188,
+   "PARTIAL": 1416,
+   "UNSUPPORTED": 1322,
+   "VERIFIED": 0
+  },
+  "cpp": {
+   "NOT_TESTED": 195,
+   "PARTIAL": 1554,
+   "UNSUPPORTED": 1177,
+   "VERIFIED": 0
+  },
+  "java": {
+   "NOT_TESTED": 195,
+   "PARTIAL": 1556,
+   "UNSUPPORTED": 1175,
+   "VERIFIED": 0
+  },
+  "javascript": {
+   "NOT_TESTED": 195,
+   "PARTIAL": 1556,
+   "UNSUPPORTED": 1175,
+   "VERIFIED": 0
+  },
+  "python": {
+   "NOT_TESTED": 195,
+   "PARTIAL": 1556,
+   "UNSUPPORTED": 1175,
+   "VERIFIED": 0
+  }
+ },
+ "languages_excluding_quarantine": {
+  "c": {
+   "NOT_TESTED": 188,
+   "PARTIAL": 1408,
+   "UNSUPPORTED": 184,
+   "VERIFIED": 0
+  },
+  "cpp": {
+   "NOT_TESTED": 195,
+   "PARTIAL": 1545,
+   "UNSUPPORTED": 40,
+   "VERIFIED": 0
+  },
+  "java": {
+   "NOT_TESTED": 195,
+   "PARTIAL": 1547,
+   "UNSUPPORTED": 38,
+   "VERIFIED": 0
+  },
+  "javascript": {
+   "NOT_TESTED": 195,
+   "PARTIAL": 1547,
+   "UNSUPPORTED": 38,
+   "VERIFIED": 0
+  },
+  "python": {
+   "NOT_TESTED": 195,
+   "PARTIAL": 1547,
+   "UNSUPPORTED": 38,
+   "VERIFIED": 0
+  }
+ },
+ "legacy_category_x_status": {
+  "A": {
+   "CANONICAL_ALREADY": 0,
+   "HUMAN_REVIEW_REQUIRED": 6,
+   "QUARANTINE": 0,
+   "SAFELY_CONVERTIBLE": 0,
+   "UNSUPPORTED": 0
+  },
+  "B": {
+   "CANONICAL_ALREADY": 0,
+   "HUMAN_REVIEW_REQUIRED": 176,
+   "QUARANTINE": 0,
+   "SAFELY_CONVERTIBLE": 0,
+   "UNSUPPORTED": 0
+  },
+  "C": {
+   "CANONICAL_ALREADY": 0,
+   "HUMAN_REVIEW_REQUIRED": 300,
+   "QUARANTINE": 1144,
+   "SAFELY_CONVERTIBLE": 0,
+   "UNSUPPORTED": 8
+  },
+  "D": {
+   "CANONICAL_ALREADY": 0,
+   "HUMAN_REVIEW_REQUIRED": 313,
+   "QUARANTINE": 0,
+   "SAFELY_CONVERTIBLE": 152,
+   "UNSUPPORTED": 7
+  },
+  "E": {
+   "CANONICAL_ALREADY": 0,
+   "HUMAN_REVIEW_REQUIRED": 490,
+   "QUARANTINE": 0,
+   "SAFELY_CONVERTIBLE": 0,
+   "UNSUPPORTED": 2
+  },
+  "F": {
+   "CANONICAL_ALREADY": 0,
+   "HUMAN_REVIEW_REQUIRED": 13,
+   "QUARANTINE": 0,
+   "SAFELY_CONVERTIBLE": 43,
+   "UNSUPPORTED": 3
+  },
+  "G": {
+   "CANONICAL_ALREADY": 0,
+   "HUMAN_REVIEW_REQUIRED": 107,
+   "QUARANTINE": 0,
+   "SAFELY_CONVERTIBLE": 0,
+   "UNSUPPORTED": 1
+  },
+  "H": {
+   "CANONICAL_ALREADY": 0,
+   "HUMAN_REVIEW_REQUIRED": 77,
+   "QUARANTINE": 2,
+   "SAFELY_CONVERTIBLE": 0,
+   "UNSUPPORTED": 17
+  },
+  "I": {
+   "CANONICAL_ALREADY": 0,
+   "HUMAN_REVIEW_REQUIRED": 65,
+   "QUARANTINE": 0,
+   "SAFELY_CONVERTIBLE": 0,
+   "UNSUPPORTED": 0
+  }
+ },
+ "measurements": {
+  "elapsed_seconds": 25.4,
+  "queries": 7
+ },
+ "quarantine_reasons": {
+  "CONTENT_QUARANTINE": 1,
+  "MALFORMED_SUITE": 7,
+  "NOT_AUTHORED": 1137,
+  "NO_HIDDEN_TESTS": 1
+ },
+ "questions": 2926,
+ "repair_class_any": {
+  "CASE_REPAIR": 1042,
+  "COMPARATOR_DECISION": 106,
+  "CONTRACT_DISAGREEMENT": 1153,
+  "KIND_DECISION": 110,
+  "MECHANICAL_CONVERSION": 195,
+  "MODEL_EXTENSION": 1175,
+  "NAME_DECISION": 1,
+  "NONE": 0,
+  "STRUCTURAL_ENCODING_CONFIRMATION": 113,
+  "TYPE_CONFIRMATION": 2205,
+  "WITHHOLD": 1146
+ },
+ "repair_class_primary": {
+  "CASE_REPAIR": 319,
+  "COMPARATOR_DECISION": 41,
+  "CONTRACT_DISAGREEMENT": 11,
+  "KIND_DECISION": 108,
+  "MECHANICAL_CONVERSION": 195,
+  "MODEL_EXTENSION": 38,
+  "NAME_DECISION": 1,
+  "NONE": 0,
+  "STRUCTURAL_ENCODING_CONFIRMATION": 17,
+  "TYPE_CONFIRMATION": 1050,
+  "WITHHOLD": 1146
+ },
+ "schema_version": 1,
+ "servable": {
+  "CANONICAL_ALREADY": 0,
+  "HUMAN_REVIEW_REQUIRED": 1379,
+  "QUARANTINE": 7,
+  "SAFELY_CONVERTIBLE": 195,
+  "UNSUPPORTED": 20
+ },
+ "signature_types": {
+  "(unresolved)": 1641,
+  "bool": 2,
+  "fixed_list<int32,1>": 4,
+  "fixed_list<int32,2>": 4,
+  "float64": 10,
+  "int32": 208,
+  "linked_list<int32>": 35,
+  "list<float64>": 2,
+  "list<int32>": 172,
+  "list<list<int32>>": 69,
+  "list<list<string>>": 28,
+  "list<string>": 75,
+  "return (unresolved)": 2071,
+  "return bool": 196,
+  "return fixed_list<float64,2>": 1,
+  "return float64": 17,
+  "return int32": 221,
+  "return linked_list<int32>": 23,
+  "return list<bool>": 3,
+  "return list<float64>": 4,
+  "return list<int32>": 50,
+  "return list<list<int32>>": 31,
+  "return list<list<string>>": 11,
+  "return list<string>": 46,
+  "return nullable<string>": 1,
+  "return string": 122,
+  "return tree<int32>": 22,
+  "string": 427,
+  "tree<int32>": 89
+ },
+ "trusted": {
+  "CANONICAL_ALREADY": 0,
+  "HUMAN_REVIEW_REQUIRED": 6,
+  "QUARANTINE": 0,
+  "SAFELY_CONVERTIBLE": 0,
+  "UNSUPPORTED": 0
+ },
+ "unsupported_codes": {
+  "TYPE_OUTSIDE_MODEL": 31,
+  "VALUE_OUTSIDE_MODEL": 6,
+  "VARIADIC_SIGNATURE": 1138
+ },
+ "unsupported_types": {
+  "(TreeNode, TreeNode)": 1,
+  "Employee": 1,
+  "ImmutableListNode": 1,
+  "Node": 24,
+  "dict": 5,
+  "dict[int, list[int]]": 1,
+  "dict[str, int]": 1,
+  "dict[str, list[str]]": 1,
+  "list<linked_list<int32>>": 1,
+  "list<list<list<int(width unstated)>>>": 1,
+  "list<tree<int32>>": 2,
+  "nullable<list<int(width unstated)>>": 1,
+  "tuple[float, tuple[tuple[int, int, int], tuple[int, int, int]]]": 1,
+  "tuple[int, list[list[int]]]": 1,
+  "tuple[int, str]": 1,
+  "tuple[str, int]": 1
+ },
+ "version_tables": "absent"
+}

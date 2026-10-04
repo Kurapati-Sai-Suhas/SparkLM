@@ -437,7 +437,7 @@ def grade_submission(session, question_id, language, source, commit=False,
     if not isinstance(source, str) or not source.strip():
         raise ToolError("grade_submission needs source code")
 
-    from groups.services import GradingService
+    from groups.services import GradingService, GradingUnavailable
 
     # The runner is INJECTED, exactly as the view does it. Constructing a
     # default here would give the agent its own execution path, and two
@@ -446,7 +446,20 @@ def grade_submission(session, question_id, language, source, commit=False,
     if runner is None:
         from groups.coding_views import _run_on_judge0 as runner
 
-    grade = GradingService(runner=runner).grade(question, language, source)
+    try:
+        grade = GradingService(runner=runner).grade(question, language, source)
+    except GradingUnavailable as exc:
+        # A provider failure is not a grade (D-core Phase 0). It used to
+        # escape as an exception the orchestrator does not catch; it is now a
+        # tool error the orchestrator already handles, nothing is persisted,
+        # and the failure is recorded like Submit's.
+        from groups import execution_failures
+        from groups.models import ExecutionFailure
+
+        execution_failures.record(
+            ExecutionFailure.CONTEXT_AGENT, exc, user=session.user,
+            question_id=question_id, language=language)
+        raise ToolError(f"execution unavailable: {exc.outcome}")
     result = {
         "question_id": question_id,
         "all_passed": grade.all_passed,

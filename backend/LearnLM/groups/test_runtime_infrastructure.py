@@ -174,9 +174,11 @@ def test_the_runner_carries_the_diagnosis_without_changing_its_contract():
     """
     import inspect
 
-    from groups import coding_views
+    from groups import execution_provider
 
-    source = inspect.getsource(coding_views._run_on_judge0)
+    # The request and its failure classification moved to the provider
+    # adapter in D-core Phase 1; `_run_on_judge0` delegates to it.
+    source = inspect.getsource(execution_provider._failure)
 
     assert '"error"' in source
     assert "judge0_category" in source
@@ -202,6 +204,25 @@ def test_no_retry_loop_was_introduced():
             loops = [n for n in ast.walk(node)
                      if isinstance(n, (ast.For, ast.While))]
             assert loops == [], "_run_on_judge0 contains a loop"
+
+    # D-core Phase 1 moved the request into the provider adapter. WAIT — the
+    # default — has no loop at all. POLL (opt-in) loops over GETs of ONE
+    # token; it never re-submits, so it cannot spend a second submission.
+    from groups import execution_provider
+
+    provider = ast.parse(pathlib.Path(
+        inspect.getfile(execution_provider)).read_text("utf-8"))
+    for node in ast.walk(provider):
+        if not isinstance(node, ast.FunctionDef):
+            continue
+        loops = [n for n in ast.walk(node)
+                 if isinstance(n, (ast.For, ast.While))]
+        if node.name == "execute":
+            assert loops == [], "the WAIT path contains a loop"
+        for loop in loops:
+            posts = [n for n in ast.walk(loop)
+                     if isinstance(n, ast.Attribute) and n.attr == "post"]
+            assert posts == [], f"{node.name} re-submits inside a loop"
 
 
 # ═════════════════════════════════════════════════════════════

@@ -152,11 +152,26 @@ def plan(question, batch, operator, target, digest=None):
 # ═════════════════════════════════════════════════════════════
 
 def test_the_graph_is_the_smallest_one_that_publishes_a_verified_question():
+    """Plus retirement (D-core Phase 0): every status may retire, RETIRED
+    leads nowhere."""
     assert Question.STATUS_TRANSITIONS == {
         ("DRAFT", "PENDING_REVIEW"),
         ("PENDING_REVIEW", "PUBLISHED"),
         ("PUBLISHED", "PENDING_REVIEW"),
+        ("DRAFT", "RETIRED"),
+        ("PENDING_REVIEW", "RETIRED"),
+        ("PUBLISHED", "RETIRED"),
+        ("BLOCKED", "RETIRED"),
     }
+
+
+def test_retired_is_reachable_from_every_other_status_and_is_terminal():
+    others = {value for value, _ in Question.STATUS_CHOICES} - {
+        Question.STATUS_RETIRED}
+    assert {frm for frm, to in Question.STATUS_TRANSITIONS
+            if to == Question.STATUS_RETIRED} == others
+    assert not any(frm == Question.STATUS_RETIRED
+                   for frm, _to in Question.STATUS_TRANSITIONS)
 
 
 def test_no_edge_reaches_published_directly_from_draft():
@@ -169,9 +184,59 @@ def test_no_edge_reaches_published_directly_from_draft():
 
 
 def test_blocked_has_no_writer_yet():
-    """Census and the oracle pipeline read BLOCKED; nothing writes it."""
-    assert not any(Question.STATUS_BLOCKED in edge
-                   for edge in Question.STATUS_TRANSITIONS)
+    """
+    Census and the oracle pipeline read BLOCKED; nothing writes it. Its only
+    edge is OUT, to RETIRED (D-core Phase 0) — no edge leads in.
+    """
+    assert not any(to == Question.STATUS_BLOCKED
+                   for _frm, to in Question.STATUS_TRANSITIONS)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("current", [Question.STATUS_DRAFT,
+                                     Question.STATUS_PENDING_REVIEW])
+def test_an_unpublished_question_can_be_retired(question, batch, operator,
+                                                current):
+    Question.objects.filter(pk=question.pk).update(status=current)
+    question.refresh_from_db()
+
+    move(question, batch, operator, Question.STATUS_RETIRED)
+
+    question.refresh_from_db()
+    assert question.status == Question.STATUS_RETIRED
+
+
+@pytest.mark.django_db
+def test_a_published_verified_question_can_be_retired_and_stops_counting(
+        question, batch, reference, evidence, approval, operator):
+    """Retirement needs no evidence: it only removes. Trust is left as it
+    was, but eligibility requires PUBLISHED, so it ends."""
+    Question.objects.filter(pk=question.pk).update(
+        status=Question.STATUS_PUBLISHED,
+        trust_state=Question.TRUST_ORACLE_VERIFIED, verified_language="python")
+    question.refresh_from_db()
+
+    move(question, batch, operator, Question.STATUS_RETIRED)
+
+    question.refresh_from_db()
+    assert question.status == Question.STATUS_RETIRED
+    assert question.trust_state == Question.TRUST_ORACLE_VERIFIED
+    assert question.is_adaptive_eligible is False
+    assert question.adaptive_eligible_for("python") is False
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("target", [Question.STATUS_DRAFT,
+                                    Question.STATUS_PENDING_REVIEW,
+                                    Question.STATUS_PUBLISHED])
+def test_a_retired_question_cannot_come_back(question, batch, operator,
+                                             target):
+    Question.objects.filter(pk=question.pk).update(
+        status=Question.STATUS_RETIRED)
+    question.refresh_from_db()
+
+    with pytest.raises(ops.GateFailure, match="not a legal transition"):
+        move(question, batch, operator, target)
 
 
 @pytest.mark.django_db

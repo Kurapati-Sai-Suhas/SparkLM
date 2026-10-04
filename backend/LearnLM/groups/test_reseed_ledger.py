@@ -433,9 +433,12 @@ def test_the_pre_image_is_still_immutable(stub, batch):
 
 @pytest.mark.django_db
 def test_a_question_with_a_ledger_row_cannot_be_deleted(stub, batch):
+    """Questions are never deleted at all now (D-core Phase 0)."""
+    from groups.models import QuestionDeletionRefused
+
     ReseedLedger.objects.create(batch=batch, question=stub)
 
-    with pytest.raises(ProtectedError):
+    with pytest.raises(QuestionDeletionRefused):
         stub.delete()
 
     assert Question.objects.filter(pk=stub.pk).exists()

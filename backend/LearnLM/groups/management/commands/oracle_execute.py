@@ -223,26 +223,28 @@ class Command(BaseCommand):
         must not re-ask Judge0 once per question, which matters more now that
         the id varies — and matters most when Judge0 is rate-limiting.
         """
-        import os
-
         import requests
+
+        from common import execution_config
 
         if self._runtime_cache is None:
             self._runtime_cache = {}
         if language_id in self._runtime_cache:
             return self._runtime_cache[language_id]
 
-        host = os.environ.get("JUDGE0_API_HOST")
-        key = os.environ.get("JUDGE0_API_KEY")
-        base = os.environ.get("JUDGE0_URL", f"https://{host}" if host else "")
-        if not (host and key and base and language_id):
+        # The ONE configuration source (D-core Phase 0). This used to read
+        # the environment itself with no host default, so the Oracle and the
+        # grader could disagree about which Judge0 product a language id
+        # named.
+        config = execution_config.judge0_config()
+        if not (config.configured and language_id):
             return None
 
         name = None
         try:
             response = requests.get(
-                f"{base}/languages/{language_id}",
-                headers={"X-RapidAPI-Key": key, "X-RapidAPI-Host": host},
+                f"{config.base_url}/languages/{language_id}",
+                headers=config.headers(),
                 timeout=10)
             response.raise_for_status()
             name = response.json().get("name")

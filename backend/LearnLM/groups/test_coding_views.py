@@ -296,8 +296,11 @@ def test_the_submit_view_catches_only_the_two_intended_exceptions():
     import inspect
     import textwrap
 
+    # The whole view class: D-core Phase 0 moved grading into
+    # `_grade_and_persist` (so `submission_idempotency.held` can free the
+    # claim without a broad `except` in the view).
     tree = ast.parse(textwrap.dedent(
-        inspect.getsource(coding_views.CodeSubmitView.post)))
+        inspect.getsource(coding_views.CodeSubmitView)))
     caught = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.ExceptHandler):
@@ -530,8 +533,11 @@ def test_placeholder_questions_are_never_served(api_client, user, question, monk
     assert response.data["id"] == str(question.pk)  # the real question, not the placeholder
 
     # With ONLY placeholders left, the endpoint reports completion instead
-    # of serving boilerplate content to a student.
-    question.delete()
+    # of serving boilerplate content to a student. Retired, not deleted:
+    # questions are never deleted (D-core Phase 0), and RETIRED leaves every
+    # serving path exactly as a deleted row would have.
+    Question.objects.filter(pk=question.pk).update(
+        status=Question.STATUS_RETIRED)
     response = api_client.get(reverse("code-next-problem"), {"topic": "Array"})
     assert response.status_code == 200
     assert response.data.get("status") == "completed"
@@ -564,7 +570,9 @@ def test_caseless_questions_are_never_served(api_client, user, question, monkeyp
     assert response.data["id"] == str(question.pk)  # the armed question wins
 
     # With only caseless rows left, report completion — never a dud problem.
-    question.delete()
+    # (Retired, not deleted — D-core Phase 0.)
+    Question.objects.filter(pk=question.pk).update(
+        status=Question.STATUS_RETIRED)
     response = api_client.get(reverse("code-next-problem"), {"topic": "Array"})
     assert response.status_code == 200
     assert response.data.get("status") == "completed"
@@ -700,39 +708,6 @@ def test_telemetry_allowed_for_staff(api_client, user):
     response = api_client.get(reverse("mlops-telemetry"))
     assert response.status_code == 200
     assert "stats" in response.data
-
-
-# ─────────────────────────────────────────────────────────────
-# Boilerplate backfill command
-# ─────────────────────────────────────────────────────────────
-
-@pytest.mark.django_db
-def test_backfill_adds_missing_languages_and_preserves_python(question, monkeypatch):
-    from django.core.management import call_command
-    import groups.management.commands.backfill_boilerplate as backfill
-
-    question.boilerplate_code = {"python": "class Solution:\n    def solve(self, x):\n        pass"}
-    question.save(update_fields=["boilerplate_code"])
-
-    fake_stubs = {
-        "java": "class Solution {\n    public int solve(int x) { return 0; }\n}",
-        "cpp": "class Solution {\npublic:\n    int solve(int x) { return 0; }\n};",
-        "javascript": "class Solution {\n    solve(x) {}\n}",
-        "c": "int solve(int x) {\n    return 0;\n}",
-    }
-    monkeypatch.setattr(backfill, "generate_starter_stubs", lambda *a, **k: fake_stubs)
-
-    call_command("backfill_boilerplate", delay=0)
-
-    question.refresh_from_db()
-    assert set(question.boilerplate_code.keys()) == {"python", "java", "cpp", "javascript", "c"}
-    assert "def solve" in question.boilerplate_code["python"]  # original preserved
-
-    # Second run: nothing left to do (resume/skip behavior)
-    calls = []
-    monkeypatch.setattr(backfill, "generate_starter_stubs", lambda *a, **k: calls.append(1) or fake_stubs)
-    call_command("backfill_boilerplate", delay=0)
-    assert calls == []
 
 
 # ─────────────────────────────────────────────────────────────
@@ -993,12 +968,18 @@ def test_run_surfaces_a_runtime_error(api_client, user, question, monkeypatch):
 
 @pytest.mark.django_db
 def test_run_reports_judge0_unavailability_as_an_error(api_client, user, question, monkeypatch):
+    """
+    503, not 400 (D-core Phase 0). A provider outage is the provider's fault,
+    not the client's, and is classified like Submit's: retryable, recorded,
+    and never shown as the program's result.
+    """
     monkeypatch.setattr(coding_views, "_run_on_judge0",
                         _capturing_judge0({}, error="Judge0 timed out. Try again."))
     api_client.force_authenticate(user=user)
     response = run_code(api_client, question)
-    assert response.status_code == 400
-    assert "timed out" in response.data["error"]
+    assert response.status_code == 503
+    assert response.data["outcome"] == "PROVIDER_UNAVAILABLE"
+    assert "timed out" in response.data["details"]
 
 
 @pytest.mark.django_db

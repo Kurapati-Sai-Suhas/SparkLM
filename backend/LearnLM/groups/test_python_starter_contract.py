@@ -16,8 +16,13 @@ So it accepted both of the largest failure classes:
                          newlines lost somewhere in generation; does not
                          parse at all. 21 questions.
 
-The repair is at the validator, not in 293 rows: it now delegates to
+The repair was at the validator, not in 293 rows: it delegated to
 `language_readiness`, which is the one definition of "can this execute".
+
+D-core Phase 0 deleted `reseed_questions`, the generator that validator
+belonged to (it wrote LLM content and hidden tests with no gate), and its
+validator tests with it. What remains here is the part that outlives it: the
+annotation repair is semantics-preserving, and readiness is the judge.
 
 `structural_type` is deliberately still allowed through — a signature naming
 TreeNode cannot execute either, but that is the M5 gap, and blocking it here
@@ -28,117 +33,14 @@ import ast
 import inspect
 import re
 
-import pytest
-
 from groups import language_readiness
-from groups.management.commands import reseed_questions
 
 GOOD = ("class Solution:\n"
         "    def f(self, nums: list[int]) -> int:\n        pass\n")
 CAPITAL_LIST = ("class Solution:\n"
                 "    def f(self, nums: List[int]) -> int:\n        pass\n")
-UNPARSEABLE = "class Solution: def f(self, x: int) -> int: pass"
-NO_SOLUTION = ("class MinStack:\n"
-               "    def push(self, x: int) -> None:\n        pass\n")
 STRUCTURAL = ("class Solution:\n"
               "    def f(self, root: TreeNode) -> bool:\n        pass\n")
-UNANNOTATED = "class Solution:\n    def f(self, nums):\n        pass\n"
-
-
-@pytest.fixture
-def validate():
-    return reseed_questions.Command()._validate_starter_code
-
-
-# ═════════════════════════════════════════════════════════════
-# The two classes the validator used to accept
-# ═════════════════════════════════════════════════════════════
-
-def test_a_capitalised_typing_name_is_rejected(validate):
-    """
-    84 questions in the bank carry exactly this. `List` is not a builtin and
-    the harness emits no imports, so it raises at class-definition time.
-    """
-    problem = validate({"python": CAPITAL_LIST})
-
-    assert problem is not None
-    assert "List" in problem and "NameError" in problem
-
-
-def test_an_unparseable_starter_is_rejected(validate):
-    """21 questions, newlines lost somewhere between the model and storage."""
-    problem = validate({"python": UNPARSEABLE})
-
-    assert problem is not None
-    assert "does not parse" in problem
-
-
-def test_the_lowercase_builtin_generic_is_accepted(validate):
-    """
-    `list[int]` is the convention the generator's own prompt documents, and
-    the reason Judge0 language id 92 (Python 3.11) was selected over 71.
-    """
-    assert validate({"python": GOOD}) is None
-
-
-# ═════════════════════════════════════════════════════════════
-# The checks that already worked must keep working
-# ═════════════════════════════════════════════════════════════
-
-def test_a_missing_solution_class_is_still_rejected(validate):
-    problem = validate({"python": NO_SOLUTION})
-
-    assert problem is not None and "Solution" in problem
-
-
-def test_unannotated_parameters_are_still_rejected(validate):
-    problem = validate({"python": UNANNOTATED})
-
-    assert problem is not None and "unannotated" in problem
-
-
-def test_a_self_contained_starter_without_main_is_still_rejected(validate):
-    problem = validate({"cpp": "class Solution {};\n"})
-
-    assert problem is not None and "main()" in problem
-
-
-# ═════════════════════════════════════════════════════════════
-# The deliberate M5 exception
-# ═════════════════════════════════════════════════════════════
-
-def test_a_structural_type_is_allowed_through(validate):
-    """
-    NOT an oversight. TreeNode cannot execute either, but blocking it at
-    generation would make every tree and linked-list question ungeneratable
-    while M5 is still undecided. It stays visible in the readiness report.
-    """
-    assert validate({"python": STRUCTURAL}) is None
-    assert language_readiness.assess_source(
-        STRUCTURAL, "python").cause == language_readiness.STRUCTURAL_TYPE
-
-
-def test_the_exception_is_narrow_and_named():
-    """
-    Only `structural_type` is exempt. A future cause must be considered
-    explicitly rather than inheriting the exemption.
-    """
-    source = inspect.getsource(reseed_questions.Command._readiness_blocker)
-
-    assert "STRUCTURAL_TYPE" in source
-    for other in ("UNDEFINED_ANNOTATION", "UNPARSEABLE", "NO_ENTRY_POINT"):
-        assert other not in source, other
-
-
-# ═════════════════════════════════════════════════════════════
-# One definition, not a second partial copy
-# ═════════════════════════════════════════════════════════════
-
-def test_the_validator_delegates_rather_than_reimplementing():
-    source = inspect.getsource(reseed_questions.Command._readiness_blocker)
-
-    assert "language_readiness" in source
-    assert "ast.parse" not in source
 
 
 def test_the_generator_prompt_documents_the_lowercase_convention():

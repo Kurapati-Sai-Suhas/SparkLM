@@ -81,7 +81,8 @@ def output_identity(output):
 
 def record_execution(*, question, reference, stdin, produced_output, status,
                      execution_contract_version, executor=None,
-                     executed_at=None, is_authoritative=False, using=None):
+                     executed_at=None, is_authoritative=False, using=None,
+                     runtime_identity=None):
     """
     Record one execution. Returns the created `OracleExecution`.
 
@@ -137,6 +138,7 @@ def record_execution(*, question, reference, stdin, produced_output, status,
         status=status,
         executed_at=executed_at or timezone.now(),
         executor=executor or {},
+        runtime_identity=runtime_identity,
         provenance_schema_version=OracleExecution.PROVENANCE_SCHEMA_VERSION,
         is_authoritative=is_authoritative,
     )

@@ -75,11 +75,31 @@ class QuestionAdmin(admin.ModelAdmin):
     #
     # This is a narrowing, and it is deliberate. Editing a question's content
     # now requires a code path that leaves evidence.
+    #
+    # D-core Phase 0 finishes the narrowing: the admin is now VIEW-ONLY for
+    # questions. The previous list left `topic`, `title`, `base_difficulty`
+    # and `verified_language` editable — the last one being the language a
+    # verified question counts as trusted in, editable by dropdown — and
+    # left Add and Delete enabled, so a staff account could create a question
+    # outside every pipeline or delete one together with the learner history
+    # that cascaded from it. Every field is read-only and both actions are
+    # gone; questions change only through the gated commands, and are retired
+    # rather than deleted.
     readonly_fields = [
-        'status', 'trust_state',
+        'topic', 'title', 'base_difficulty',
+        'status', 'trust_state', 'verified_language',
         'content', 'hidden_test_cases', 'boilerplate_code',
         'hidden_wrapper_code', 'execution_contract_version',
     ]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
 
 
 @admin.register(CodeSubmission)
@@ -87,3 +107,16 @@ class CodeSubmissionAdmin(admin.ModelAdmin):
     search_fields = ['question__title', 'user__username']
     list_display = ['user', 'question', 'status', 'language', 'submitted_at']
     list_filter = ['status', 'language']
+
+    # Learner history (D-core Phase 0). A submission is the record of what a
+    # learner did and what they were told; it is evidence for every learner
+    # model that reads it, so it is viewable here and never editable or
+    # deletable.
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False

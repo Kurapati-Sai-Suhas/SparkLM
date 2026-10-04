@@ -335,8 +335,17 @@ def test_different_languages_may_both_be_active(question):
     ).count() == 2
 
 
-def test_deleting_a_question_removes_its_reference_solutions(question, reference):
-    """No orphaned grading truth pointing at a question that no longer exists."""
-    Question.objects.filter(pk=question.pk).delete()
+def test_a_question_and_its_reference_solutions_cannot_be_deleted(
+        question, reference):
+    """
+    No orphaned grading truth (the original concern) — now because nothing
+    is ever orphaned: questions are retired, never deleted (D-core Phase 0),
+    so a reference always points at a question that exists.
+    """
+    from groups.models import QuestionDeletionRefused
 
-    assert not ReferenceSolution.objects.filter(pk=reference.pk).exists()
+    with pytest.raises(QuestionDeletionRefused):
+        Question.objects.filter(pk=question.pk).delete()
+
+    assert Question.objects.filter(pk=question.pk).exists()
+    assert ReferenceSolution.objects.filter(pk=reference.pk).exists()

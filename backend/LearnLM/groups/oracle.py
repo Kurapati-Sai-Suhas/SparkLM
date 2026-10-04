@@ -27,6 +27,7 @@ commands. Nothing here is imported by a view, and
 and builds an HTTP response.
 """
 
+from groups import execution_status
 from groups.models import ReferenceSolution
 from groups.services import GradingService
 from groups.utils import normalize_output
@@ -191,11 +192,16 @@ class OracleService:
             GradingService.prepare_stdin(question, reference.language, stdin)
         )
 
-        if "error" in verdict:
-            raise OracleUnavailable(verdict["error"])
+        # Classified by the one state machine (D-core Phase 0). A provider
+        # fault — no status, queued, processing, internal error, exec-format
+        # error, unknown id — used to raise OracleFailed, which BLOCKS the
+        # problem as if its human-approved reference were broken. It is the
+        # provider, not the reference: unavailable, retry later.
+        run = execution_status.classify_judge0(verdict)
+        if not run.attributable:
+            raise OracleUnavailable(run.describe())
 
-        status_id = verdict.get("status_id")
-        if status_id != JUDGE0_ACCEPTED:
+        if not run.ran_to_completion:
             raise OracleFailed(
                 f"reference solution for question {question.pk} did not run "
                 f"cleanly on {stdin!r}: status={verdict.get('status')!r} "

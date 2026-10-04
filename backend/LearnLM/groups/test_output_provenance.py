@@ -540,12 +540,21 @@ def test_a_reference_with_provenance_cannot_be_deleted(question, reference):
 
 
 def test_a_question_with_provenance_cannot_be_deleted(question, reference):
-    from django.db.models import ProtectedError
+    """
+    Still true, by a stronger lock (D-core Phase 0): no question can be
+    deleted at all, so evidence can never be orphaned. PROTECT on the
+    foreign key remains underneath as the second lock.
+    """
+    from django.db import models as dj
+
+    from groups.models import QuestionDeletionRefused
 
     record(question, reference)
 
-    with pytest.raises(ProtectedError):
+    with pytest.raises(QuestionDeletionRefused):
         question.delete()
+    assert OracleExecution._meta.get_field(
+        "question").remote_field.on_delete is dj.PROTECT
 
 
 # ═════════════════════════════════════════════════════════════

@@ -32,7 +32,9 @@ comparison still happens and nothing here reaches ORACLE_VERIFIED at all.
 
 from dataclasses import asdict, dataclass, field
 
-from groups import execution_contract, hidden_tests, provenance
+from groups import (
+    execution_contract, execution_identity, hidden_tests, provenance,
+)
 from groups.models import OracleExecution, Question, ReferenceSolution
 from groups.oracle import (
     OracleError, OracleFailed, OracleService, OracleUnapproved, OracleUnavailable,
@@ -299,11 +301,16 @@ def _record(enabled, question, reference, stdin, output, status,
             contract_version, executor, result, using=None):
     if not enabled:
         return
+    # The identity in force when the output was produced (D-core Phase 1),
+    # read from the same database the evidence is written to. None when no
+    # identity was ever observed there — recorded as such, never guessed.
+    identity, _assurance = execution_identity.current_identity(
+        reference.language, using=using)
     execution = provenance.record_execution(
         question=question, reference=reference, stdin=stdin,
         produced_output=output, status=status,
         execution_contract_version=contract_version, executor=executor or {},
-        using=using)
+        using=using, runtime_identity=identity)
     result.provenance_ids.append(execution.pk)
 
 

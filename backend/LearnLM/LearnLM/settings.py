@@ -859,8 +859,11 @@ NIM_API_KEY = os.getenv("NIM_API_KEY")
 # VITE_GOOGLE_CLIENT_ID), but it must match exactly or every token is
 # rejected.
 GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID")
-JUDGE0_API_KEY = os.getenv("JUDGE0_API_KEY")
-JUDGE0_API_HOST = os.getenv("JUDGE0_API_HOST", "judge0-extra-ce.p.rapidapi.com")
+# Judge0 is configured in ONE place: `common.execution_config`. The settings
+# constants that used to sit here defaulted the host to judge0-EXTRA-ce while
+# the grader defaulted to judge0-ce — two products with different language
+# catalogues — and nothing read them, so they are gone rather than kept as a
+# second, contradictory source (D-core Phase 0).
 
 # Channel layer for Daphne/Channels WebSockets.
 # In-memory works for a SINGLE Daphne process only — with multiple

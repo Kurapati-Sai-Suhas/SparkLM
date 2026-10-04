@@ -9,7 +9,8 @@ THE CONTRACT
 This is not inferred from the registry flag. It is stated in
 `ai_services.generate_full_question`'s own prompt ("A 'Solution' class for
 c/cpp has no entry point, cannot link, and will be rejected"), matched by its
-fallback template, and enforced by `reseed_questions._validate_starter_code`.
+fallback template, and was enforced by `reseed_questions._validate_starter_code`
+until D-core Phase 0 deleted that ungated generator.
 
 WHAT WENT WRONG
     A second generator, `generate_starter_stubs`, described the opposite
@@ -183,12 +184,12 @@ def test_every_restatement_of_the_self_contained_set_agrees():
     drifts is the one deciding whether a learner's program gets a main().
     """
     from groups import contract_reconciliation
-    from groups.management.commands import reseed_questions
 
     registry = {lang.key for lang in languages.REGISTRY if lang.self_contained}
 
-    for restatement in (contract_reconciliation.SELF_CONTAINED_LANGUAGES,
-                        reseed_questions.Command.SELF_CONTAINED):
+    # `reseed_questions.Command.SELF_CONTAINED` was the third copy; the
+    # command was deleted in D-core Phase 0.
+    for restatement in (contract_reconciliation.SELF_CONTAINED_LANGUAGES,):
         # Restatements include the "c++" alias; canonicalise before comparing.
         assert {languages.canonical(key) for key in restatement} == registry
 
@@ -271,24 +272,6 @@ def test_both_generators_describe_the_same_contract():
         assert phrase in full, phrase
     for phrase in ("SELF-CONTAINED", "main()", "no entry point"):
         assert phrase in stubs, phrase
-
-
-def test_the_reseed_validator_still_rejects_a_cpp_stub_without_main():
-    """Unchanged by M4, and load-bearing: the newer path was already correct."""
-    from groups.management.commands import reseed_questions
-
-    command = reseed_questions.Command()
-    problem = command._validate_starter_code({"cpp": CPP_SOLUTION_CLASS})
-
-    assert problem and "main()" in problem
-
-
-def test_the_reseed_validator_accepts_a_complete_program():
-    from groups.management.commands import reseed_questions
-
-    command = reseed_questions.Command()
-
-    assert command._validate_starter_code({"cpp": CPP_COMPLETE}) is None
 
 
 # ═════════════════════════════════════════════════════════════

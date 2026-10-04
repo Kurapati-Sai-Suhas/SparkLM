@@ -34,7 +34,10 @@ from dataclasses import dataclass, field
 from django.db import transaction
 
 from common import languages
-from groups import execution_adapter, execution_contract
+from groups import (
+    execution_adapter, execution_contract, execution_identity,
+    execution_status,
+)
 from .engines.agentic_coach import trigger_agentic_coach
 from .engines.elo_engine import EloEngine
 from .engines.hlr_engine import HLREngine
@@ -286,11 +289,37 @@ def wrapper_for(question, lang_key):
 
 
 class GradingUnavailable(Exception):
-    """Judge0 could not grade the submission (timeout or transport failure)."""
+    """
+    The provider could not grade the submission (D-core Phase 0).
 
-    def __init__(self, details):
+    Raised for EVERY non-attributable outcome, not only transport failures:
+    a missing status, In Queue, Processing, Internal Error, Exec Format Error,
+    an unknown status id. Each one is the provider failing, so none of them
+    may become a learner verdict — the caller answers 503 and persists
+    nothing.
+
+    `outcome` is the `execution_status` outcome that caused it; `retryable`
+    says whether trying again later can plausibly succeed.
+    """
+
+    def __init__(self, details, outcome=None, retryable=True,
+                 provider_status_id=None, category="", case_index=None):
         super().__init__(details)
         self.details = details
+        self.outcome = outcome or execution_status.PROVIDER_UNAVAILABLE
+        self.retryable = retryable
+        self.provider_status_id = provider_status_id
+        self.category = category
+        self.case_index = case_index
+
+    @classmethod
+    def from_run(cls, run, case_index=None):
+        # The provider's own error line when it gave one (unchanged from
+        # before Phase 0); the classified description otherwise.
+        return cls(run.message or run.describe(), outcome=run.outcome,
+                   retryable=run.retryable,
+                   provider_status_id=run.provider_status_id,
+                   category=run.category, case_index=case_index)
 
 
 class ExecutionContractError(Exception):
@@ -326,6 +355,10 @@ class GradeResult:
     passed: int
     total: int
     results: list = field(default_factory=list)
+    #: Per-case provenance (D-core Phase 1): outcome, provider status, time,
+    #: memory, a hash of the output and the provider token — see
+    #: `execution_identity.case_record`. Stored on the submission.
+    case_records: list = field(default_factory=list)
 
     @property
     def all_passed(self):
@@ -371,7 +404,17 @@ class GradingService:
 
         passed = 0
         results = []
+        case_records = []
         test_cases = question.hidden_test_cases
+
+        # An empty suite has nothing to say about the program, so it cannot
+        # produce a verdict (D-core Phase 0). This used to fall through to
+        # `passed == total == 0` and grade every submission `accepted`.
+        # `_servable_questions()` already excludes such questions; this makes
+        # the grader refuse them on its own authority too.
+        if not test_cases:
+            raise ExecutionContractError(
+                f"question {question.pk} has no hidden test cases")
 
         for i, tc in enumerate(test_cases):
             # Both fields read WITHOUT assuming they are text. This used to be
@@ -385,8 +428,15 @@ class GradingService:
             verdict = self._runner(
                 executable_code, language,
                 self.prepare_stdin(question, language, raw_stdin))
-            if "error" in verdict:
-                raise GradingUnavailable(verdict["error"])
+
+            # The provider's answer, classified BEFORE anything is compared.
+            # Anything not attributable to the program — a missing status,
+            # queued, processing, internal error, exec-format error, an
+            # unknown id, or no usable response at all — aborts the whole
+            # grade: a suite the provider half-executed supports no verdict.
+            run = execution_status.classify_judge0(verdict)
+            if not run.attributable:
+                raise GradingUnavailable.from_run(run, case_index=i + 1)
 
             expected = raw_expected.strip()
 
@@ -404,39 +454,34 @@ class GradingService:
                 verdict.get('stderr'), verdict.get('compile_output'),
             )
 
-            ok = (actual_norm == expected_norm) and verdict.get('status_id') == 3
+            outcome = execution_status.case_outcome(
+                run, actual_norm == expected_norm)
+            ok = outcome == execution_status.ACCEPTED
             if ok:
                 passed += 1
 
             results.append({
                 "test_case":       i + 1,
                 "passed":          ok,
+                "outcome":         outcome,
                 "status":          verdict.get('status'),
-                # status_id is required by the final-status detection scan —
-                # without it every non-pass collapses to wrong_answer and
-                # TLE/compile/runtime errors are never reported correctly.
                 "status_id":       verdict.get('status_id'),
                 "your_output":     actual,
                 "expected_output": expected,
                 "time":            verdict.get('time'),
                 "memory":          verdict.get('memory'),
             })
+            case_records.append(
+                execution_identity.case_record(i + 1, outcome, verdict))
 
         total = len(test_cases)
 
-        # Accurately report Judge0 status instead of defaulting to wrong_answer.
-        final_status = "accepted" if passed == total else "wrong_answer"
-        for v in results:
-            status_id = v.get("status_id")
-            if status_id == 5:
-                final_status = "time_limit"
-                break
-            elif status_id == 6:
-                final_status = "compile_error"
-                break
-            elif status_id in [7, 8, 9, 10, 11, 12]:
-                final_status = "runtime_error"
-                break
+        # One reduction, defined in `execution_status` and exhaustive over the
+        # attributable outcomes. It reproduces the previous scan exactly for
+        # Judge0 ids 5, 6 and 7-12 (first such case in suite order decides);
+        # what it no longer does is let an unrecognised status reach here.
+        final_status = execution_status.SUBMISSION_STATUS[
+            execution_status.final_outcome(r["outcome"] for r in results)]
 
         return GradeResult(
             stored_code=stored_code,
@@ -444,6 +489,7 @@ class GradingService:
             passed=passed,
             total=total,
             results=results,
+            case_records=case_records,
         )
 
     @staticmethod
@@ -598,13 +644,19 @@ class ProgressionService:
     """Persistence and learning-model updates for a graded submission."""
 
     @staticmethod
-    def apply_submission(user, question, language, difficulty, grade):
+    def apply_submission(user, question, language, difficulty, grade,
+                         on_persisted=None):
         """
         All learner-state mutation for one graded submission in a single
         transaction (§2.2): profile row locked first, then every mastery
         row that will be touched, ascending topic id. With the profile
         locked, the farming-guard check is race-free — two concurrent
         first solves serialize here and exactly one earns rating.
+
+        `on_persisted(submission)` runs INSIDE the transaction, right after
+        the submission row exists (D-core Phase 0). Submit uses it to complete
+        its idempotency claim atomically with the submission: if the callback
+        raises, the submission and every learning update roll back together.
 
         Returns (submission, elo_result, profile).
         """
@@ -640,6 +692,15 @@ class ProgressionService:
 
         exec_time, mem_used = first_case_stats(grade.results)
 
+        # Execution provenance (D-core Phase 1), computed BEFORE the
+        # transaction: it reads the latest runtime observation, and nothing
+        # that is not learner state belongs under the profile lock. Never
+        # raises — a provenance defect leaves a field empty, it does not fail
+        # the learner's submission.
+        provenance = execution_identity.submission_provenance(
+            question, language, grade,
+            limits_sent=execution_contract.judge0_resource_limits())
+
         with transaction.atomic():
             # Lock 1: the profile row — the per-user serialization point.
             profile, _ = (
@@ -674,7 +735,10 @@ class ProgressionService:
                 execution_time_ms=exec_time,
                 memory_used_kb=mem_used,
                 adaptive_eligible=adaptive_eligible,
+                **provenance,
             )
+            if on_persisted is not None:
+                on_persisted(submission)
 
             # The data-flywheel loop for the routing classifier is TRAINING
             # DATA, so an unverified verdict must not close it (M2 P2.7c).

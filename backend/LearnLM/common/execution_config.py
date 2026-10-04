@@ -1,0 +1,173 @@
+"""
+common.execution_config — the ONE source of the execution provider's
+configuration (D-core Phase 0).
+
+── Why this exists ─────────────────────────────────────────────────────────
+
+Three places named the Judge0 host, with two different defaults:
+
+    LearnLM/settings.py   JUDGE0_API_HOST default "judge0-extra-ce.p.rapidapi.com"
+    .env.example          JUDGE0_API_HOST=judge0-extra-ce.p.rapidapi.com
+    groups/coding_views   JUDGE0_API_HOST default "judge0-ce.p.rapidapi.com"
+
+and `oracle_execute` read the environment a fourth time with no default at all.
+Judge0 CE and Judge0 Extra CE are DIFFERENT products with different language
+catalogues, so which runtime a language id named depended on which module
+asked. Nothing actually read the settings value — grading has always used
+`coding_views`' default — so `judge0-ce` is the effective production default
+and becomes the only one.
+
+Everything that needs the host, the base URL, the key or the result mode reads
+it here, at call time. The settings constants are gone, so a second default
+cannot reappear by accident; `test_execution_config` pins that no module reads
+the Judge0 environment variables directly.
+
+── What is deliberately NOT configured here ────────────────────────────────
+
+Language ids (`common.languages`) and resource limits
+(`groups.execution_contract.judge0_resource_limits`) keep their own homes: a
+language id is part of a language's identity, and limits are a grading policy.
+This module answers only "which provider, and how do we talk to it".
+
+Plain data — no Django import — for the same reason `common.languages` has
+none: the runner, the oracle command and the settings module all import it.
+"""
+
+import os
+from dataclasses import dataclass, field
+from urllib.parse import urlparse
+
+#: The provider every grading request has gone to when no host is configured.
+DEFAULT_JUDGE0_HOST = "judge0-ce.p.rapidapi.com"
+
+#: How a submission's result is obtained.
+#:
+#: WAIT  — one POST with `wait=true`; the response carries the result. This is
+#:         what production has always done.
+#: POLL  — POST without waiting, then GET the token until it reaches a
+#:         terminal status. For a provider whose `enable_wait_result` is off.
+#:
+#: The RapidAPI deployment's `/config_info` reported `enable_wait_result:
+#: false` on 2026-10-03 while every recorded Oracle run was produced in WAIT
+#: mode. Which one the provider honours cannot be established without a real
+#: submission, and the submission quota is zero — so the default stays WAIT,
+#: POLL is available behind configuration, and a WAIT response that comes back
+#: without a status is classified as an invalid provider response (never a
+#: verdict) by `groups.execution_status`.
+RESULT_MODE_WAIT = "wait"
+RESULT_MODE_POLL = "poll"
+RESULT_MODES = (RESULT_MODE_WAIT, RESULT_MODE_POLL)
+
+#: Provider kinds, for execution provenance.
+PROVIDER_JUDGE0_RAPIDAPI = "judge0-rapidapi"
+PROVIDER_JUDGE0_SELF_HOSTED = "judge0-self-hosted"
+
+#: Every environment variable this module owns. Nothing else may read them.
+ENVIRONMENT_VARIABLES = (
+    "JUDGE0_API_HOST", "JUDGE0_URL", "JUDGE0_API_KEY",
+    "JUDGE0_RESULT_MODE", "JUDGE0_POLL_ATTEMPTS",
+    "JUDGE0_POLL_INTERVAL_SECONDS",
+)
+
+
+class ExecutionConfigError(ValueError):
+    """The execution provider is configured with a value that cannot work."""
+
+
+@dataclass(frozen=True)
+class Judge0Config:
+    host: str
+    base_url: str
+    # Never in a repr, a log line or an exception message.
+    api_key: str = field(repr=False)
+    result_mode: str = RESULT_MODE_WAIT
+    poll_attempts: int = 10
+    poll_interval_seconds: float = 1.0
+    request_timeout_seconds: float = 15.0
+
+    @property
+    def provider(self):
+        """Which kind of Judge0 deployment `base_url` points at."""
+        hostname = (urlparse(self.base_url).hostname or "").lower()
+        if hostname == "rapidapi.com" or hostname.endswith(".rapidapi.com"):
+            return PROVIDER_JUDGE0_RAPIDAPI
+        return PROVIDER_JUDGE0_SELF_HOSTED
+
+    @property
+    def configured(self):
+        """Whether a request could possibly succeed."""
+        if not self.base_url:
+            return False
+        if self.provider == PROVIDER_JUDGE0_RAPIDAPI:
+            return bool(self.api_key)
+        return True
+
+    def headers(self):
+        """
+        Request headers for this provider.
+
+        The RapidAPI key is sent ONLY to a RapidAPI host. Previously it was
+        attached to every request, so pointing `JUDGE0_URL` at a self-hosted
+        instance would have handed the production key to whatever answered
+        there.
+        """
+        headers = {"Content-Type": "application/json"}
+        if self.provider == PROVIDER_JUDGE0_RAPIDAPI:
+            headers["X-RapidAPI-Key"] = self.api_key or ""
+            headers["X-RapidAPI-Host"] = self.host
+        return headers
+
+
+def _positive_int(raw, name, default):
+    if raw in (None, ""):
+        return default
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        raise ExecutionConfigError(f"{name} must be an integer, got {raw!r}")
+    if value < 1:
+        raise ExecutionConfigError(f"{name} must be at least 1, got {value}")
+    return value
+
+
+def _positive_float(raw, name, default):
+    if raw in (None, ""):
+        return default
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        raise ExecutionConfigError(f"{name} must be a number, got {raw!r}")
+    if value <= 0:
+        raise ExecutionConfigError(f"{name} must be positive, got {value}")
+    return value
+
+
+def judge0_config(environ=None):
+    """
+    The Judge0 configuration, read from `environ` (default: `os.environ`).
+
+    Read at call time, never cached, so a test or an operator that changes
+    the environment is seen immediately. Raises `ExecutionConfigError` for a
+    value that cannot work — an unknown result mode is a deployment mistake
+    that must be loud, not a silent fall-back to a mode nobody chose.
+    """
+    env = os.environ if environ is None else environ
+    host = (env.get("JUDGE0_API_HOST") or "").strip() or DEFAULT_JUDGE0_HOST
+    base_url = (env.get("JUDGE0_URL") or "").strip() or f"https://{host}"
+    mode = (env.get("JUDGE0_RESULT_MODE") or "").strip().lower() \
+        or RESULT_MODE_WAIT
+    if mode not in RESULT_MODES:
+        raise ExecutionConfigError(
+            f"JUDGE0_RESULT_MODE must be one of {', '.join(RESULT_MODES)}, "
+            f"got {mode!r}")
+    return Judge0Config(
+        host=host,
+        base_url=base_url.rstrip("/"),
+        api_key=(env.get("JUDGE0_API_KEY") or "").strip(),
+        result_mode=mode,
+        poll_attempts=_positive_int(env.get("JUDGE0_POLL_ATTEMPTS"),
+                                    "JUDGE0_POLL_ATTEMPTS", 10),
+        poll_interval_seconds=_positive_float(
+            env.get("JUDGE0_POLL_INTERVAL_SECONDS"),
+            "JUDGE0_POLL_INTERVAL_SECONDS", 1.0),
+    )

@@ -46,7 +46,7 @@ recorded as SURVIVED.
 from dataclasses import asdict, dataclass, field
 from typing import Callable, Optional, Sequence
 
-from groups import hidden_tests
+from groups import execution_status, hidden_tests
 from groups.utils import normalize_output
 
 #: Tier-1 curated wrong solutions must ALL die. They are hand-written to be
@@ -299,13 +299,18 @@ def _run_case(runner, plan, mutant, case):
 
     if not isinstance(verdict, dict):
         return None, f"runner returned {type(verdict).__name__}, expected dict"
-    if verdict.get("error"):
-        return None, str(verdict["error"])
-    status_id = verdict.get("status_id")
-    if status_id is not None and status_id != 3:
+    # One classification for every execution (D-core Phase 0). A provider
+    # fault is UNMEASURED, never a kill: this branch used to count Internal
+    # Error and Exec Format Error as the suite catching the mutant, and to
+    # treat a missing status as a completed run — both inflate the very
+    # adequacy number the gate exists to measure honestly.
+    run = execution_status.classify_judge0(verdict)
+    if not run.attributable:
+        return None, run.describe()
+    if not run.ran_to_completion:
         # A mutant that crashes or times out IS caught by the suite — the
         # learner would see a failure. That is a kill, not an error.
-        return False, f"non-accepted status {status_id}"
+        return False, f"non-accepted status {run.provider_status_id}"
 
     # `str()` because a malformed case may hold a non-string expected_output.
     # That is ALREADY a blocker — `validate_suite` catches it and the verdict

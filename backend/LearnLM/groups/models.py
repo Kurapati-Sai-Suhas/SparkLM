@@ -1248,6 +1248,14 @@ class CodeSubmission(models.Model):
     #: Per case: outcome, provider status, time, memory, a HASH of the output
     #: (never the output — it can echo a hidden input) and the provider token.
     case_results = models.JSONField(null=True, blank=True)
+    #: The question VERSION this was graded against (D-core Phase 3) — set
+    #: only when a recorded version's digest equals the content that was
+    #: actually graded. NULL means "no recorded version matches what ran"
+    #: (every submission before versions existed, and any graded against
+    #: content edited since its last version) — never a guess.
+    question_version = models.ForeignKey(
+        "QuestionVersion", on_delete=models.PROTECT, null=True, blank=True,
+        related_name="submissions")
 
     class Meta:
         ordering = ["-submitted_at"]
@@ -1644,6 +1652,33 @@ class OracleExecution(models.Model):
     runtime_identity = models.ForeignKey(
         "RuntimeIdentity", on_delete=models.PROTECT, null=True, blank=True,
         related_name="oracle_executions")
+
+    #: The version whose case this run answered (D-core Phase 3). NULL for
+    #: every run recorded before versions existed.
+    question_version = models.ForeignKey(
+        "QuestionVersion", on_delete=models.PROTECT, null=True, blank=True,
+        related_name="oracle_executions")
+
+    #: The INDEPENDENCE CLASS of the implementation that ran (D-core Phase
+    #: 3): canonical correctness needs two agreeing sources of DIFFERENT
+    #: classes, at least one human-authored — two LLM-authored sources never
+    #: count. Blank for legacy runs, which recorded no class.
+    SOURCE_HUMAN = "H"
+    SOURCE_BRUTE_FORCE = "B"
+    SOURCE_PROPERTY = "P"
+    SOURCE_METAMORPHIC = "M"
+    SOURCE_CHECKER = "C"
+    SOURCE_LLM = "L"
+    SOURCE_CHOICES = [
+        (SOURCE_HUMAN, "Human-authored reference"),
+        (SOURCE_BRUTE_FORCE, "Exhaustive brute force"),
+        (SOURCE_PROPERTY, "Validated property"),
+        (SOURCE_METAMORPHIC, "Metamorphic relation"),
+        (SOURCE_CHECKER, "Library checker"),
+        (SOURCE_LLM, "LLM-authored"),
+    ]
+    source_class = models.CharField(max_length=1, choices=SOURCE_CHOICES,
+                                    blank=True, default="")
 
     provenance_schema_version = models.PositiveSmallIntegerField(
         default=PROVENANCE_SCHEMA_VERSION)
@@ -2666,3 +2701,245 @@ class RuntimeObservation(models.Model):
 
     def __str__(self):
         return f"{self.identity_id} @ {self.observed_at:%Y-%m-%d %H:%M}"
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# D-core Phase 3 — versions, artifacts and the evidence they carry.
+#
+# Every table below is APPEND-ONLY at the database (trigger in migration
+# 0057). A version is a fact about what a question WAS; evidence is a fact
+# about what happened to one version. Neither is ever edited — a change is a
+# new version, and new evidence is a new row. Trust is DERIVED from these
+# rows by `groups.trust_derivation`; nothing here stores a trust state.
+# ═══════════════════════════════════════════════════════════════════════
+
+class Artifact(models.Model):
+    """
+    One immutable piece of question content, addressed by its SHA-256.
+
+    The database refuses a row whose `digest` is not the digest of its
+    `content` (CHECK), so an artifact cannot be relabelled, and identical
+    content is stored once however many versions share it.
+    """
+
+    KIND_PROBLEM_SPEC = "PROBLEM_SPEC"
+    KIND_STARTER = "STARTER"
+    KIND_HARNESS = "HARNESS"
+    KIND_REFERENCE = "REFERENCE"
+    KIND_EDUCATIONAL_METADATA = "EDUCATIONAL_METADATA"
+    KIND_LEGACY_CONTENT = "LEGACY_CONTENT"
+    KIND_LEGACY_CASES = "LEGACY_CASES"
+    KIND_LEGACY_BOILERPLATE = "LEGACY_BOILERPLATE"
+    KIND_LEGACY_WRAPPER = "LEGACY_WRAPPER"
+    KIND_LEGACY_CONTRACT = "LEGACY_CONTRACT"
+    KIND_CHOICES = [(value, value) for value in (
+        KIND_PROBLEM_SPEC, KIND_STARTER, KIND_HARNESS, KIND_REFERENCE,
+        KIND_EDUCATIONAL_METADATA, KIND_LEGACY_CONTENT, KIND_LEGACY_CASES,
+        KIND_LEGACY_BOILERPLATE, KIND_LEGACY_WRAPPER, KIND_LEGACY_CONTRACT)]
+
+    digest = models.CharField(max_length=64, unique=True)
+    kind = models.CharField(max_length=32, choices=KIND_CHOICES)
+    media_type = models.CharField(max_length=40)
+    content = models.TextField()
+    size_bytes = models.IntegerField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(digest=Sha256Hex(models.F("content"))),
+                name="artifact_digest_is_content_sha256"),
+        ]
+
+    def __str__(self):
+        return f"{self.kind} {self.digest[:12]}"
+
+
+class QuestionVersion(models.Model):
+    """
+    One immutable version of a question (D-core Phase 3).
+
+    `manifest` names every artifact the version consists of (by role and
+    language), the harness-generator digest and the limits; `digest` is the
+    SHA-256 of the manifest's canonical JSON. A LEGACY_SNAPSHOT records a
+    question exactly as its legacy columns hold it — nothing is inferred or
+    canonicalised — and is the honest starting point a later pipeline version
+    descends from. `change_classes` are COMPUTED by `groups.change_impact`
+    from a structured diff against the parent; a human label cannot set them.
+    """
+
+    ORIGIN_LEGACY_SNAPSHOT = "LEGACY_SNAPSHOT"
+    ORIGIN_PIPELINE = "PIPELINE"
+    ORIGIN_CHOICES = [(ORIGIN_LEGACY_SNAPSHOT, "Legacy snapshot"),
+                      (ORIGIN_PIPELINE, "Pipeline")]
+
+    question = models.ForeignKey(Question, on_delete=models.PROTECT,
+                                 related_name="versions")
+    number = models.PositiveIntegerField()
+    parent = models.ForeignKey("self", on_delete=models.PROTECT, null=True,
+                               blank=True, related_name="children")
+    digest = models.CharField(max_length=64)
+    manifest = models.JSONField()
+    origin = models.CharField(max_length=20, choices=ORIGIN_CHOICES)
+    change_classes = models.JSONField(default=list, blank=True)
+    change_detail = models.JSONField(default=dict, blank=True)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL,
+                                   on_delete=models.PROTECT, null=True,
+                                   blank=True, related_name="+")
+    #: Who or what created it when no user did (a command name).
+    created_by_label = models.CharField(max_length=64, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["question", "number"],
+                                    name="question_version_number_unique"),
+            models.CheckConstraint(
+                condition=((models.Q(number=1) & models.Q(parent__isnull=True))
+                           | (models.Q(number__gt=1)
+                              & models.Q(parent__isnull=False))),
+                name="question_version_parent_iff_not_first"),
+        ]
+        indexes = [models.Index(fields=["question", "-number"],
+                                name="question_version_latest_idx")]
+
+    def __str__(self):
+        return f"q{self.question_id} v{self.number} {self.digest[:12]}"
+
+
+class QuestionVersionArtifact(models.Model):
+    """Which artifact plays which role (per language) in a version."""
+
+    version = models.ForeignKey(QuestionVersion, on_delete=models.PROTECT,
+                                related_name="artifact_links")
+    role = models.CharField(max_length=32)
+    language = models.CharField(max_length=20, blank=True, default="")
+    artifact = models.ForeignKey(Artifact, on_delete=models.PROTECT,
+                                 to_field="digest", related_name="+")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["version", "role", "language"],
+                                    name="version_artifact_role_unique"),
+        ]
+
+
+class CertificationEvidence(models.Model):
+    """
+    One certification probe of one version, in one language, on one runtime
+    (D-core Phase 3 structure; populated from Phase 5).
+
+        ROUND_TRIP          the binding carried a case's input and expected
+                            value through the harness on the runtime
+        NEGATIVE_PROBE      a deliberately wrong output was REJECTED (PASS
+                            means the comparator is not vacuous)
+        STARTER_COMPILE     the generated starter compiled and ran inside its
+                            harness
+        LANGUAGE_REFERENCE  a reference in this language reproduced the
+                            canonical expected value (risk tier 3)
+    """
+
+    PROBE_ROUND_TRIP = "ROUND_TRIP"
+    PROBE_NEGATIVE = "NEGATIVE_PROBE"
+    PROBE_STARTER_COMPILE = "STARTER_COMPILE"
+    PROBE_LANGUAGE_REFERENCE = "LANGUAGE_REFERENCE"
+    PROBE_CHOICES = [(value, value) for value in (
+        PROBE_ROUND_TRIP, PROBE_NEGATIVE, PROBE_STARTER_COMPILE,
+        PROBE_LANGUAGE_REFERENCE)]
+
+    OUTCOME_PASS = "PASS"
+    OUTCOME_FAIL = "FAIL"
+    OUTCOME_BLOCKED = "BLOCKED"
+    OUTCOME_CHOICES = [(value, value) for value in (
+        OUTCOME_PASS, OUTCOME_FAIL, OUTCOME_BLOCKED)]
+
+    version = models.ForeignKey(QuestionVersion, on_delete=models.PROTECT,
+                                related_name="certification_evidence")
+    language = models.CharField(max_length=20)
+    runtime_identity = models.ForeignKey(
+        "RuntimeIdentity", on_delete=models.PROTECT, null=True, blank=True,
+        related_name="certification_evidence")
+    probe = models.CharField(max_length=24, choices=PROBE_CHOICES)
+    case_id = models.CharField(max_length=64, blank=True, default="")
+    outcome = models.CharField(max_length=8, choices=OUTCOME_CHOICES)
+    harness_digest = models.CharField(max_length=64)
+    generator_digest = models.CharField(max_length=64)
+    detail = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["version", "language"],
+                                name="certification_version_lang_idx")]
+
+
+class AdequacyReport(models.Model):
+    """
+    The test-adequacy evidence for one version (structure; populated from
+    Phase 5): risk tier, mutation counts measured THROUGH the declared
+    comparator, category and constraint-edge coverage, and the validator
+    self-test, under a named, versioned policy.
+    """
+
+    VERDICT_PASS = "PASS"
+    VERDICT_FAIL = "FAIL"
+
+    version = models.ForeignKey(QuestionVersion, on_delete=models.PROTECT,
+                                related_name="adequacy_reports")
+    policy_version = models.CharField(max_length=32)
+    risk_tier = models.PositiveSmallIntegerField()
+    comparator = models.JSONField()
+    mutants_total = models.PositiveIntegerField()
+    mutants_killed = models.PositiveIntegerField()
+    mutants_survived = models.PositiveIntegerField()
+    mutants_equivalent = models.PositiveIntegerField()
+    mutants_unmeasured = models.PositiveIntegerField()
+    categories_covered = models.JSONField(default=list, blank=True)
+    constraint_edges = models.JSONField(default=dict, blank=True)
+    validator_self_test = models.JSONField(default=dict, blank=True)
+    runtime_identity = models.ForeignKey(
+        "RuntimeIdentity", on_delete=models.PROTECT, null=True, blank=True,
+        related_name="adequacy_reports")
+    verdict = models.CharField(max_length=4, choices=[
+        (VERDICT_PASS, "Pass"), (VERDICT_FAIL, "Fail")])
+    detail = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(risk_tier__in=[1, 2, 3]),
+                name="adequacy_risk_tier_1_to_3"),
+            models.CheckConstraint(
+                condition=models.Q(mutants_total=(
+                    models.F("mutants_killed") + models.F("mutants_survived")
+                    + models.F("mutants_equivalent")
+                    + models.F("mutants_unmeasured"))),
+                name="adequacy_mutant_counts_add_up"),
+        ]
+
+
+class EducationalReview(models.Model):
+    """
+    A person's educational judgement of one version (structure; populated
+    from Phase 5). Separate from every technical record: scoring validity and
+    educational validity are different claims with different evidence.
+    """
+
+    DECISION_ACCEPT = "ACCEPT"
+    DECISION_REVISE = "REVISE"
+    DECISION_REJECT = "REJECT"
+    DECISION_CHOICES = [(value, value) for value in (
+        DECISION_ACCEPT, DECISION_REVISE, DECISION_REJECT)]
+
+    #: The rubric every review must answer (see trust_derivation).
+    RUBRIC_KEYS = ("clarity", "objective_alignment", "prerequisite_fit",
+                   "solvable_in_offered_languages", "not_a_duplicate")
+
+    version = models.ForeignKey(QuestionVersion, on_delete=models.PROTECT,
+                                related_name="educational_reviews")
+    reviewer = models.ForeignKey(settings.AUTH_USER_MODEL,
+                                 on_delete=models.PROTECT, related_name="+")
+    decision = models.CharField(max_length=8, choices=DECISION_CHOICES)
+    rubric = models.JSONField()
+    notes = models.TextField(blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)

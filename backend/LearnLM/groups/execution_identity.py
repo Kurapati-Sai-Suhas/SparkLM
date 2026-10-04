@@ -325,7 +325,16 @@ def submission_provenance(question, language, grade, limits_sent=None):
         "question_content_digest": None,
         "harness_digest": None,
         "harness_generator_digest": None,
+        # Phase 3: the recorded version that IS what was graded, else None.
+        "question_version": None,
     }
+    try:
+        from groups import question_versions
+
+        record["question_version"] = \
+            question_versions.version_for_graded_content(question)
+    except Exception:                                        # noqa: BLE001
+        record["question_version"] = None
     for key, compute in (
             ("question_content_digest",
              lambda: question_content_digest(question)),

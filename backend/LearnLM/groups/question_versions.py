@@ -1,0 +1,276 @@
+"""
+Question versions (D-core Phase 3).
+
+A version is the hybrid model the gate chose: an immutable `QuestionVersion`
+whose manifest names content-addressed `Artifact`s by role and language.
+
+── Legacy snapshots ────────────────────────────────────────────────────────
+
+Every existing question is still stored in legacy columns. A LEGACY_SNAPSHOT
+version records those columns EXACTLY as they are — malformed suites
+included — plus what they mean for execution today: the harness each
+language would actually run (from `GradingService._build_executable`, the
+same code that grades) and the harness-generator digest. Nothing is
+inferred, canonicalised or repaired; a snapshot is a photograph, and it is
+the honest parent a canonical pipeline version will descend from.
+
+    role                      language   kind
+    legacy_content            -          LEGACY_CONTENT      the statement
+    legacy_cases              -          LEGACY_CASES        hidden_test_cases
+    legacy_contract           -          LEGACY_CONTRACT     v1 / v2 / v3
+    legacy_boilerplate        stored key LEGACY_BOILERPLATE  each starter
+    legacy_wrapper            stored key LEGACY_WRAPPER      each wrapper
+    harness                   language   HARNESS             what wraps code
+    educational_metadata      -          EDUCATIONAL_METADATA title, topic,
+                                                             difficulty prior
+
+── Idempotence and concurrency ─────────────────────────────────────────────
+
+`snapshot_legacy` takes a transaction-scoped advisory lock per question,
+re-reads the question inside it, and creates a version only when the
+manifest digest differs from the latest version's. Two concurrent snapshots
+of an unchanged question create one version; a rollback of content creates a
+NEW version (whose digest may equal an older one) — history is never
+rewritten.
+
+── Linking a submission ────────────────────────────────────────────────────
+
+`version_for_graded_content` returns the latest version whose digest equals
+the digest of the question AS IT IS NOW. If the question was edited after
+its last snapshot, nothing matches and the submission records NULL: what ran
+is not any recorded version, and saying otherwise would fabricate lineage.
+"""
+
+import hashlib
+import json
+from dataclasses import dataclass
+
+from django.db import connections, transaction
+
+from common import languages
+from groups import change_impact, execution_identity
+from groups.models import (
+    Artifact, Question, QuestionVersion, QuestionVersionArtifact,
+)
+
+MANIFEST_SCHEMA = 1
+
+#: Legacy questions declare no limits; the provider's defaults applied.
+LEGACY_LIMITS = {"source": "PROVIDER_DEFAULT"}
+
+#: Advisory-lock namespace for version creation (any constant; it only has
+#: to differ from other lock users).
+_LOCK_NAMESPACE = 47031
+
+
+def canonical_json(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"),
+                      ensure_ascii=True, default=str)
+
+
+def sha256_text(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+@dataclass(frozen=True)
+class Part:
+    role: str
+    language: str
+    kind: str
+    media_type: str
+    content: str
+
+    @property
+    def digest(self):
+        return sha256_text(self.content)
+
+
+def _text_or_json(value):
+    if isinstance(value, str):
+        return value, "text/plain"
+    return canonical_json(value), "application/json"
+
+
+def legacy_parts(question):
+    """(parts, harness_errors) for a question's legacy columns, as stored."""
+    parts = [
+        Part("legacy_content", "", Artifact.KIND_LEGACY_CONTENT, "text/plain",
+             question.content or ""),
+        Part("legacy_cases", "", Artifact.KIND_LEGACY_CASES,
+             "application/json", canonical_json(question.hidden_test_cases)),
+        Part("legacy_contract", "", Artifact.KIND_LEGACY_CONTRACT,
+             "text/plain", str(question.execution_contract_version or "")),
+    ]
+    for role, kind, mapping in (
+            ("legacy_boilerplate", Artifact.KIND_LEGACY_BOILERPLATE,
+             question.boilerplate_code),
+            ("legacy_wrapper", Artifact.KIND_LEGACY_WRAPPER,
+             question.hidden_wrapper_code)):
+        if isinstance(mapping, dict):
+            for key in sorted(mapping):
+                content, media = _text_or_json(mapping[key])
+                parts.append(Part(role, str(key)[:20], kind, media, content))
+        elif mapping not in (None, {}):
+            content, media = _text_or_json(mapping)
+            parts.append(Part(role, "", kind, media, content))
+
+    harness_errors = {}
+    for language in languages.CANONICAL_KEYS:
+        try:
+            template = execution_identity.harness_template(question, language)
+        except Exception as exc:                             # noqa: BLE001
+            # A question whose harness cannot be built (an unknown contract)
+            # is photographed as such, not skipped silently.
+            harness_errors[language] = type(exc).__name__
+            continue
+        parts.append(Part("harness", language, Artifact.KIND_HARNESS,
+                          "text/plain", template))
+
+    parts.append(Part(
+        "educational_metadata", "", Artifact.KIND_EDUCATIONAL_METADATA,
+        "application/json", canonical_json({
+            "title": question.title,
+            "topic_id": question.topic_id,
+            "base_difficulty": question.base_difficulty,
+            # Origin labels (D-core gate, Part L): the title is the author's;
+            # the difficulty is a legacy prior that no learner data has ever
+            # calibrated, and must never be read as empirical.
+            "origin": {"title": "AUTHOR",
+                       "base_difficulty": "UNCALIBRATED_PRIOR"},
+        })))
+    return parts, harness_errors
+
+
+def build_manifest(parts, *, origin, generator_digest, limits,
+                   harness_errors=None):
+    return {
+        "schema": MANIFEST_SCHEMA,
+        "origin": origin,
+        "artifacts": sorted(
+            ({"role": p.role, "language": p.language, "digest": p.digest}
+             for p in parts),
+            key=lambda a: (a["role"], a["language"])),
+        "harness_generator_digest": generator_digest,
+        "limits": limits,
+        "harness_errors": dict(sorted((harness_errors or {}).items())),
+    }
+
+
+def manifest_digest(manifest):
+    return sha256_text(canonical_json(manifest))
+
+
+def legacy_manifest(question):
+    """(manifest, parts) for the question as it is NOW."""
+    parts, errors = legacy_parts(question)
+    manifest = build_manifest(
+        parts, origin=QuestionVersion.ORIGIN_LEGACY_SNAPSHOT,
+        generator_digest=execution_identity.harness_generator_digest(),
+        limits=LEGACY_LIMITS, harness_errors=errors)
+    return manifest, parts
+
+
+def view(manifest, contents):
+    """
+    The change-impact view of a manifest. `contents` maps digest -> text for
+    the artifacts the view needs to read.
+    """
+    by_role = {}
+    for entry in manifest.get("artifacts", []):
+        by_role.setdefault(entry["role"], {})[entry["language"]] = \
+            entry["digest"]
+
+    def text(role):
+        digest = by_role.get(role, {}).get("")
+        return None if digest is None else contents.get(digest)
+
+    out = {
+        "legacy_content": text("legacy_content"),
+        "legacy_contract": text("legacy_contract"),
+        "cases": text("legacy_cases"),
+        "starters": dict(by_role.get("legacy_boilerplate", {})),
+        "harnesses": dict(by_role.get("harness", {})),
+        "generator": manifest.get("harness_generator_digest"),
+        "educational": text("educational_metadata"),
+    }
+    # Harness-construction failures are part of what the harness IS.
+    for language, error in manifest.get("harness_errors", {}).items():
+        out["harnesses"][language] = f"UNBUILDABLE:{error}"
+    return out
+
+
+def _contents_for(manifest, parts=None, using=None):
+    wanted = {entry["digest"] for entry in manifest.get("artifacts", [])}
+    contents = {p.digest: p.content for p in (parts or [])}
+    missing = wanted - set(contents)
+    if missing:
+        rows = Artifact.objects.using(using or "default").filter(
+            digest__in=missing).values_list("digest", "content")
+        contents.update(dict(rows))
+    return contents
+
+
+def latest_version(question, using=None):
+    return (QuestionVersion.objects.using(using or "default")
+            .filter(question_id=question.pk).order_by("-number").first())
+
+
+def snapshot_legacy(question, *, label, created_by=None, using="default"):
+    """
+    (version, created) — the question's legacy snapshot, created only when
+    its content differs from the latest version. Writes version tables only;
+    the question row is read, never written.
+    """
+    with transaction.atomic(using=using):
+        with connections[using].cursor() as cursor:
+            cursor.execute("SELECT pg_advisory_xact_lock(%s, %s)",
+                           [_LOCK_NAMESPACE, question.pk])
+        current = Question.objects.using(using).get(pk=question.pk)
+        manifest, parts = legacy_manifest(current)
+        digest = manifest_digest(manifest)
+        latest = latest_version(current, using)
+        if latest is not None and latest.digest == digest:
+            return latest, False
+
+        for part in parts:
+            Artifact.objects.using(using).get_or_create(
+                digest=part.digest,
+                defaults={"kind": part.kind, "media_type": part.media_type,
+                          "content": part.content,
+                          "size_bytes": len(part.content.encode("utf-8"))})
+
+        classes, detail = [], {}
+        if latest is not None:
+            report = change_impact.classify(
+                view(latest.manifest, _contents_for(latest.manifest,
+                                                    using=using)),
+                view(manifest, _contents_for(manifest, parts)))
+            classes, detail = report.classes, report.to_json()
+
+        version = QuestionVersion.objects.using(using).create(
+            question=current,
+            number=1 if latest is None else latest.number + 1,
+            parent=latest, digest=digest, manifest=manifest,
+            origin=QuestionVersion.ORIGIN_LEGACY_SNAPSHOT,
+            change_classes=classes, change_detail=detail,
+            created_by=created_by, created_by_label=label[:64])
+        QuestionVersionArtifact.objects.using(using).bulk_create([
+            QuestionVersionArtifact(version=version, role=p.role,
+                                    language=p.language, artifact_id=p.digest)
+            for p in parts])
+        return version, True
+
+
+def version_for_graded_content(question, using=None):
+    """
+    The recorded version whose content is exactly what `question` holds now,
+    or None. Never raises: a provenance defect must not fail a submission.
+    """
+    try:
+        manifest, _parts = legacy_manifest(question)
+        return (QuestionVersion.objects.using(using or "default")
+                .filter(question_id=question.pk,
+                        digest=manifest_digest(manifest))
+                .order_by("-number").first())
+    except Exception:                                        # noqa: BLE001
+        return None

@@ -51,6 +51,8 @@ A submission already stores the harness digest it ran with, so old submissions s
    - The editor shows the generated starter of the version being served.
    - A learner's in-progress C/C++ code is not migrated. The UI should say the starter changed.
 3. **`io_stream` problems** keep whole-program for every language, because the learner owns I/O there by design.
+   - The generated `{user_code}` harness is **execution-tested locally** in all five languages: `groups/test_canonical_io_parity.py`, 83 tests, closing the audit's P2 gap.
+   - That is adapter evidence only, not production evidence.
 4. **Until you decide,** the census reports C and C++ as ⚠️ PARTIAL ("learner contract change pending decision") on every otherwise-convertible question.
 
 ## 2. Migration preflight, 0055–0058 (Part 14)

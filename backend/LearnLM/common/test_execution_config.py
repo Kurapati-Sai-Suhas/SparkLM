@@ -142,3 +142,13 @@ def test_no_tracked_configuration_defaults_to_the_extra_ce_product():
                 "groups/management/commands/oracle_execute.py"):
         assert not any("judge0-extra-ce" in s
                        for s in _code_strings(os.path.join(ROOT, rel))), rel
+
+
+@pytest.mark.parametrize("raw", ["nan", "inf", "-inf", "NaN", "Infinity"])
+def test_a_non_finite_poll_interval_is_refused(raw):
+    # float() accepts these; a NaN interval crashes time.sleep and an
+    # infinite one hangs the request (audit F4).
+    with pytest.raises(ec.ExecutionConfigError,
+                       match="finite"):
+        ec.judge0_config(
+            {"JUDGE0_POLL_INTERVAL_SECONDS": raw})

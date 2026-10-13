@@ -33,7 +33,7 @@ from groups.execution_contract import (
     CONTRACT_V1, CONTRACT_V2, UnknownExecutionContract, contract_version,
 )
 from groups.models import CodingPortal, Question, Topic
-from groups.services import GradingService
+from groups.services import GradingService, GradingUnavailable
 
 
 # ─────────────────────────────────────────────────────────────
@@ -669,7 +669,10 @@ def test_judge0_language_ids_come_from_the_one_registry():
     (6, "compile_error"),
     (7, "runtime_error"),
     (11, "runtime_error"),
-    (4, "wrong_answer"),
+    # A genuine wrong answer: the program RAN (3) and printed the wrong
+    # thing. Judge0's own 4 is a provider anomaly since the pre-PR audit (F3)
+    # — see the test below.
+    (3, "wrong_answer"),
 ])
 def test_execution_failures_are_not_collapsed_into_one_status(
     question, status_id, expected
@@ -688,3 +691,16 @@ def test_execution_failures_are_not_collapsed_into_one_status(
 
     assert grade.final_status == expected
     assert grade.all_passed is False
+
+
+def test_a_provider_reported_wrong_answer_is_not_a_learner_verdict(
+        question):
+    """No expected_output is ever sent, so Judge0 cannot have compared
+    anything: its status 4 is an anomaly, graded as unavailable (F3)."""
+    def runner(source, language, stdin):
+        return {"status": "Wrong Answer", "status_id": 4, "stdout": "1",
+                "stderr": "", "compile_output": "", "time": "0.01",
+                "memory": 1}
+
+    with pytest.raises(GradingUnavailable):
+        GradingService(runner=runner).grade(question, "python", "print(1)")

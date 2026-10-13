@@ -22,7 +22,7 @@ from groups import canonical_census as cc
 from groups import language_contract as lc
 from groups import question_versions as qv
 from groups.management.commands import canonical_census as command
-from groups.models import (Artifact, CodingPortal, Question,
+from groups.models import (Artifact, CodingPortal, Question, QuestionVersion,
                            QuestionVersionArtifact, Topic)
 
 MIN = 12            # hidden_tests.MIN_HIDDEN_TESTS — no below-floor noise
@@ -220,7 +220,13 @@ def test_a_fully_declared_question_is_safely_convertible():
     assert report.cases["convertible"] == MIN and not report.ambiguous_fields
     assert report.repair_class == cc.MECHANICAL_CONVERSION
     # Supported everywhere, and VERIFIED nowhere: nothing has executed.
-    assert {s["status"] for s in report.languages.values()} == {cc.NOT_TESTED}
+    assert {report.languages[k]["status"] for k in
+            ("python", "javascript", "java")} == {cc.NOT_TESTED}
+    # C and C++ wait on the whole-program -> function contract decision.
+    for language in ("c", "cpp"):
+        assert report.languages[language]["status"] == cc.PARTIAL
+        assert any("contract change" in r
+                   for r in report.languages[language]["reasons"])
 
 
 @pytest.mark.django_db
@@ -274,6 +280,56 @@ def test_a_design_class_is_an_operations_candidate():
     assert report.candidate_kind == cc.OPERATIONS
     assert {f.code for f in report.ambiguous_fields} == {"KIND_OPERATIONS"}
     assert report.languages["c"]["status"] == cc.LANGUAGE_UNSUPPORTED
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("bound", [
+    "1 <= n <= 10^14",                       # q564's shape
+    "1 <= n <= 10<sup>18</sup>",             # q400's shape
+    "0 <= x <= 2^32",
+])
+def test_a_statement_bound_beyond_the_agreed_width_is_not_safe(bound):
+    # The Java and C++ starters agree on `int`; the statement says otherwise.
+    report = assess(make_question(python=ADD_PY, java=ADD_JAVA, cpp=ADD_CPP,
+                                  cases=ADD_CASES,
+                                  content=f"Add. Constraints: {bound}"))
+    assert report.canonicalization_status == cc.HUMAN_REVIEW_REQUIRED
+    assert "STATEMENT_BOUND_EXCEEDS_WIDTH" in {
+        f.code for f in report.ambiguous_fields}
+    assert report.repair_class == cc.TYPE_CONFIRMATION
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("bound", [
+    "-2^31 <= a, b <= 2^31 - 1",             # exactly int32
+    "answer modulo 10^9 + 7",
+])
+def test_a_bound_inside_the_width_stays_safe(bound):
+    report = assess(make_question(python=ADD_PY, java=ADD_JAVA, cpp=ADD_CPP,
+                                  cases=ADD_CASES,
+                                  content=f"Add. Constraints: {bound}"))
+    assert report.canonicalization_status == cc.SAFELY_CONVERTIBLE
+
+
+@pytest.mark.django_db
+def test_a_renamed_parameter_the_statement_still_names_needs_review():
+    python = ("class Solution:\n    def addTwo(self, A: int, B: int) -> "
+              "int:\n        pass\n")
+    java = ("class Solution {\n    public int addTwo(int A, int B) "
+            "{ return 0; }\n}\n")
+    cpp = ("class Solution {\npublic:\n    int addTwo(int A, int B) "
+           "{ return 0; }\n};\n")
+    named = assess(make_question(python=python, java=java, cpp=cpp,
+                                 cases=ADD_CASES,
+                                 content="Return A plus B."))
+    assert named.canonicalization_status == cc.HUMAN_REVIEW_REQUIRED
+    assert {f.field for f in named.ambiguous_fields
+            if f.code == "RENAMED_NAME_IN_STATEMENT"} == {"A", "B"}
+
+    unnamed = assess(make_question(python=python, java=java, cpp=cpp,
+                                   cases=ADD_CASES,
+                                   content="Return the sum of two numbers."))
+    assert unnamed.canonicalization_status == cc.SAFELY_CONVERTIBLE
 
 
 @pytest.mark.django_db
@@ -435,7 +491,9 @@ def test_int64_is_only_conditionally_supported_in_javascript():
     assert report.canonicalization_status == cc.SAFELY_CONVERTIBLE
     assert report.languages["javascript"]["status"] == cc.PARTIAL
     assert {report.languages[k]["status"] for k in
-            ("python", "java", "c", "cpp")} == {cc.NOT_TESTED}
+            ("python", "java")} == {cc.NOT_TESTED}
+    assert {report.languages[k]["status"] for k in
+            ("c", "cpp")} == {cc.PARTIAL}
 
 
 @pytest.mark.django_db
@@ -511,14 +569,23 @@ def problem_spec():
 
 
 def record_spec(question, spec):
-    version, _ = qv.snapshot_legacy(question, label="test")
+    # A canonical version is a NEW version whose manifest declares its spec
+    # (audit F6: a link must be in the manifest, so a spec cannot be bolted
+    # onto an existing legacy snapshot).
+    v1, _ = qv.snapshot_legacy(question, label="test")
     content = json.dumps(spec, sort_keys=True)
     digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
     Artifact.objects.get_or_create(digest=digest, defaults=dict(
         kind=Artifact.KIND_PROBLEM_SPEC, media_type="application/json",
         content=content, size_bytes=len(content.encode("utf-8"))))
-    QuestionVersionArtifact.objects.create(version=version,
-                                           role="problem_spec",
+    manifest = {"schema": 1, "origin": QuestionVersion.ORIGIN_PIPELINE,
+                "artifacts": [{"role": "problem_spec", "language": "",
+                               "digest": digest}]}
+    v2 = QuestionVersion.objects.create(
+        question=question, number=2, parent=v1,
+        digest=qv.manifest_digest(manifest), manifest=manifest,
+        origin=QuestionVersion.ORIGIN_PIPELINE)
+    QuestionVersionArtifact.objects.create(version=v2, role="problem_spec",
                                            artifact_id=digest)
 
 
@@ -656,3 +723,14 @@ def test_per_question_output_is_refused_inside_the_repository():
 def test_the_command_refuses_a_local_database_without_the_gate_flag():
     with pytest.raises(CommandError, match="CONNECTION GATE FAILED"):
         call_command("canonical_census", stdout=io.StringIO())
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_standalone_run_reads_one_consistent_snapshot(tmp_path):
+    make_question(python=ADD_PY, cases=ADD_CASES)
+    out = tmp_path / "summary.json"
+    call_command("canonical_census", "--allow-non-production",
+                 "--allow-write-role", "--no-legacy", "--summary-out",
+                 str(out), stdout=io.StringIO())
+    summary = json.loads(out.read_text(encoding="utf-8"))
+    assert summary["snapshot"] == "REPEATABLE READ, READ ONLY"

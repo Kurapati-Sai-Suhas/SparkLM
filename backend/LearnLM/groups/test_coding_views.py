@@ -79,6 +79,22 @@ def question(db):
     )
 
 
+def reshape(question, **fields):
+    """
+    Change a TRUSTED fixture question's graded content the only way the
+    database allows (audit F1): demote, edit, re-promote. These tests reshape
+    the fixture to reach other paths; none of them is about trust.
+    """
+    trust = (question.trust_state, question.verified_language)
+    Question.objects.filter(pk=question.pk).update(
+        trust_state=Question.TRUST_UNVERIFIED, verified_language=None)
+    Question.objects.filter(pk=question.pk).update(**fields)
+    Question.objects.filter(pk=question.pk).update(
+        trust_state=trust[0], verified_language=trust[1])
+    question.refresh_from_db()
+    return question
+
+
 def submit(api_client, question, code=SOLUTION_CODE, language="python"):
     return api_client.post(reverse("code-submit"), {
         "problem_id": question.id,
@@ -165,9 +181,8 @@ def test_judge0_unavailable_returns_503(api_client, user, question, monkeypatch)
 @pytest.fixture
 def question_with_broken_test_data(db, question):
     """A question whose stored expected_output is a list, as 48 real ones are."""
-    question.hidden_test_cases = [{"stdin": "1", "expected_output": ["1"]}]
-    question.save(update_fields=["hidden_test_cases"])
-    return question
+    return reshape(question,
+                   hidden_test_cases=[{"stdin": "1", "expected_output": ["1"]}])
 
 
 @pytest.mark.django_db
@@ -494,11 +509,10 @@ def test_boilerplate_code_is_always_a_language_keyed_object(api_client, user, qu
     assert response.status_code == 200
     assert isinstance(response.data["boilerplate_code"], dict)
 
-    question.boilerplate_code = {
+    reshape(question, boilerplate_code={
         "python": "class Solution:\n    def solve(self):\n        pass",
         "javascript": "class Solution {\n    solve() {}\n}",
-    }
-    question.save(update_fields=["boilerplate_code"])
+    })
 
     response = api_client.get(reverse("code-next-problem"), {"topic": "Array"})
     payload = response.data["boilerplate_code"]
@@ -603,8 +617,7 @@ def test_serving_a_caseless_question_generates_no_grading_data(
         lambda *a, **k: calls.append(a) or [{"stdin": "1", "expected_output": "1"}],
     )
 
-    question.hidden_test_cases = []
-    question.save(update_fields=["hidden_test_cases"])
+    reshape(question, hidden_test_cases=[])
     api_client.force_authenticate(user=user)
 
     response = api_client.get(reverse("code-next-problem"), {"topic": "Array"})
@@ -854,8 +867,8 @@ def test_run_applies_the_generic_harness_when_no_per_question_wrapper(
 def test_run_prefers_a_per_question_wrapper_over_the_generic_harness(
     api_client, user, question, monkeypatch
 ):
-    question.hidden_wrapper_code = {"python": "# CUSTOM\n{user_code}\nprint(1)"}
-    question.save(update_fields=["hidden_wrapper_code"])
+    reshape(question,
+            hidden_wrapper_code={"python": "# CUSTOM\n{user_code}\nprint(1)"})
 
     sink = {}
     monkeypatch.setattr(coding_views, "_run_on_judge0", _capturing_judge0(sink))

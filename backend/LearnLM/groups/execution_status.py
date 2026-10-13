@@ -101,15 +101,18 @@ NON_ATTRIBUTABLE = frozenset(OUTCOMES) - LEARNER_ATTRIBUTABLE
 #: by waiting) — see `RunStatus.retryable`.
 RETRYABLE = frozenset({QUEUED, PROCESSING, SYSTEM_ERROR, PROVIDER_UNAVAILABLE})
 
-#: Judge0 CE status ids (https://ce.judge0.com, `/statuses`). 4 "Wrong Answer"
-#: only appears when an `expected_output` is sent, which this platform never
-#: does — it is mapped anyway, so a future caller that sends one is not
-#: silently reclassified.
+#: Judge0 CE status ids (https://ce.judge0.com, `/statuses`).
+#:
+#: 4 "Wrong Answer" is deliberately ABSENT (audit F3). Judge0 reports it only
+#: when a submission carries an `expected_output`, and the provider adapter
+#: never sends one — output is compared here, by SparkLM. A 4 is therefore the
+#: provider describing a comparison it was never asked to make: an anomaly,
+#: classified INVALID_PROVIDER_RESPONSE. It used to map to WRONG_ANSWER, which
+#: turned a provider anomaly into a learner's verdict.
 JUDGE0_STATUS = {
     1: QUEUED,
     2: PROCESSING,
     3: ACCEPTED,
-    4: WRONG_ANSWER,
     5: TIME_LIMIT,
     6: COMPILE_ERROR,
     7: RUNTIME_ERROR,    # SIGSEGV
@@ -120,6 +123,13 @@ JUDGE0_STATUS = {
     12: RUNTIME_ERROR,   # Other
     13: SYSTEM_ERROR,    # Internal Error
     14: EXEC_FORMAT_ERROR,
+}
+
+#: Statuses the provider may only report for something this platform never
+#: asks of it. Each is an anomaly, never a learner outcome.
+_UNREQUESTED_STATUSES = {
+    4: "Judge0 reported Wrong Answer, but no expected_output is ever sent; "
+       "the provider compared something it was never given",
 }
 
 #: How each attributable outcome is stored on `CodeSubmission.status`. Only
@@ -217,9 +227,18 @@ def classify_judge0(verdict):
         return RunStatus(INVALID_PROVIDER_RESPONSE, provider_status_id=raw,
                          detail="the status id is not an integer")
 
+    if raw in _UNREQUESTED_STATUSES:
+        return RunStatus(INVALID_PROVIDER_RESPONSE, provider_status_id=raw,
+                         detail=_UNREQUESTED_STATUSES[raw])
     outcome = JUDGE0_STATUS.get(raw)
     if outcome is None:
         return RunStatus(UNKNOWN_PROVIDER_STATUS, provider_status_id=raw)
+    if outcome == ACCEPTED and "stdout" in (verdict.get("missing_fields")
+                                            or ()):
+        # A completed run whose output field never arrived: comparing "" to
+        # the answer would grade the provider's omission (audit P2).
+        return RunStatus(INVALID_PROVIDER_RESPONSE, provider_status_id=raw,
+                         detail="an Accepted run without its stdout field")
     return RunStatus(outcome, provider_status_id=raw,
                      detail=str(verdict.get("status") or "")[:80])
 

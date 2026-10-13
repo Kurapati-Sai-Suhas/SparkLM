@@ -92,11 +92,22 @@ class Comparator:
         return self.kind in IO_KINDS
 
 
+#: The fields each comparator kind may carry. Anything else is refused: a
+#: silently dropped field ("exact" with an "abs") would make two different
+#: declarations share one spec digest (audit C-1).
+_FIELDS = {EXACT: {"kind"}, IO_TOKENS: {"kind"}, IO_LINES: {"kind"},
+           FLOAT: {"kind", "abs", "rel"}, IO_TOKENS_FLOAT: {"kind", "abs", "rel"},
+           UNORDERED: {"kind", "depth"}, CHECKER: {"kind", "name", "params"}}
+
+
 def parse_comparator(obj):
     """A `Comparator` from its JSON form, or `ComparatorError`."""
     if not isinstance(obj, dict) or "kind" not in obj:
         raise ComparatorError("a comparator is an object with a 'kind'")
     kind = obj["kind"]
+    if kind in _FIELDS and set(obj) - _FIELDS[kind]:
+        raise ComparatorError(f"{kind} does not take "
+                              f"{sorted(set(obj) - _FIELDS[kind])}")
     if kind in (EXACT, IO_TOKENS, IO_LINES):
         return Comparator(kind)
     if kind in (FLOAT, IO_TOKENS_FLOAT):
@@ -114,7 +125,8 @@ def parse_comparator(obj):
         return Comparator(kind, abs_tol=float(abs_tol), rel_tol=float(rel_tol))
     if kind == UNORDERED:
         depth = obj.get("depth", 1)
-        if depth not in (1, 2):
+        # `True in (1, 2)` holds in Python; a bool is not a depth.
+        if isinstance(depth, bool) or depth not in (1, 2):
             raise ComparatorError("unordered depth must be 1 or 2")
         return Comparator(kind, depth=depth)
     if kind == CHECKER:
@@ -287,7 +299,8 @@ class LibraryChecker:
 def _topological_order(params, inputs, output):
     n = inputs.get(params.get("n", "n"))
     edges = inputs.get(params.get("edges", "edges"))
-    if not isinstance(n, int) or not isinstance(edges, list):
+    if isinstance(n, bool) or not isinstance(n, int) or \
+            not isinstance(edges, list):
         return Verdict(False, "the checker's inputs are missing")
     if sorted(output) != list(range(n)):
         return Verdict(False, "not a permutation of 0..n-1")
@@ -296,7 +309,10 @@ def _topological_order(params, inputs, output):
         if not (isinstance(edge, list) and len(edge) == 2):
             return Verdict(False, "an edge is not a pair")
         u, v = edge[0], edge[1]
-        if u not in position or v not in position:
+        # Total over ANY input (audit C-2): a non-integer endpoint is an
+        # unknown node, never a crash.
+        if any(isinstance(x, bool) or not isinstance(x, int)
+               for x in (u, v)) or u not in position or v not in position:
             return Verdict(False, f"edge {u}->{v} names an unknown node")
         if position[u] > position[v]:
             return Verdict(False, f"edge {u}->{v} is violated")
@@ -322,6 +338,8 @@ CHECKERS = {
             ({"n": 3, "edges": [[0, 1]]}, [0, 1], False),
             ({"n": 3, "edges": [[0, 1]]}, [0, 1, 1], False),
             ({"n": 2, "edges": []}, [0, 1, 2], False),
+            ({"n": 2, "edges": [[[0], [1]]]}, [0, 1], False),
+            ({"n": True, "edges": []}, [0], False),
         ),
     ),
 }

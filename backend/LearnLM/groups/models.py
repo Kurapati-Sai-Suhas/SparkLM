@@ -1677,8 +1677,12 @@ class OracleExecution(models.Model):
         (SOURCE_CHECKER, "Library checker"),
         (SOURCE_LLM, "LLM-authored"),
     ]
+    # `db_default` as well as `default` (audit F11): the column is NOT NULL,
+    # and a database default keeps the CURRENTLY deployed code — whose
+    # inserts omit this column — working in the window between `migrate` and
+    # the new code going live.
     source_class = models.CharField(max_length=1, choices=SOURCE_CHOICES,
-                                    blank=True, default="")
+                                    blank=True, default="", db_default="")
 
     provenance_schema_version = models.PositiveSmallIntegerField(
         default=PROVENANCE_SCHEMA_VERSION)

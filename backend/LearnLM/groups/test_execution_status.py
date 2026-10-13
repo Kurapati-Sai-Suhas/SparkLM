@@ -25,7 +25,7 @@ def verdict(status_id, **extra):
     (1, es.QUEUED),
     (2, es.PROCESSING),
     (3, es.ACCEPTED),
-    (4, es.WRONG_ANSWER),
+    (4, es.INVALID_PROVIDER_RESPONSE),
     (5, es.TIME_LIMIT),
     (6, es.COMPILE_ERROR),
     (7, es.RUNTIME_ERROR), (8, es.RUNTIME_ERROR), (9, es.RUNTIME_ERROR),
@@ -75,8 +75,9 @@ def test_a_bare_token_names_the_wait_mode_problem():
 
 def test_the_classification_is_total_over_integer_ids():
     """No integer — known, unknown or negative — becomes attributable unless
-    it is a status that describes the program."""
-    attributable_ids = {3, 4, 5, 6, 7, 8, 9, 10, 11, 12}
+    it is a status that describes the program. 4 is excluded since the audit
+    (F3): this platform never asks the provider to compare."""
+    attributable_ids = {3, 5, 6, 7, 8, 9, 10, 11, 12}
     for status_id in range(-5, 300):
         run = es.classify_judge0(verdict(status_id))
         assert run.attributable == (status_id in attributable_ids), status_id
@@ -143,7 +144,6 @@ def test_a_completed_run_is_accepted_only_when_the_output_matches():
 
 @pytest.mark.parametrize("status_id,outcome", [
     (5, es.TIME_LIMIT), (6, es.COMPILE_ERROR), (11, es.RUNTIME_ERROR),
-    (4, es.WRONG_ANSWER),
 ])
 def test_a_failed_run_keeps_its_outcome_whatever_the_output(status_id,
                                                             outcome):
@@ -182,3 +182,27 @@ def test_describe_never_carries_program_output():
                               "stdout": "SECRET-EXPECTED-OUTPUT"})
     assert "SECRET" not in run.describe()
     assert run.describe().startswith(es.SYSTEM_ERROR)
+
+
+# ═════════════════════════════════════════════════════════════
+# Audit F3 / P2: provider anomalies that looked like verdicts
+# ═════════════════════════════════════════════════════════════
+
+def test_a_provider_wrong_answer_is_an_anomaly_not_a_learner_verdict():
+    # No expected_output is ever sent, so the provider cannot have compared
+    # anything: a 4 is the provider misbehaving (audit F3).
+    run = es.classify_judge0(verdict(4))
+    assert run.outcome == es.INVALID_PROVIDER_RESPONSE
+    assert not run.attributable
+    assert "expected_output" in run.detail
+
+
+def test_an_accepted_run_without_its_stdout_field_is_not_gradable():
+    run = es.classify_judge0(verdict(3, missing_fields=["stdout"]))
+    assert run.outcome == es.INVALID_PROVIDER_RESPONSE
+
+
+def test_a_missing_stderr_does_not_matter_to_an_accepted_run():
+    # Only the compared field decides; stderr is never compared.
+    assert es.classify_judge0(
+        verdict(3, missing_fields=["stderr"])).outcome == es.ACCEPTED

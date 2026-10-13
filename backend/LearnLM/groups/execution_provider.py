@@ -67,10 +67,27 @@ def _failure(exc=None, *, status_code=None, body=""):
     }
 
 
+#: Fields a Judge0 submission response always carries. One that is ABSENT
+#: (not merely null — an empty output is null) means the response was cut
+#: down somewhere, and an Accepted run without its stdout cannot be graded.
+_OUTPUT_FIELDS = ("stdout", "stderr", "compile_output")
+
+
 def _verdict(data, result_mode):
-    status = data.get("status") if isinstance(data, dict) else None
+    """
+    The verdict dict for one response body. Total over ANY decoded JSON:
+    a body that is not an object (null, a list, a string, a number) carries
+    no status and is classified as an invalid response — it used to raise
+    AttributeError here, a 500 instead of a provider failure (audit F2).
+    """
+    if not isinstance(data, dict):
+        return {"status": "Unknown", "status_id": None, "stdout": "",
+                "stderr": "", "compile_output": "", "time": None,
+                "memory": None, "token": None, "result_mode": result_mode,
+                "provider_body": type(data).__name__}
+    status = data.get("status")
     status = status if isinstance(status, dict) else {}
-    return {
+    verdict = {
         "status": status.get("description", "Unknown"),
         "status_id": status.get("id"),
         "stdout": _decode(data.get("stdout")),
@@ -81,6 +98,10 @@ def _verdict(data, result_mode):
         "token": data.get("token"),
         "result_mode": result_mode,
     }
+    missing = [name for name in _OUTPUT_FIELDS if name not in data]
+    if missing:
+        verdict["missing_fields"] = missing
+    return verdict
 
 
 class Judge0Provider:
@@ -135,7 +156,8 @@ class Judge0Provider:
                 json=payload, headers=self.config.headers(),
                 timeout=self.config.request_timeout_seconds)
             response.raise_for_status()
-            token = (response.json() or {}).get("token")
+            body = response.json()
+            token = body.get("token") if isinstance(body, dict) else None
         except requests.RequestException as exc:
             return self._failure_from(exc)
         except ValueError as exc:

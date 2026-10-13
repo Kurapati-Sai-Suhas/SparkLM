@@ -123,26 +123,128 @@ def _chain(node):
     return list(reversed(parts))
 
 
-def _mentions_question(node):
-    return any(isinstance(n, ast.Name) and n.id == "Question"
+_MANAGERS = ("objects", "_default_manager", "_base_manager")
+
+
+def model_aliases(tree, model="Question"):
+    """
+    Every name this module uses for the `model` CLASS: the class name itself,
+    `import ... as X`, and `X = Model` rebinding. (Pre-audit the scan knew
+    only the literal name, so `from groups.models import Question as Q;
+    Q.objects.create(...)` was an invisible writer.)
+    """
+    names = {model}
+    changed = True
+    while changed:
+        changed = False
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                for alias in node.names:
+                    if alias.name == model and alias.asname and \
+                            alias.asname not in names:
+                        names.add(alias.asname)
+                        changed = True
+            elif isinstance(node, ast.Assign) and \
+                    isinstance(node.value, ast.Name) and \
+                    node.value.id in names:
+                for target in node.targets:
+                    if isinstance(target, ast.Name) and \
+                            target.id not in names:
+                        names.add(target.id)
+                        changed = True
+    return names
+
+
+def _is_model_lookup(call, model, held):
+    """`apps.get_model('groups', 'Question')`, `type(question)`."""
+    func = call.func
+    name = func.attr if isinstance(func, ast.Attribute) else (
+        func.id if isinstance(func, ast.Name) else "")
+    if name == "get_model":
+        return any(isinstance(arg, ast.Constant) and isinstance(arg.value, str)
+                   and (arg.value == model or arg.value.endswith("." + model))
+                   for arg in call.args)
+    if name == "type" and call.args and isinstance(call.args[0], ast.Name):
+        return call.args[0].id in held
+    return False
+
+
+def _names_model(node, aliases):
+    """`Question`, an alias of it, or `<module>.Question`."""
+    if isinstance(node, ast.Name):
+        return node.id in aliases
+    if isinstance(node, ast.Attribute):
+        return node.attr in aliases
+    return False
+
+
+def reaches_manager(expr, aliases, model="Question", querysets=(),
+                    held=()):
+    """
+    Whether `expr` — the receiver of a write method — is the model's manager
+    or a queryset derived from it, however it was reached: `Question.objects`,
+    `models.Question.objects`, `Q.objects` for an alias, `getattr(Question,
+    'objects')`, `apps.get_model(..., 'Question').objects`,
+    `type(question).objects`, or a name the same function bound to one.
+    """
+    node = expr
+    while True:
+        if isinstance(node, ast.Attribute):
+            if node.attr in _MANAGERS:
+                base = node.value
+                if _names_model(base, aliases):
+                    return True
+                if isinstance(base, ast.Call) and \
+                        _is_model_lookup(base, model, held):
+                    return True
+            node = node.value
+        elif isinstance(node, ast.Call):
+            func = node.func
+            if isinstance(func, ast.Name) and func.id == "getattr" and \
+                    node.args and _names_model(node.args[0], aliases):
+                return True
+            node = func
+        elif isinstance(node, ast.Subscript):
+            node = node.value
+        elif isinstance(node, ast.Name):
+            return node.id in querysets
+        else:
+            return False
+
+
+def _names_in(node):
+    return {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
+
+
+def _mentions_question(node, aliases=frozenset({"Question"})):
+    return any((isinstance(n, ast.Name) and n.id in aliases)
+               or (isinstance(n, ast.Attribute) and n.attr in aliases)
                for n in ast.walk(node))
 
 
 class _FunctionScan(ast.NodeVisitor):
-    """Names bound to a Question within one function body."""
+    """Names bound to a Question (or a Question queryset) in one body."""
 
-    def __init__(self):
+    def __init__(self, aliases=frozenset({"Question"})):
+        self.aliases = aliases
         self.question_names = set()
+        self.queryset_names = set()
 
     def visit_Assign(self, node):
-        if _mentions_question(node.value):
+        if _mentions_question(node.value, self.aliases):
             for target in node.targets:
                 if isinstance(target, ast.Name):
                     self.question_names.add(target.id)
+        if reaches_manager(node.value, self.aliases,
+                           querysets=self.queryset_names):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    self.queryset_names.add(target.id)
         self.generic_visit(node)
 
     def visit_For(self, node):
-        if isinstance(node.target, ast.Name) and _mentions_question(node.iter):
+        if isinstance(node.target, ast.Name) and \
+                _mentions_question(node.iter, self.aliases):
             self.question_names.add(node.target.id)
         self.generic_visit(node)
 
@@ -159,6 +261,7 @@ def scan_source(source, path):
         return [WriteSite(path, exc.lineno or 0, "PARSE_ERROR", str(exc))]
 
     sites = []
+    aliases = model_aliases(tree)
 
     def add(node, kind, detail):
         sites.append(WriteSite(path, getattr(node, "lineno", 0), kind,
@@ -167,26 +270,32 @@ def scan_source(source, path):
     # Names bound to Questions, per function (module level counts too).
     scopes = [tree] + [n for n in ast.walk(tree)
                        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
-    bound_by_scope = {}
+    bound_by_scope, querysets_by_scope = {}, {}
     for scope in scopes:
-        scanner = _FunctionScan()
+        scanner = _FunctionScan(aliases)
         for stmt in getattr(scope, "body", []):
             scanner.visit(stmt)
         bound_by_scope[id(scope)] = scanner.question_names
+        querysets_by_scope[id(scope)] = scanner.queryset_names
 
-    def bound_for(node):
-        names = set(bound_by_scope[id(tree)])
+    def in_scope(node, table):
+        names = set(table[id(tree)])
         for scope in scopes[1:]:
             if scope.lineno <= node.lineno <= getattr(scope, "end_lineno",
                                                       scope.lineno):
-                names |= bound_by_scope[id(scope)]
+                names |= table[id(scope)]
         return names
+
+    def bound_for(node):
+        return in_scope(node, bound_by_scope)
 
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
             func = node.func
-            if isinstance(func, ast.Name) and func.id == "Question":
-                add(node, "CONSTRUCTOR", "Question(...)")
+            if _names_model(func, aliases) and not (
+                    isinstance(func, ast.Attribute)
+                    and not isinstance(func.value, ast.Name)):
+                add(node, "CONSTRUCTOR", f"{ast.unparse(func)}(...)")
             if isinstance(func, ast.Name) and func.id == "setattr" \
                     and len(node.args) >= 2:
                 receiver, attr = node.args[0], node.args[1]
@@ -199,9 +308,13 @@ def scan_source(source, path):
             if isinstance(func, ast.Attribute):
                 chain = _chain(func)
                 method = func.attr
-                if (len(chain) >= 3 and chain[0] == "Question"
-                        and chain[1] in ("objects", "_default_manager")
-                        and method in WRITE_METHODS):
+                held = bound_for(node)
+                if method in WRITE_METHODS and reaches_manager(
+                        func.value, aliases,
+                        querysets=in_scope(node, querysets_by_scope),
+                        held={n for n in held} | {
+                            n for n in _names_in(func.value)
+                            if _QUESTION_NAME.match(n)}):
                     add(node, "MANAGER_" + method.upper(), ".".join(chain))
                 elif method in WRITE_METHODS and "question_set" in chain:
                     add(node, "RELATED_" + method.upper(), ".".join(chain))
@@ -373,3 +486,98 @@ REGISTRY = {
 def classify(path):
     """The registry entry for `path`, or an UNKNOWN entry."""
     return REGISTRY.get(path, Entry(UNKNOWN, "not in the registry"))
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# Version and evidence tables — ONE writer each (D-core K2, audit F13)
+# ═══════════════════════════════════════════════════════════════════════
+#
+# The same reasoning as the Question registry, for the append-only tables
+# trust is derived from. A second code path that creates a QuestionVersion
+# or a piece of evidence is a second, unreviewed definition of what that row
+# means. Rows are append-only in the database; this stops a new INSERTER.
+
+#: model -> (table, files allowed to write it). An empty tuple means no
+#: production code may write it yet (Phase 5 adds the writer, with review).
+EVIDENCE_WRITERS = {
+    "QuestionVersion": ("groups_questionversion",
+                        ("groups/question_versions.py",)),
+    "QuestionVersionArtifact": ("groups_questionversionartifact",
+                                ("groups/question_versions.py",)),
+    "Artifact": ("groups_artifact", ("groups/question_versions.py",)),
+    "RuntimeIdentity": ("groups_runtimeidentity",
+                        ("groups/management/commands/runtime_identity.py",)),
+    "RuntimeObservation": ("groups_runtimeobservation",
+                           ("groups/management/commands/runtime_identity.py",)),
+    "OracleExecution": ("groups_oracleexecution", ("groups/provenance.py",)),
+    "CertificationEvidence": ("groups_certificationevidence", ()),
+    "AdequacyReport": ("groups_adequacyreport", ()),
+    "EducationalReview": ("groups_educationalreview", ()),
+}
+
+_EVIDENCE_WRITE_METHODS = WRITE_METHODS | {"save"}
+
+
+def scan_model_writes(source, path, model, table):
+    """Every site in one file that can INSERT/UPDATE/DELETE `model` rows."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError as exc:
+        return [WriteSite(path, exc.lineno or 0, "PARSE_ERROR", str(exc))]
+    aliases = model_aliases(tree, model)
+    sql = re.compile(r"\b(insert\s+into|update|delete\s+from|truncate)\s+\"?"
+                     + re.escape(table) + r"\"?(\s|$|;)", re.IGNORECASE)
+    # Names bound to an instance built by the constructor or fetched from the
+    # manager, anywhere in the module (instances rarely cross functions here).
+    bound = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and (
+                (isinstance(node.value, ast.Call)
+                 and _names_model(node.value.func, aliases))
+                or reaches_manager(node.value, aliases, model)):
+            bound.update(t.id for t in node.targets if isinstance(t, ast.Name))
+    sites = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            func = node.func
+            if _names_model(func, aliases):
+                sites.append(WriteSite(path, node.lineno, "CONSTRUCTOR",
+                                       f"{model}(...)"))
+            elif isinstance(func, ast.Attribute) and \
+                    func.attr in _EVIDENCE_WRITE_METHODS:
+                if reaches_manager(func.value, aliases, model,
+                                   querysets=bound):
+                    sites.append(WriteSite(path, node.lineno,
+                                           "MANAGER_" + func.attr.upper(),
+                                           ".".join(_chain(func))))
+                elif func.attr in ("save", "delete") and \
+                        isinstance(func.value, ast.Name) and \
+                        func.value.id in bound:
+                    sites.append(WriteSite(path, node.lineno,
+                                           "INSTANCE_" + func.attr.upper(),
+                                           f"{func.value.id}.{func.attr}()"))
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) \
+                and sql.search(node.value):
+            sites.append(WriteSite(path, node.lineno, "RAW_SQL",
+                                   node.value.strip()[:120]))
+    return sorted(set(sites), key=lambda s: (s.line, s.kind, s.detail))
+
+
+def scan_evidence_writers(root):
+    """{model: {path: [WriteSite]}} over tracked, non-test source."""
+    found = {model: {} for model in EVIDENCE_WRITERS}
+    for rel in python_files(root):
+        if "/migrations/" in rel:
+            continue                    # schema, not a write path
+        full = os.path.join(root, rel)
+        if not os.path.isfile(full):
+            continue
+        with open(full, encoding="utf-8") as handle:
+            source = handle.read()
+        for model, (table, _allowed) in EVIDENCE_WRITERS.items():
+            if model not in source and table not in source:
+                continue
+            sites = scan_model_writes(source, rel, model, table)
+            if sites:
+                found[model][rel] = sites
+    return found

@@ -64,7 +64,6 @@ from dataclasses import dataclass, field
 from groups import (content_quarantine, execution_adapter, execution_contract,
                     hidden_tests, language_contract, suite_admission)
 from groups.canonical import kinds as ck
-from groups.canonical import spec as cs
 from groups.canonical import types as ct
 from groups.utils import normalize_output
 
@@ -137,8 +136,10 @@ REPAIR_CLASS = {
     "TYPE_UNDECLARED": TYPE_CONFIRMATION,
     "SET_MAPPING": TYPE_CONFIRMATION,
     "TUPLE_LIST_MAPPING": TYPE_CONFIRMATION,
+    "STATEMENT_BOUND_EXCEEDS_WIDTH": TYPE_CONFIRMATION,
     "NAME_RESERVED": NAME_DECISION,
     "NAME_NOT_NORMALISABLE": NAME_DECISION,
+    "RENAMED_NAME_IN_STATEMENT": NAME_DECISION,
     "STATEMENT_ALLOWS_SEVERAL_ANSWERS": COMPARATOR_DECISION,
     "FLOAT_TOLERANCE": COMPARATOR_DECISION,
     "JAVA_SIGNATURE_DISAGREES": CONTRACT_DISAGREEMENT,
@@ -157,6 +158,31 @@ REPAIR_CLASS = {
 #: Statement phrases that allow more than one correct output. The legacy
 #: grader compares normalised text exactly, so each one is a contradiction a
 #: person resolves (unordered comparator, checker, or a narrower statement).
+#: A magnitude the statement names: 10^k, 10**k, 10<sup>k</sup>, 1ek, 2^k.
+_MAGNITUDE = re.compile(
+    r"10\s*(?:\^|\*\*)\s*\(?\s*(\d+)|10\s*<sup>\s*(\d+)\s*</sup>"
+    r"|\b1e(\d+)\b|\b2\s*(?:\^|\*\*)\s*\(?\s*(\d+)"
+    r"|\b2\s*<sup>\s*(\d+)\s*</sup>")
+
+#: The largest magnitude each fixed width holds, as log10. A statement bound
+#: of exactly 2^31 is the int32 convention (-2^31 <= x <= 2^31 - 1), so the
+#: test is STRICTLY above it.
+_WIDTH_LOG10 = {"int32": 31 * 0.30103, "int64": 63 * 0.30103}
+
+
+def statement_magnitude(text):
+    """(log10 of the largest magnitude the statement names, its spelling)."""
+    best, spelled = 0.0, ""
+    for match in _MAGNITUDE.finditer(text or ""):
+        groups = match.groups()
+        ten = next((g for g in groups[:3] if g), None)
+        two = next((g for g in groups[3:] if g), None)
+        value = float(ten) if ten else int(two) * 0.30103
+        if value > best + 1e-9:
+            best, spelled = value, match.group(0)
+    return best, spelled
+
+
 _SEVERAL_ANSWERS = re.compile(
     r"\b(?:in\s+any\s+order"
     r"|order\s+(?:does\s+not|doesn't|do\s+not|don't)\s+matter"
@@ -1030,8 +1056,34 @@ def assess(question, context, legacy=None):
         "c_cpp": "self_contained_raw_stdin",
     }
 
+    # ── names and bounds the statement states (safe-conversion audit) ─
+    statement = question.content or ""
+    for param in signature["params"]:
+        old, new = param["name"], param["canonical_name"]
+        if new and new != old and re.search(
+                rf"(?<![A-Za-z0-9_]){re.escape(old)}(?![A-Za-z0-9_])",
+                statement):
+            # The regenerated starter would say `new` where the statement
+            # still says `old` — a learner-facing mismatch, not a rename.
+            ambiguities.append(Finding(
+                "RENAMED_NAME_IN_STATEMENT", old,
+                f"the statement names {old!r}, which the canonical starter "
+                f"would call {new!r}", (new,)))
+    magnitude, spelled = statement_magnitude(statement)
+    for res in param_res + ([return_res] if return_res else []):
+        for width, limit in _WIDTH_LOG10.items():
+            if res.dsl and width in res.dsl and magnitude > limit + 1e-6:
+                # The starters agree on a width the statement's own bound
+                # exceeds (q400: n <= 10^18 with `int n`). Agreement between
+                # two starters is not evidence against the statement.
+                ambiguities.append(Finding(
+                    "STATEMENT_BOUND_EXCEEDS_WIDTH", "signature",
+                    f"the starters declare {width}, but the statement "
+                    f"names {spelled!r}", ("int64", "bigint"),
+                    (spelled,)))
+
     # ── the comparator the statement implies ─────────────────────────
-    several = _SEVERAL_ANSWERS.search(question.content or "")
+    several = _SEVERAL_ANSWERS.search(statement)
     if several:
         ambiguities.append(Finding(
             "STATEMENT_ALLOWS_SEVERAL_ANSWERS", "comparator",
@@ -1081,13 +1133,14 @@ def assess(question, context, legacy=None):
     spec_problems = None
     recorded = context.canonical_specs.get(question.pk)
     if recorded is not None:
-        try:
-            spec_problems = cs.parse_spec(json.loads(recorded)).validate()
-        except (ValueError, cs.SpecError) as exc:
-            spec_problems = [str(exc)]
+        # The SAME reading derived trust uses (question_versions), so the
+        # census and trust can never disagree on whether a spec is valid.
+        from groups.question_versions import parse_recorded_spec
+
+        _spec, problem = parse_recorded_spec(recorded)
+        spec_problems = [problem] if problem else []
         if spec_problems:
-            contract_issues.append(
-                f"RECORDED_SPEC_INVALID: {spec_problems[:3]}")
+            contract_issues.append(f"RECORDED_SPEC_INVALID: {problem[:200]}")
 
     # ── classification ───────────────────────────────────────────────
     ambiguities = _dedupe(ambiguities)
@@ -1448,6 +1501,12 @@ def _one_case(q, context, python_check, contract, kind, param_res,
 _LANGUAGES = ct.LANGUAGES
 
 
+_CONTRACT_CHANGE = {
+    language: "learner contract change pending decision: whole program "
+              "reading stdin -> generated function binding"
+    for language in ("c", "cpp")}
+
+
 def _language_statuses(kind, param_res, return_res, ambiguities,
                        unsupported, status):
     out = {}
@@ -1489,6 +1548,12 @@ def _language_statuses(kind, param_res, return_res, ambiguities,
                     conditional.append(
                         f"{sub.dsl()}: {support.reason}; no legacy question "
                         f"declares a range")
+        if language in _CONTRACT_CHANGE and not reasons:
+            # Legacy C/C++ grade a whole program reading raw stdin; every
+            # canonical binding is a function the harness calls. That is a
+            # learner-facing contract change awaiting a decision (audit
+            # Part 9), so these languages are not "ready modulo testing".
+            conditional.append(_CONTRACT_CHANGE[language])
         if reasons:
             state = LANGUAGE_UNSUPPORTED
         elif conditional or open_decisions or status == QUARANTINE:

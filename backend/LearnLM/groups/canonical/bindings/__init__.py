@@ -120,6 +120,36 @@ def generate(kind, language):
     return module.starter(kind), module.harness(kind)
 
 
+#: Every module whose code decides what a generated starter or harness IS:
+#: the five bindings, their profiles, and the codec they share.
+_GENERATOR_MODULES = ("groups.canonical.types", "groups.canonical.kinds",
+                      "groups.canonical.bindings",
+                      "groups.canonical.bindings.profiles",
+                      "groups.canonical.bindings.python",
+                      "groups.canonical.bindings.javascript",
+                      "groups.canonical.bindings.java",
+                      "groups.canonical.bindings.c",
+                      "groups.canonical.bindings.cpp")
+
+
+def generator_digest():
+    """
+    A digest of the code that GENERATES canonical starters and harnesses
+    (D-core rule L3). Certification is keyed to it, so a generator change —
+    an environment change that creates no question version — makes every
+    certification STALE until it is re-earned (audit F9).
+    """
+    import hashlib
+    import importlib
+    import inspect
+
+    hasher = hashlib.sha256()
+    for name in _GENERATOR_MODULES:
+        source = inspect.getsource(importlib.import_module(name))
+        hasher.update(name.encode() + b"\0" + source.encode("utf-8") + b"\0")
+    return hasher.hexdigest()
+
+
 def roundtrip_driver(ctypes, language):
     """The golden-corpus round-trip program for `ctypes` in `language`."""
     reasons = []

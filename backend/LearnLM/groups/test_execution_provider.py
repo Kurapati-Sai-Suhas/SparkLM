@@ -232,3 +232,79 @@ def test_unusable_metadata_raises(monkeypatch, response):
     monkeypatch.setattr(requests, "get", lambda *a, **k: response)
     with pytest.raises(ProviderMetadataError):
         Judge0Provider(config()).about()
+
+
+# ═════════════════════════════════════════════════════════════
+# Audit F2: any JSON body is classified, never a crash
+# ═════════════════════════════════════════════════════════════
+
+class RawBody:
+    """A 200 response whose decoded JSON is exactly `body` (even null)."""
+
+    status_code = 200
+
+    def __init__(self, body):
+        self._body = body
+        self.text = json.dumps(body)
+
+    def raise_for_status(self):
+        pass
+
+    def json(self):
+        return self._body
+
+
+@pytest.mark.parametrize("body", [None, [], ["x"], "text", 3, True])
+def test_a_non_object_body_is_an_invalid_response_in_wait_mode(
+        monkeypatch, body):
+    monkeypatch.setattr(requests, "post", lambda *a, **k: RawBody(body))
+    verdict = Judge0Provider(config()).execute("x", 92)
+    assert es.classify_judge0(verdict).outcome == \
+        es.INVALID_PROVIDER_RESPONSE
+
+
+@pytest.mark.parametrize("body", [None, ["tok"], "tok"])
+def test_a_non_object_body_is_an_invalid_response_in_poll_mode(
+        monkeypatch, body):
+    monkeypatch.setattr(requests, "post", lambda *a, **k: RawBody(body))
+    verdict = Judge0Provider(config(JUDGE0_RESULT_MODE="poll")).execute(
+        "x", 92)
+    assert es.classify_judge0(verdict).outcome == \
+        es.INVALID_PROVIDER_RESPONSE
+
+
+@pytest.mark.parametrize("body", [None, [], "text"])
+def test_a_non_object_poll_reply_is_an_invalid_response(monkeypatch, body):
+    monkeypatch.setattr(requests, "post",
+                        lambda *a, **k: Response({"token": "t"}))
+    monkeypatch.setattr(requests, "get", lambda *a, **k: RawBody(body))
+    verdict = Judge0Provider(config(JUDGE0_RESULT_MODE="poll"),
+                             sleep=lambda _s: None).execute("x", 92)
+    assert es.classify_judge0(verdict).outcome == \
+        es.INVALID_PROVIDER_RESPONSE
+
+
+def test_a_response_cut_down_to_its_status_is_not_gradable(monkeypatch):
+    monkeypatch.setattr(requests, "post", lambda *a, **k: Response(
+        {"status": {"id": 3, "description": "Accepted"}, "token": "t"}))
+    verdict = Judge0Provider(config()).execute("x", 92)
+    assert es.classify_judge0(verdict).outcome == \
+        es.INVALID_PROVIDER_RESPONSE
+
+
+def test_no_request_ever_asks_the_provider_to_compare(monkeypatch):
+    """The premise of F3: SparkLM compares; the provider never does."""
+    sent = []
+
+    def post(url, json=None, headers=None, timeout=None):
+        sent.append(json)
+        return Response(result(3))
+
+    monkeypatch.setattr(requests, "post", post)
+    monkeypatch.setattr(requests, "get",
+                        lambda *a, **k: Response(result(3)))
+    Judge0Provider(config()).execute("x", 92, "1",
+                                     limits={"cpu_time_limit": 2})
+    Judge0Provider(config(JUDGE0_RESULT_MODE="poll"),
+                   sleep=lambda _s: None).execute("x", 92, "1")
+    assert sent and all("expected_output" not in payload for payload in sent)

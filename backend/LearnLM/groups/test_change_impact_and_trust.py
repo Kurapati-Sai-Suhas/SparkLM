@@ -175,24 +175,39 @@ ADEQUATE = {"policy_version": td.POLICY["version"], "verdict": "PASS",
             "validator_self_test": {"pass": 6, "fail": 0}}
 
 
-def run(case, source, digest="d1", status="SUCCESS"):
+CERTIFIED_AT = datetime(2026, 10, 1, tzinfo=timezone.utc)
+RAN_AT = datetime(2026, 10, 2, tzinfo=timezone.utc)
+#: The binding every helper run is carried by, certified before it ran.
+CERTIFIED = {("python", 7): CERTIFIED_AT}
+
+
+def run(case, source, digest="d1", status="SUCCESS", language="python",
+        runtime=7, at=RAN_AT):
     return {"case_id": case, "source_class": source, "output_digest": digest,
-            "status": status}
+            "status": status, "language": language,
+            "runtime_identity_id": runtime, "executed_at": at}
+
+
+def correctness(case_ids, expected, runs, adequacy, certified=CERTIFIED):
+    return td.canonical_correctness(case_ids, expected, runs, adequacy,
+                                    certified_bindings=certified)
 
 
 def two_sources(case="c1", first="H", second="B", digest="d1"):
-    return [run(case, first, digest), run(case, first, digest),
-            run(case, second, digest), run(case, second, digest)]
+    # Two DISTINCT executions per source: different times.
+    later = RAN_AT + timedelta(hours=1)
+    return [run(case, first, digest), run(case, first, digest, at=later),
+            run(case, second, digest), run(case, second, digest, at=later)]
 
 
 def test_a_legacy_snapshot_is_not_canonical():
-    assert td.canonical_correctness(None, {}, [], ADEQUATE).state == \
+    assert correctness(None, {}, [], ADEQUATE).state == \
         td.NOT_CANONICAL
 
 
 def test_two_agreeing_independent_sources_and_adequacy_verify():
-    derived = td.canonical_correctness(["c1"], {"c1": "d1"}, two_sources(),
-                                       ADEQUATE)
+    derived = correctness(["c1"], {"c1": "d1"}, two_sources(),
+                          ADEQUATE)
     assert derived.state == td.VERIFIED, derived.reasons
 
 
@@ -209,14 +224,14 @@ def test_two_agreeing_independent_sources_and_adequacy_verify():
       for c in two_sources()], "agreeing independent"),
 ])
 def test_correctness_refuses_weak_or_correlated_evidence(runs, fragment):
-    derived = td.canonical_correctness(["c1"], {"c1": "d1"}, runs, ADEQUATE)
+    derived = correctness(["c1"], {"c1": "d1"}, runs, ADEQUATE)
     assert derived.state == td.UNVERIFIED
     assert any(fragment in r for r in derived.reasons), derived.reasons
 
 
 def test_every_case_needs_its_own_confirmation():
-    derived = td.canonical_correctness(["c1", "c2"], {"c1": "d1", "c2": "d2"},
-                                       two_sources("c1"), ADEQUATE)
+    derived = correctness(["c1", "c2"], {"c1": "d1", "c2": "d2"},
+                          two_sources("c1"), ADEQUATE)
     assert derived.state == td.UNVERIFIED
     assert any("case c2" in r for r in derived.reasons)
 
@@ -229,8 +244,8 @@ def test_every_case_needs_its_own_confirmation():
 ])
 def test_correctness_needs_a_current_passing_adequacy_report(adequacy,
                                                              fragment):
-    derived = td.canonical_correctness(["c1"], {"c1": "d1"}, two_sources(),
-                                       adequacy)
+    derived = correctness(["c1"], {"c1": "d1"}, two_sources(),
+                          adequacy)
     assert derived.state == td.UNVERIFIED
     assert any(fragment in r for r in derived.reasons)
 
@@ -238,10 +253,34 @@ def test_correctness_needs_a_current_passing_adequacy_report(adequacy,
 def test_a_checker_graded_case_needs_checker_acceptance():
     accepted = [dict(r, checker_accepted=True) for r in two_sources()]
     rejected = [dict(r, checker_accepted=False) for r in two_sources()]
-    assert td.canonical_correctness(["c1"], {"c1": None}, accepted,
-                                    ADEQUATE).state == td.VERIFIED
-    assert td.canonical_correctness(["c1"], {"c1": None}, rejected,
-                                    ADEQUATE).state == td.UNVERIFIED
+    assert correctness(["c1"], {"c1": None}, accepted,
+                       ADEQUATE).state == td.VERIFIED
+    assert correctness(["c1"], {"c1": None}, rejected,
+                       ADEQUATE).state == td.UNVERIFIED
+
+
+@pytest.mark.parametrize("certified,runs,fragment", [
+    # T6: a binding certified AFTER the run did not carry it faithfully.
+    ({("python", 7): RAN_AT + timedelta(days=1)}, two_sources(),
+     "not produced through a binding certified"),
+    # T3: a run on another runtime than the one its binding is certified on.
+    (CERTIFIED, [dict(r, runtime_identity_id=8) for r in two_sources()],
+     "not produced through a binding certified"),
+    # A run with no recorded runtime proves nothing about its carriage.
+    (CERTIFIED, [dict(r, runtime_identity_id=None) for r in two_sources()],
+     "not produced through a binding certified"),
+    # Another language's binding is not certified at all.
+    (CERTIFIED, [dict(r, language="java") for r in two_sources()],
+     "not produced through a binding certified"),
+    # No certified binding anywhere: fail closed.
+    (None, two_sources(), "not produced through a binding certified"),
+])
+def test_only_evidence_carried_by_a_binding_certified_beforehand_counts(
+        certified, runs, fragment):
+    derived = td.canonical_correctness(["c1"], {"c1": "d1"}, runs, ADEQUATE,
+                                       certified_bindings=certified)
+    assert derived.state == td.UNVERIFIED
+    assert any(fragment in r for r in derived.reasons), derived.reasons
 
 
 def probe(name, outcome="PASS", case="", runtime=7, harness="h",
@@ -265,6 +304,19 @@ def certify(evidence, **overrides):
 
 def test_complete_probes_on_the_runtime_certify():
     assert certify(FULL).state == td.CERTIFIED
+
+
+def test_certification_dates_from_the_last_requirement_met():
+    day = [datetime(2026, 10, d, tzinfo=timezone.utc) for d in range(1, 6)]
+    evidence = [dict(FULL[0], created_at=day[0]),
+                dict(FULL[0], created_at=day[3]),       # a re-run, later
+                dict(FULL[1], created_at=day[1]),
+                dict(FULL[2], created_at=day[2]),
+                dict(FULL[3], created_at=day[0])]
+    derived = certify(evidence)
+    assert derived.state == td.CERTIFIED
+    # The earliest pass of each requirement, and the latest of those.
+    assert derived.since == day[2]
 
 
 @pytest.mark.parametrize("evidence,overrides,state", [
@@ -346,3 +398,12 @@ def test_with_a_calibrated_policy_every_dimension_is_required():
 def test_monitored_assurance_is_not_allowed_until_a_person_decides():
     """Decision H6: until then only PINNED satisfies the policy."""
     assert td.POLICY["allowed_assurance"] == ("PINNED",)
+
+
+def test_a_duplicated_evidence_row_is_one_execution_not_two():
+    # Red-team attack 18: copy each source's single run. Two ROWS, one RUN
+    # each, so neither source meets "two deterministic runs".
+    copied = [run("c1", "H"), run("c1", "H"), run("c1", "B"), run("c1", "B")]
+    derived = correctness(["c1"], {"c1": "d1"}, copied, ADEQUATE)
+    assert derived.state == td.UNVERIFIED
+    assert any("agreeing independent" in r for r in derived.reasons)

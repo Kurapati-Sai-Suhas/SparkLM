@@ -88,7 +88,7 @@ class Migration(migrations.Migration):
         migrations.AddField(
             model_name='oracleexecution',
             name='source_class',
-            field=models.CharField(blank=True, choices=[('H', 'Human-authored reference'), ('B', 'Exhaustive brute force'), ('P', 'Validated property'), ('M', 'Metamorphic relation'), ('C', 'Library checker'), ('L', 'LLM-authored')], default='', max_length=1),
+            field=models.CharField(blank=True, choices=[('H', 'Human-authored reference'), ('B', 'Exhaustive brute force'), ('P', 'Validated property'), ('M', 'Metamorphic relation'), ('C', 'Library checker'), ('L', 'LLM-authored')], db_default='', default='', max_length=1),
         ),
         migrations.CreateModel(
             name='Artifact',

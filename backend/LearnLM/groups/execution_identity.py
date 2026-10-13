@@ -218,8 +218,15 @@ def harness_generator_digest():
     the functions that choose and render them. Any change — a template edit, a
     new contract branch — changes it, which is what makes a generator upgrade
     visible to provenance (and, in later phases, to certification).
+
+    It also covers the code that COMPARES output and reduces cases to a
+    verdict (`GradingService.grade`, `normalize_output`, the status machine):
+    a submission must say which comparator graded it, and before the audit
+    nothing did (observability gap: a normalisation change would have been
+    invisible in every past row).
     """
-    from groups import execution_contract, services
+    from groups import execution_contract, execution_status, services
+    from groups import utils as grading_utils
 
     parts = [
         services.GENERIC_PYTHON_WRAPPER,
@@ -229,6 +236,9 @@ def harness_generator_digest():
         inspect.getsource(services.GradingService._build_executable),
         inspect.getsource(services.GradingService.prepare_stdin),
         inspect.getsource(execution_contract.render_v2),
+        inspect.getsource(services.GradingService.grade),
+        inspect.getsource(grading_utils.normalize_output),
+        inspect.getsource(execution_status),
     ]
     return sha256_text("\n\u0000\n".join(parts))
 
@@ -267,6 +277,29 @@ def case_record(index, outcome, verdict):
     }
 
 
+def latest_observation(language, using=None):
+    """
+    The latest `RuntimeObservation` of the runtime that GRADES `language`
+    now: the configured provider, its host and the language's own id. The one
+    definition every reader uses — derived trust read "the latest observation
+    for this language" from ANY provider before the audit (F7), so a stale
+    observation of a different deployment could vouch for this one.
+    """
+    from groups.models import RuntimeObservation
+
+    config = execution_config.judge0_config()
+    lang = languages.get(language)
+    if lang is None:
+        return None
+    manager = (RuntimeObservation.objects.using(using) if using
+               else RuntimeObservation.objects)
+    return (manager.select_related("identity")
+            .filter(identity__provider=config.provider,
+                    identity__provider_host=_host_of(config),
+                    identity__language_id=lang.judge0_id)
+            .order_by("-observed_at").first())
+
+
 def current_identity(language, now=None, using=None):
     """
     (RuntimeIdentity or None, assurance) for grading `language` now.
@@ -278,21 +311,8 @@ def current_identity(language, now=None, using=None):
     """
     from django.utils import timezone
 
-    from groups.models import RuntimeObservation
-
     try:
-        config = execution_config.judge0_config()
-        lang = languages.get(language)
-        if lang is None:
-            return None, ASSURANCE_UNKNOWN
-        manager = (RuntimeObservation.objects.using(using) if using
-                   else RuntimeObservation.objects)
-        observation = (manager
-                       .select_related("identity")
-                       .filter(identity__provider=config.provider,
-                               identity__provider_host=_host_of(config),
-                               identity__language_id=lang.judge0_id)
-                       .order_by("-observed_at").first())
+        observation = latest_observation(language, using)
     except Exception:                                        # noqa: BLE001
         return None, ASSURANCE_UNKNOWN
     if observation is None:

@@ -261,6 +261,43 @@ def snapshot_legacy(question, *, label, created_by=None, using="default"):
         return version, True
 
 
+SPEC_ROLE = "problem_spec"
+
+
+def spec_for(version, using=None):
+    """
+    (ProblemSpec or None, problem) for `version`.
+
+    A version is CANONICAL exactly when it links a PROBLEM_SPEC artifact; a
+    legacy snapshot links none and yields (None, ""). A linked spec that does
+    not parse or validate yields (None, the reason): it is never believed, and
+    the caller must not fall back to treating the version as legacy. The one
+    definition both the census and derived trust read (audit: derive() used
+    to hard-code "no spec").
+    """
+    link = (QuestionVersionArtifact.objects.using(using or "default")
+            .filter(version=version,
+                    artifact__kind=Artifact.KIND_PROBLEM_SPEC)
+            .values_list("artifact__content", flat=True).first())
+    if link is None:
+        return None, ""
+    return parse_recorded_spec(link)
+
+
+def parse_recorded_spec(content):
+    """(ProblemSpec, "") for a recorded spec's text, or (None, reason)."""
+    from groups.canonical import spec as canonical_spec
+
+    try:
+        spec = canonical_spec.parse_spec(json.loads(content))
+    except (ValueError, TypeError, canonical_spec.SpecError) as exc:
+        return None, f"the recorded spec does not parse: {exc}"
+    problems = spec.validate()
+    if problems:
+        return None, f"the recorded spec is invalid: {problems[:3]}"
+    return spec, ""
+
+
 def version_for_graded_content(question, using=None):
     """
     The recorded version whose content is exactly what `question` holds now,

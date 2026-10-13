@@ -1124,10 +1124,32 @@ def test_publishing_a_question_that_drifted_after_promotion_is_refused(
     """
     Promotion proved the artifact; then the suite moved. The approval's digest
     no longer describes anything that exists.
+
+    Since the pre-PR audit (F1) the database refuses the drift itself while
+    the question is trusted. The publish gate is kept as defence in depth:
+    the drift is planted with that trigger disabled — what an operator with
+    DDL rights could do — and publishing must still be refused.
     """
-    Question.objects.filter(pk=publishable.pk).update(
-        hidden_test_cases=publishable.hidden_test_cases + [
-            {"stdin": '["zz"]', "expected_output": "ZZ", "category": "extra"}])
+    from django.db import IntegrityError, connection, transaction
+
+    drifted = publishable.hidden_test_cases + [
+        {"stdin": '["zz"]', "expected_output": "ZZ", "category": "extra"}]
+    with pytest.raises(IntegrityError, match="audit F1"), \
+            transaction.atomic():
+        Question.objects.filter(pk=publishable.pk).update(
+            hidden_test_cases=drifted)
+
+    with connection.cursor() as cursor:
+        cursor.execute("SET CONSTRAINTS ALL IMMEDIATE")
+        cursor.execute("ALTER TABLE groups_question DISABLE TRIGGER "
+                       "groups_question_trusted_content_trg")
+    try:
+        Question.objects.filter(pk=publishable.pk).update(
+            hidden_test_cases=drifted)
+    finally:
+        with connection.cursor() as cursor:
+            cursor.execute("ALTER TABLE groups_question ENABLE TRIGGER "
+                           "groups_question_trusted_content_trg")
     publishable.refresh_from_db()
 
     with pytest.raises(ops.GateFailure, match="changed since approval"):

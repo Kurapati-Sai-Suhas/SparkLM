@@ -33,6 +33,7 @@ Plain data — no Django import — for the same reason `common.languages` has
 none: the runner, the oracle command and the settings module all import it.
 """
 
+import math
 import os
 from dataclasses import dataclass, field
 from urllib.parse import urlparse
@@ -137,6 +138,10 @@ def _positive_float(raw, name, default):
         value = float(raw)
     except (TypeError, ValueError):
         raise ExecutionConfigError(f"{name} must be a number, got {raw!r}")
+    # `float()` accepts "nan" and "inf": a NaN interval crashes time.sleep and
+    # an infinite one hangs the request forever (audit F4).
+    if not math.isfinite(value):
+        raise ExecutionConfigError(f"{name} must be finite, got {raw!r}")
     if value <= 0:
         raise ExecutionConfigError(f"{name} must be positive, got {value}")
     return value

@@ -652,3 +652,31 @@ def test_the_corpus_covers_the_required_categories():
     assert any(any(ord(c) > 126 for c in v) for v in gc.REJECTED["string"]
                if isinstance(v, str))                             # Unicode
     json.loads(gc.as_json())
+
+
+# ═════════════════════════════════════════════════════════════
+# Pre-PR audit: comparator declarations are exact, checkers total
+# ═════════════════════════════════════════════════════════════
+
+@pytest.mark.parametrize("declaration", [
+    {"kind": "exact", "abs": 0.5},              # C-1: a dropped tolerance
+    {"kind": "unordered", "depth": 1, "rel": 0.1},
+    {"kind": "float", "abs": 1e-6, "depth": 2},
+    {"kind": "checker", "name": "topological_order", "abs": 1e-6},
+    {"kind": "unordered", "depth": True},       # C-3: a bool is not a depth
+])
+def test_a_comparator_declaration_with_a_stray_field_is_refused(declaration):
+    with pytest.raises(cmp.ComparatorError):
+        cmp.parse_comparator(declaration)
+
+
+@pytest.mark.parametrize("inputs", [
+    {"n": 2, "edges": [[[0], [1]]]},            # C-2: endpoints not ints
+    {"n": 2, "edges": [["0", "1"]]},
+    {"n": True, "edges": []},                   # C-3: bool node count
+    {"n": 2, "edges": [[True, False]]},
+])
+def test_the_topological_checker_is_total_and_rejects_malformed_inputs(
+        inputs):
+    verdict = cmp.CHECKERS["topological_order"].check({}, inputs, [0, 1])
+    assert verdict.equal is False

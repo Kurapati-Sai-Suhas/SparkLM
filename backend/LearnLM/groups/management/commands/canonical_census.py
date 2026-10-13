@@ -27,13 +27,14 @@ reasons, so it is grading data: it is refused inside the repository. The
 aggregates (`--summary-out`) are counts only.
 """
 
+import contextlib
 import json
 import pathlib
 import time
 
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
-from django.db import connection
+from django.db import connection, transaction
 from django.utils import timezone
 
 from groups import canonical_census as census
@@ -42,6 +43,21 @@ from groups import question_readiness as readiness
 from groups.management.commands.question_readiness import (
     ReadOnlyViolation, _StatementGuard)
 from groups.models import Question
+
+
+def consistent_snapshot():
+    """
+    Make every read of this run see ONE moment of the database.
+
+    The census reads questions, references, Oracle rows and versions in
+    separate queries; under READ COMMITTED a write landing between them
+    yields a report no single database state ever matched (audit: snapshot
+    consistency). Must be the first statement of a transaction the census
+    opened itself; inside a caller's transaction the caller decides.
+    """
+    with connection.cursor() as cursor:
+        cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, "
+                       "READ ONLY")
 
 
 def _inside_repository(path):
@@ -95,8 +111,18 @@ class Command(BaseCommand):
                                f"\n\n{failure}")
 
         guard = _StatementGuard()
+        self.snapshot = "caller's transaction"
         started = time.monotonic()
-        with connection.execute_wrapper(guard):
+        # A transaction of its own only when the caller has none: inside one,
+        # a nested block would issue SAVEPOINT, which the guard (rightly)
+        # refuses as not-a-read, and the outer transaction decides anyway.
+        opened = not connection.in_atomic_block
+        own = (transaction.atomic(using="default") if opened
+               else contextlib.nullcontext())
+        with connection.execute_wrapper(guard), own:
+            if opened:
+                consistent_snapshot()
+                self.snapshot = "REPEATABLE READ, READ ONLY"
             reports, errors, context = self._assess(options)
         elapsed = time.monotonic() - started
 
@@ -106,6 +132,7 @@ class Command(BaseCommand):
             "database": {k: identity.get(k) for k in (
                 "database", "role", "is_production", "read_only",
                 "latest_migration")},
+            "snapshot": self.snapshot,
             "version_tables": "present" if context.version_tables
             else "absent",
             "filters": {"questions": options["questions"],

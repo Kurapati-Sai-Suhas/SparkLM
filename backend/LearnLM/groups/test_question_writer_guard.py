@@ -57,6 +57,30 @@ def test_the_scanner_flags_every_write_form(source, kind):
     assert kind in kinds(source), (source, kinds(source))
 
 
+@pytest.mark.parametrize("source,kind", [
+    # Pre-audit blind spots (F13 audit): each reached the manager by a route
+    # the scanner did not follow, so each was an invisible writer.
+    ("from groups.models import Question as Q\nQ.objects.create(title='t')",
+     "MANAGER_CREATE"),
+    ("from groups import models\nmodels.Question.objects.create(title='t')",
+     "MANAGER_CREATE"),
+    ("apps.get_model('groups', 'Question').objects.update(content='x')",
+     "MANAGER_UPDATE"),
+    ("apps.get_model('groups.Question').objects.all().delete()",
+     "MANAGER_DELETE"),
+    ("getattr(Question, 'objects').update(content='x')", "MANAGER_UPDATE"),
+    ("def f(question):\n"
+     "    type(question).objects.filter(pk=1).update(content='x')",
+     "MANAGER_UPDATE"),
+    ("def f():\n    qs = Question.objects.all()\n    qs.update(content='x')",
+     "MANAGER_UPDATE"),
+    ("Model = Question\nModel.objects.bulk_update(rows, ['content'])",
+     "MANAGER_BULK_UPDATE"),
+])
+def test_the_scanner_follows_every_route_to_the_manager(source, kind):
+    assert kind in kinds(source), (source, kinds(source))
+
+
 def test_a_save_on_a_name_bound_to_a_question_query_is_a_write():
     source = """
     def fix(pk):
@@ -233,3 +257,54 @@ def test_a_deleted_writer_command_is_not_registered(command):
 @pytest.mark.parametrize("path", DELETED_SCRIPTS)
 def test_a_deleted_writer_script_does_not_exist(path):
     assert not os.path.exists(os.path.join(ROOT, path))
+
+
+# ═════════════════════════════════════════════════════════════
+# Version and evidence tables: one writer each (K2, audit F13)
+# ═════════════════════════════════════════════════════════════
+
+@pytest.fixture(scope="module")
+def evidence_inventory():
+    return w.scan_evidence_writers(ROOT)
+
+
+@pytest.mark.parametrize("model", sorted(w.EVIDENCE_WRITERS))
+def test_every_evidence_write_site_is_its_registered_writer(
+        evidence_inventory, model):
+    allowed = set(w.EVIDENCE_WRITERS[model][1])
+    extra = sorted(set(evidence_inventory[model]) - allowed)
+    assert not extra, (
+        f"{model} is written outside its one writer: "
+        + ", ".join(f"{p}:{s.line} {s.kind}"
+                    for p in extra for s in evidence_inventory[model][p]))
+
+
+@pytest.mark.parametrize("model", sorted(
+    m for m, (_t, allowed) in w.EVIDENCE_WRITERS.items() if allowed))
+def test_every_registered_evidence_writer_still_writes(
+        evidence_inventory, model):
+    stale = set(w.EVIDENCE_WRITERS[model][1]) - set(evidence_inventory[model])
+    assert not stale, f"{model}: registry names {stale}, which no longer write"
+
+
+@pytest.mark.parametrize("source", [
+    "QuestionVersion.objects.create(question=q, number=2)",
+    "from groups.models import QuestionVersion as V\nV.objects.create()",
+    "Artifact(digest=d, content=c).save()",
+    "cursor.execute('UPDATE groups_questionversion SET digest = 1')",
+    "CertificationEvidence.objects.bulk_create(rows)",
+])
+def test_the_evidence_scanner_flags_an_unregistered_writer(source):
+    model = next(m for m in w.EVIDENCE_WRITERS
+                 if m in source or w.EVIDENCE_WRITERS[m][0] in source)
+    sites = w.scan_model_writes(source, "groups/new_module.py", model,
+                                w.EVIDENCE_WRITERS[model][0])
+    assert sites, source
+
+
+def test_reading_evidence_is_not_writing_it():
+    source = ("rows = list(QuestionVersion.objects.filter(question=q))\n"
+              "n = Artifact.objects.count()\n")
+    assert w.scan_model_writes(source, "x", "QuestionVersion",
+                               "groups_questionversion") == []
+    assert w.scan_model_writes(source, "x", "Artifact", "groups_artifact") == []

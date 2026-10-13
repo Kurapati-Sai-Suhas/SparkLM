@@ -1,6 +1,45 @@
 # Canonicalisation census — D-core Phase 4
 
-**Run:** 2026-10-04 17:20 UTC against production. The run was read-only, and the counts here supersede every earlier census.
+## Current counts: 2026-10-14, after the pre-PR audit
+
+**These counts supersede the 2026-10-04 counts below and every earlier census.**
+
+- **Snapshot:** one REPEATABLE READ, READ ONLY transaction.
+- **Run size:** 2,926 questions, 0 errors.
+- **Aggregates:** `aggregates-2026-10-14.json`.
+
+| Class | 2026-10-04 | **2026-10-14** | Servable now | Trusted |
+|---|---:|---:|---:|---:|
+| CANONICAL_ALREADY | 0 | **0** | 0 | 0 |
+| SAFELY_CONVERTIBLE (= SAFE_TO_CANONICALIZE) | 195 | **186** | 186 | 0 |
+| HUMAN_REVIEW_REQUIRED (= HUMAN_CONFIRMATION_REQUIRED) | 1,547 | **1,556** | 1,388 | 6 |
+| UNSUPPORTED | 38 | **38** | 20 | 0 |
+| QUARANTINE | 1,146 | **1,146** | 7 | 0 |
+
+**Why 9 questions left SAFE.** The audit found two kinds of false "safe" (details in `docs/dcore_audit/PRE_PR_AUDIT.md` §3):
+- **Statement bound above the starters' width:** q400 (`n <= 10^18`) and q564 (`n <= 10^14`) declare `int` in both Java and C++. Across the whole bank, `STATEMENT_BOUND_EXCEEDS_WIDTH` covers 4 questions.
+- **Renamed parameter still named in the statement:** 7 questions, e.g. q363's `A` and `K`. Across the bank, `RENAMED_NAME_IN_STATEMENT` covers 118 questions; most were already non-safe for other reasons.
+
+**Per-language status, quarantine excluded:**
+
+| Language | ✅ VERIFIED | ⚠️ PARTIAL | ❌ UNSUPPORTED | 🔲 NOT TESTED |
+|---|---:|---:|---:|---:|
+| Python | 0 | 1,556 | 38 | 186 |
+| JavaScript | 0 | 1,556 | 38 | 186 |
+| Java | 0 | 1,556 | 38 | 186 |
+| C | 0 | 1,596 | 184 | **0** |
+| C++ | 0 | 1,740 | 40 | **0** |
+
+C and C++ show 0 NOT TESTED by design. Every otherwise-convertible question is ⚠️ PARTIAL there until you decide on the learner contract (whole program today, generated function binding in D-core). See `docs/dcore_audit/PRE_PR_AUDIT.md` §1.
+
+**What SAFE does not mean:**
+- It says nothing about whether the stored answers are correct; that needs execution (BLOCKED — PROVIDER CAPACITY).
+- It says nothing about whether the suite is adequate.
+- It does not cover the C/C++ contract change.
+
+## Original Phase 4 run: 2026-10-04 (superseded)
+
+**Run:** 2026-10-04 17:20 UTC against production. The run was read-only.
 
 - **Database:** `neondb`
 - **Role:** `learnlm_census_ro`. It holds no write privilege on any guarded table, and it has no database `CREATE`.

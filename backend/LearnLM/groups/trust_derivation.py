@@ -70,20 +70,50 @@ SOURCE_HUMAN, SOURCE_LLM = "H", "L"
 class Derived:
     state: str
     reasons: list = field(default_factory=list)
+    #: For a CERTIFIED binding: when the last probe it rests on was recorded.
+    #: Evidence produced through the binding counts only from then on (T6).
+    since: object = None
 
     def to_json(self):
-        return {"state": self.state, "reasons": list(self.reasons)}
+        return {"state": self.state, "reasons": list(self.reasons),
+                "since": None if self.since is None else str(self.since)}
+
+
+def _binding_certified_before(run, certified_bindings):
+    """
+    Whether `run` was produced through a binding certified on its OWN runtime
+    before it ran (T3: evidence is bound to its runtime; T6: certification
+    precedes Oracle evidence). A run without a language, a runtime or a time
+    proves nothing about how it was carried, so it never counts.
+    """
+    key = (run.get("language"), run.get("runtime_identity_id"))
+    if None in key or run.get("executed_at") is None:
+        return False
+    since = (certified_bindings or {}).get(key)
+    return since is not None and run["executed_at"] >= since
+
+
+def _execution_identity(run):
+    """What makes two evidence rows the SAME execution."""
+    return run.get("token") or (run.get("language"),
+                                run.get("runtime_identity_id"),
+                                run.get("executed_at"),
+                                run.get("output_digest"))
 
 
 def canonical_correctness(case_ids, expected_digests, runs, adequacy,
-                          policy=POLICY):
+                          policy=POLICY, certified_bindings=None):
     """
     `case_ids`: the spec's cases, or None for a legacy snapshot (no spec).
     `expected_digests`: case_id -> digest of the encoded expected value, or
     None for a checker-graded case.
     `runs`: dicts {case_id, source_class, output_digest, status,
-    checker_accepted} — Oracle executions of THIS version.
+    checker_accepted, language, runtime_identity_id, executed_at} — Oracle
+    executions of THIS version.
     `adequacy`: the latest adequacy report as a dict, or None.
+    `certified_bindings`: {(language, runtime_identity_id): certified_since}.
+    Missing means NO binding is certified, so no run counts — fail closed
+    (audit F10: runs used to count however they were carried).
     """
     if case_ids is None:
         return Derived(NOT_CANONICAL, [
@@ -94,12 +124,25 @@ def canonical_correctness(case_ids, expected_digests, runs, adequacy,
         reasons.append("the spec has no cases")
     for case_id in case_ids:
         by_class = {}
+        uncarried = 0
         for run in runs:
             if run.get("case_id") == case_id and run.get("status") == \
                     "SUCCESS" and run.get("source_class"):
+                if not _binding_certified_before(run, certified_bindings):
+                    uncarried += 1
+                    continue
                 by_class.setdefault(run["source_class"], []).append(run)
+        if uncarried:
+            reasons.append(f"case {case_id}: {uncarried} run(s) excluded: "
+                           f"not produced through a binding certified on "
+                           f"its runtime before it ran")
         agreeing = set()
         for source_class, class_runs in by_class.items():
+            # Distinct EXECUTIONS, not rows (red-team attack 18): a replayed
+            # or copied evidence row is the same run, and must not satisfy
+            # "two deterministic runs" on its own.
+            class_runs = list({_execution_identity(r): r
+                               for r in class_runs}.values())
             if source_class == SOURCE_LLM:
                 # Never an independent confirmation (D-core gate, Part K):
                 # an LLM-authored implementation counts only after a person
@@ -159,10 +202,13 @@ def language_certification(supported, support_reasons, evidence, case_ids,
             f"{e['probe']} failed{' for case ' + e['case_id'] if e.get('case_id') else ''}"
             for e in relevant if e.get("outcome") == "FAIL"])
 
+    def passing(probe, case_id=None):
+        return [e for e in relevant
+                if e.get("probe") == probe and e.get("outcome") == "PASS"
+                and (case_id is None or e.get("case_id") == case_id)]
+
     def passed(probe, case_id=None):
-        return any(e.get("probe") == probe and e.get("outcome") == "PASS"
-                   and (case_id is None or e.get("case_id") == case_id)
-                   for e in relevant)
+        return bool(passing(probe, case_id))
 
     reasons = []
     for case_id in case_ids or ():
@@ -178,7 +224,17 @@ def language_certification(supported, support_reasons, evidence, case_ids,
                        "wrong answer")
     if not passed("STARTER_COMPILE"):
         reasons.append("the starter has not been shown to compile")
-    return Derived(NOT_CERTIFIED if reasons else CERTIFIED, reasons)
+    if reasons:
+        return Derived(NOT_CERTIFIED, reasons)
+    # Certified from the moment the LAST required probe first passed.
+    needed = [passing("NEGATIVE_PROBE"), passing("STARTER_COMPILE")]
+    needed += [passing("ROUND_TRIP", c) for c in case_ids]
+    if risk_tier == 3:
+        needed += [passing("LANGUAGE_REFERENCE", c) for c in case_ids]
+    times = [min((e["created_at"] for e in rows if e.get("created_at")),
+                 default=None) for rows in needed]
+    since = None if None in times else max(times)
+    return Derived(CERTIFIED, [], since=since)
 
 
 def execution_assurance(identity, observed_at, now):
@@ -234,68 +290,110 @@ def adaptive_eligibility(*, published, is_current, correctness,
 # Loading evidence for one version and language (read-only)
 # ═══════════════════════════════════════════════════════════════════════
 
+def _current_binding(spec, language):
+    """
+    (supported, reasons, harness_digest, generator_digest) for `language`
+    under the CURRENT generator — never the digests recorded on the version.
+    A generator or harness change is an environment change that creates no
+    version; certification must notice it (L3, audit F9).
+    """
+    import hashlib
+
+    from groups.canonical import bindings
+
+    supported, reasons = spec.language_support()[language]
+    generator = bindings.generator_digest()
+    if not supported:
+        return False, reasons, None, generator
+    try:
+        _starter, harness = bindings.generate(spec.kind, language)
+    except bindings.LanguageUnsupported as exc:
+        return False, [str(exc)], None, generator
+    return (True, [], hashlib.sha256(harness.encode("utf-8")).hexdigest(),
+            generator)
+
+
 def derive(version, language, using=None, now=None, policy=POLICY):
     """
     All five dimensions for (`version`, `language`), from the database.
     Read-only. For a legacy snapshot every technical dimension is
-    NOT_CANONICAL / UNSUPPORTED-or-NOT_CERTIFIED with its reason.
+    NOT_CANONICAL / NOT_CERTIFIED with its reason; a version whose recorded
+    spec is invalid is never treated as legacy — it is refused.
     """
     from django.utils import timezone
 
+    from groups import execution_identity as ei
+    from groups import question_versions
     from groups.models import (
         AdequacyReport, CertificationEvidence, EducationalReview,
-        OracleExecution, Question, QuestionVersion, RuntimeObservation,
+        OracleExecution, Question,
     )
 
     alias = using or "default"
     now = now or timezone.now()
-    spec = None                     # canonical versions arrive in Phase 5+
+    spec, spec_problem = question_versions.spec_for(version, alias)
     case_ids = None if spec is None else [c.id for c in spec.cases]
 
-    runs = [
-        {"case_id": None, "source_class": row.source_class,
-         "output_digest": row.output_digest, "status": row.status}
-        for row in OracleExecution.objects.using(alias).filter(
-            question_version=version)]
     adequacy_row = (AdequacyReport.objects.using(alias)
                     .filter(version=version).order_by("-created_at").first())
     adequacy = None if adequacy_row is None else {
         "policy_version": adequacy_row.policy_version,
         "verdict": adequacy_row.verdict,
         "validator_self_test": adequacy_row.validator_self_test}
-    correctness = canonical_correctness(case_ids, {}, runs, adequacy, policy)
 
-    observation = (RuntimeObservation.objects.using(alias)
-                   .select_related("identity")
-                   .filter(identity__language_key=language)
-                   .order_by("-observed_at").first())
+    def certification_for(lang, runtime_identity_id):
+        if spec is None:
+            return Derived(NOT_CERTIFIED, [spec_problem or (
+                "a legacy snapshot is not certifiable: certification binds "
+                "a canonical spec's cases to a generated harness")])
+        supported, reasons, harness, generator = _current_binding(spec, lang)
+        evidence = [
+            {"probe": e.probe, "case_id": e.case_id, "outcome": e.outcome,
+             "harness_digest": e.harness_digest,
+             "generator_digest": e.generator_digest,
+             "runtime_identity_id": e.runtime_identity_id,
+             "created_at": e.created_at}
+            for e in CertificationEvidence.objects.using(alias).filter(
+                version=version, language=lang)]
+        return language_certification(
+            supported, reasons, evidence, case_ids,
+            harness_digest=harness, generator_digest=generator,
+            runtime_identity_id=runtime_identity_id,
+            risk_tier=adequacy_row.risk_tier if adequacy_row else None)
+
+    # Oracle runs carry no canonical case id yet (Phase 5 defines how a
+    # canonical Oracle run names its case), so none can confirm a case: the
+    # dimension stays UNVERIFIED, with its reasons, until that exists.
+    runs = [
+        {"case_id": None, "source_class": row.source_class,
+         "output_digest": row.output_digest, "status": row.status,
+         "language": row.language,
+         "runtime_identity_id": row.runtime_identity_id,
+         "executed_at": row.executed_at}
+        for row in OracleExecution.objects.using(alias).filter(
+            question_version=version)]
+    certified = {}
+    for key in {(r["language"], r["runtime_identity_id"]) for r in runs
+                if r["runtime_identity_id"] is not None}:
+        binding = certification_for(*key)
+        if binding.state == CERTIFIED and binding.since is not None:
+            certified[key] = binding.since
+    if spec_problem:
+        correctness = Derived(UNVERIFIED, [spec_problem])
+    else:
+        correctness = canonical_correctness(case_ids, {}, runs, adequacy,
+                                            policy,
+                                            certified_bindings=certified)
+
+    # The runtime that GRADES this language now (F7): configured provider,
+    # host and language id — not any observation for the language.
+    observation = ei.latest_observation(language, alias)
     identity = None if observation is None else observation.identity
     assurance = execution_assurance(
         identity, None if observation is None else observation.observed_at,
         now)
-
-    harness = next((a["digest"] for a in version.manifest.get("artifacts", [])
-                    if a["role"] == "harness" and a["language"] == language),
-                   None)
-    evidence = [
-        {"probe": e.probe, "case_id": e.case_id, "outcome": e.outcome,
-         "harness_digest": e.harness_digest,
-         "generator_digest": e.generator_digest,
-         "runtime_identity_id": e.runtime_identity_id}
-        for e in CertificationEvidence.objects.using(alias).filter(
-            version=version, language=language)]
-    if spec is None:
-        certification = Derived(NOT_CERTIFIED, [
-            "a legacy snapshot is not certifiable: certification binds a "
-            "canonical spec's cases to a generated harness"])
-    else:
-        supported, reasons = spec.language_support()[language]
-        certification = language_certification(
-            supported, reasons, evidence, case_ids,
-            harness_digest=harness,
-            generator_digest=version.manifest.get("harness_generator_digest"),
-            runtime_identity_id=None if identity is None else identity.pk,
-            risk_tier=adequacy_row.risk_tier if adequacy_row else None)
+    certification = certification_for(
+        language, None if identity is None else identity.pk)
 
     reviews = [{"decision": r.decision, "rubric": r.rubric,
                 "created_at": r.created_at}
@@ -304,13 +402,15 @@ def derive(version, language, using=None, now=None, policy=POLICY):
     educational = educational_readiness(reviews,
                                         EducationalReview.RUBRIC_KEYS)
 
+    # Current means SERVED (R2, audit F8): the version whose content is what
+    # a learner is graded against right now — not merely the newest row. A
+    # question edited after its last snapshot has no current version at all.
     question = Question.objects.using(alias).get(pk=version.question_id)
-    latest = (QuestionVersion.objects.using(alias)
-              .filter(question_id=version.question_id)
-              .order_by("-number").values_list("pk", flat=True).first())
+    served = question_versions.version_for_graded_content(question, alias)
+    is_current = served is not None and served.pk == version.pk
     eligibility = adaptive_eligibility(
         published=question.status == Question.STATUS_PUBLISHED,
-        is_current=latest == version.pk, correctness=correctness,
+        is_current=is_current, correctness=correctness,
         certification=certification, assurance=assurance,
         educational=educational, policy=policy)
     return {"canonical_correctness": correctness,

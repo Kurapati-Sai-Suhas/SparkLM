@@ -642,8 +642,9 @@ class CodeSubmitView(APIView):
         # the rule this violated: "Grading data never leaves the server."
         #
         # The full per-case detail still exists server-side — ProgressionService
-        # stores it on AgenticCoachLog.error_logs and reads timings from it —
-        # it simply stops being serialised to the client.
+        # reads timings from it — it simply stops being serialised to the
+        # client. It is NOT forwarded to the coach webhook either (U1): the
+        # coach receives only the verdict class and explicitly visible cases.
         #
         # No production frontend code read `test_results`; the portal renders
         # all_passed / status / passed / total / agentic_hint.

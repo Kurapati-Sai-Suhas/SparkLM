@@ -35,7 +35,7 @@ from django.db import transaction
 
 from common import languages
 from groups import execution_adapter, execution_contract
-from .engines.agentic_coach import trigger_agentic_coach
+from .engines.agentic_coach import trigger_agentic_coach, visible_case_diffs
 from .engines.elo_engine import EloEngine
 from .engines.hlr_engine import HLREngine
 from .hybrid_router import GDCPEngine, HierarchicalEngine, IRTEngine
@@ -978,10 +978,14 @@ class ProgressionService:
         if failed_count < 3:
             return None
 
+        # U1: never `str(grade.results)` — every entry carries a hidden case's
+        # expected output and the program's output on a hidden input. Only the
+        # verdict class and explicitly visible cases are handed over.
         return trigger_agentic_coach(
             user=user,
             problem_id=problem_id,
             code_snippet=grade.stored_code,
-            error_logs=str(grade.results),
-            failed_attempts=failed_count
+            failed_attempts=failed_count,
+            verdict_class=grade.final_status,
+            visible_case_diffs=visible_case_diffs(grade.results),
         )

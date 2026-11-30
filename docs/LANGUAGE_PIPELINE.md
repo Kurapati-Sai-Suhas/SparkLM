@@ -253,10 +253,10 @@ What that does and does not establish:
   disagreement is pinned by a strict expected-failure test, so reconciling
   the contracts must update it deliberately.
 - **Local compiler parity is not Judge0 evidence.** `test_language_parity`
-  runs the templates under this machine's Node, JDK 21, gcc and g++. Judge0
-  CE 1.14.0 runs Java 13, Node 12 and GCC 9.2, so a local pass shows the
-  contract is modelled correctly, not that Judge0 agrees. The only Oracle
-  remains Judge0 (see §7).
+  runs the templates under this machine's toolchains (at integration: Node
+  24, JDK 21, gcc/g++ 16.1). Judge0 CE 1.14.0 runs Java 13, Node 12 and
+  GCC 9.2, so a local pass shows the contract is modelled correctly, not
+  that Judge0 agrees. The only Oracle remains Judge0 (see §7).
 - **What did change, and is advisory only.** Java and JavaScript cells that
   were UNKNOWN are now decided. The question payload's `languages.ready`
   list can lose a Java or JavaScript entry that QP-L1 proves `NOT_READY`.

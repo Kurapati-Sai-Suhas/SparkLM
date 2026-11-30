@@ -20,12 +20,20 @@ The four the audit proved:
 
 Plus the boundary itself: reseed must never overwrite an existing hidden-test
 suite, and must never move a question between execution contracts.
+
+QP-G86 (2026-12-01) moved the boundary: reseed no longer arms an EMPTY suite
+either, because every case it can produce carries an LLM-generated expected
+output. So the questions these tests write to carry a reviewed suite by
+default — the one path on which reseed still writes a statement and starter —
+and the three tests that asserted arming now assert the refusal. The full
+QP-G86 contract is in `test_qpg86_legacy_reseed_safety`.
 """
 
 import pytest
 
 from groups.management.commands.reseed_questions import (
-    Command, MIN_TEST_CASES, SOURCE_LLM_UNVERIFIED, tag_unverified,
+    LLM_EXPECTED_OUTPUT, Command, GradingTruthRefused, MIN_TEST_CASES,
+    SOURCE_LLM_UNVERIFIED, tag_unverified,
 )
 from groups.models import CodingPortal, Question, Topic
 
@@ -37,6 +45,10 @@ CPP_OK = "#include <bits/stdc++.h>\nint main() { return 0; }"
 
 FIVE_LANGUAGES = {"python": PY_OK, "java": JAVA_OK, "javascript": JS_OK,
                   "c": C_OK, "cpp": CPP_OK}
+
+#: A suite written through an approved path (no `source` tag, like the bank's
+#: reviewed suites). Over it, reseed still writes statement and starter.
+REVIEWED_SUITE = [{"stdin": "keep", "expected_output": "me"}]
 
 
 @pytest.fixture
@@ -57,7 +69,7 @@ def make(topic, boilerplate=None, cases=None, version="v1", wrapper=None):
     return Question.objects.create(
         title="Factory Q", content="c", topic=topic, base_difficulty=1200.0,
         boilerplate_code=boilerplate if boilerplate is not None else {},
-        hidden_test_cases=cases if cases is not None else [],
+        hidden_test_cases=cases if cases is not None else list(REVIEWED_SUITE),
         hidden_wrapper_code=wrapper or {},
         execution_contract_version=version,
     )
@@ -195,20 +207,23 @@ def test_the_floor_is_enforced_at_the_boundary(cmd, count, accepted):
     assert (error is None) is accepted, error
 
 
-def test_generated_cases_are_tagged_as_unverified(cmd, topic):
+def test_generated_cases_are_tagged_unverified_and_therefore_refused(cmd, topic):
     """
-    reseed proposes; it does not decide what is correct. Every case it writes
-    records that an LLM produced the expected output and NOTHING executed a
-    trusted reference against it, so a downstream consumer can tell without
-    guessing. `source` is already an optional field in the P2.5 contract, so
-    this needs no schema change.
+    reseed proposes; it does not decide what is correct. Every case it
+    proposes is tagged as LLM-produced with NOTHING executed against it — and
+    since QP-G86 that tag is exactly why the case is never stored. (Before
+    QP-G86 this test asserted the tagged cases WERE stored.)
     """
     question = make(topic, cases=[])
 
-    cmd._save_question(question, payload({"python": PY_OK}), "new content")
+    assert all(c["source"] == SOURCE_LLM_UNVERIFIED
+               for c in tag_unverified(payload(PY_OK)["hidden_test_cases"]))
+    with pytest.raises(GradingTruthRefused) as refused:
+        cmd._save_question(question, payload({"python": PY_OK}), "new content")
 
+    assert refused.value.code == LLM_EXPECTED_OUTPUT
     question.refresh_from_db()
-    assert all(c["source"] == SOURCE_LLM_UNVERIFIED for c in question.hidden_test_cases)
+    assert question.hidden_test_cases == []
 
 
 def test_tagging_does_not_alter_the_values_it_tags():
@@ -240,36 +255,37 @@ def test_an_existing_hidden_test_suite_is_never_overwritten(cmd, topic):
     assert question.hidden_test_cases == existing
 
 
-def test_an_empty_suite_is_armed(cmd, topic):
-    """The other half — reseed's actual job is arming unarmed questions."""
-    question = make(topic, cases=[])
+def test_an_empty_suite_is_never_armed_from_llm_output(cmd, topic):
+    """
+    The other half, inverted by QP-G86. Arming unarmed questions WAS reseed's
+    job, and it is exactly what made LLM output grading truth. The question
+    is refused whole — statement, starter and suite untouched.
+    """
+    question = make(topic, cases=[], boilerplate={"python": PY_OK})
 
-    cmd._save_question(question, payload({"python": PY_OK}), "new content")
+    with pytest.raises(GradingTruthRefused):
+        cmd._save_question(question, payload({"java": JAVA_OK}), "new content")
 
     question.refresh_from_db()
-    assert len(question.hidden_test_cases) == 12
+    assert question.hidden_test_cases == []
+    assert question.content == "c"
+    assert question.boilerplate_code == {"python": PY_OK}
 
 
-def test_running_the_same_reseed_three_times_is_idempotent(cmd, topic):
+def test_running_the_same_reseed_three_times_never_arms(cmd, topic):
     """
-    Stated as the end-to-end property rather than inferred from the branch
-    structure: the second and third runs must not append, duplicate, or
-    re-tag. The first arms the question; the rest are no-ops on grading data.
+    The end-to-end property, restated by QP-G86: no run — first, second or
+    third — arms, appends to or re-tags the suite. (Before QP-G86 the first
+    run armed twelve LLM cases and the rest were no-ops.)
     """
     question = make(topic, cases=[])
 
-    cmd._save_question(question, payload({"python": PY_OK}), "content 1")
-    question.refresh_from_db()
-    after_first = question.hidden_test_cases
-
-    for content in ("content 2", "content 3"):
-        cmd._save_question(question, payload({"python": PY_OK}), content)
+    for content in ("content 1", "content 2", "content 3"):
+        with pytest.raises(GradingTruthRefused):
+            cmd._save_question(question, payload({"python": PY_OK}), content)
         question.refresh_from_db()
-
-    assert question.hidden_test_cases == after_first
-    assert len(question.hidden_test_cases) == 12
-    stdins = [c["stdin"] for c in question.hidden_test_cases]
-    assert len(set(stdins)) == 12, "repeated reseeding duplicated hidden tests"
+        assert question.hidden_test_cases == []
+        assert question.content == "c"
 
 
 def test_the_hidden_test_count_never_decreases(cmd, topic):
@@ -297,7 +313,8 @@ def test_reseeding_never_changes_the_execution_contract(cmd, topic, version):
     assert question.execution_contract_version == version
 
 
-def test_reseeding_writes_only_the_three_intended_fields(cmd, topic):
+def test_reseeding_writes_only_the_intended_fields(cmd, topic):
+    """Statement and starter only since QP-G86 (it was three, with the suite)."""
     question = make(topic, boilerplate={"python": PY_OK}, version="v1")
     question.base_difficulty = 1234.0
     question.save(update_fields=["base_difficulty"])

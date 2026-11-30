@@ -68,6 +68,23 @@ more expensive in tokens (see backfill_boilerplate's docstring) purely to
 guarantee something a cheaper, dedicated second pass already guarantees —
 that would fight the two-phase design, not fix a bug in it.
 
+QP-G86 — this command never creates grading truth (2026-12-01):
+    An LLM-generated expected output never becomes grading truth. This
+    command's only source of cases is an LLM, so it no longer arms a suite.
+    A question with no hidden tests is REFUSED as a whole — statement,
+    starter and suite — before any database write, so it keeps its
+    placeholder and stays a candidate for the P2.7 workflow, which requires
+    a live placeholder marker. A question whose stored suite holds any
+    `llm_unverified` case is refused too: writing a real statement over it
+    would make that suite servable. Over a suite that came through an
+    approved path, the statement and starter are still written, and the
+    `hidden_test_cases` column is no longer part of the write at all.
+    Expected outputs come from an approved reference executed through the
+    Oracle (oracle_execute → question_approve → question_promote) or from a
+    reviewed, ledgered repair (remediate_hidden_tests, expand_hidden_tests,
+    rotate_suite). Cases this command stored BEFORE QP-G86 are untouched:
+    finding and deciding about them is a separate, authorized task.
+
 Known pre-existing limitation, NOT fixed here (out of scope for this file):
     C and C++ have no generic execution harness (services.py) — a question
     without an admin-authored hidden_wrapper_code entry can show a C/C++
@@ -109,9 +126,10 @@ MAX_RAW_LOG_CHARS = 2000
 
 #: Every case this generator proposes is tagged with its provenance. The
 #: value is deliberately blunt: an LLM produced the expected output and
-#: NOTHING has executed a trusted reference against it. The oracle pipeline
-#: (P2.7c/P2.7d) is what replaces this with a verified provenance, and until
-#: it does, a downstream consumer can tell the difference without guessing.
+#: NOTHING has executed a trusted reference against it. Since QP-G86 a case
+#: carrying it is never stored by this command; the tag is the evidence the
+#: refusal reads. Suites this command stored before QP-G86 still carry it,
+#: so a downstream consumer can tell them apart without guessing.
 #:
 #: `source` is already an optional field in the P2.5 hidden-test contract, so
 #: recording this needs no schema change and no migration.
@@ -132,6 +150,89 @@ def tag_unverified(cases):
         tagged.append(case)
     return tagged
 
+
+# ── QP-G86: refusing to create grading truth ─────────────────────────────
+
+#: Refusal codes, shown to the operator and recorded in the failure file.
+LLM_EXPECTED_OUTPUT = "LLM_EXPECTED_OUTPUT"
+LLM_SUITE_ACTIVATION = "LLM_SUITE_ACTIVATION"
+PROVENANCE_MISSING = "PROVENANCE_MISSING"
+PROVENANCE_UNKNOWN = "PROVENANCE_UNKNOWN"
+NO_CASES = "NO_CASES"
+
+#: Provenances under which THIS command may store an expected output.
+#: Empty by design. Reviewed and Oracle-derived outputs are written by other
+#: commands and never pass through this one, so a case here claiming either
+#: is unverifiable — and refused. Fail closed: there is no default to allow.
+PERSISTABLE_SOURCES = frozenset()
+
+#: Where grading truth comes from instead. Named in every refusal.
+SAFE_WORKFLOW = (
+    "arm the question through the P2.7 workflow (reseed_orchestrate: "
+    "statement, signature, contract) and the Oracle (oracle_execute -> "
+    "question_approve -> question_promote)")
+
+
+class GradingTruthRefused(Exception):
+    """
+    This command may not write the question: doing so would create, or make
+    servable, grading truth it cannot vouch for. Raised before any write.
+    """
+
+    def __init__(self, code, reason):
+        super().__init__(f"{code}: {reason}")
+        self.code = code
+        self.reason = reason
+
+
+def _source(case):
+    return case.get("source") if isinstance(case, dict) else None
+
+
+def provenance_refusal(cases):
+    """
+    (code, reason) refusing to store `cases` as an executable suite, or None.
+
+    Reads only each case's `source` tag — never its stdin or expected output —
+    so no reason can carry hidden-test data. Fails closed: an LLM tag, a
+    missing or blank tag, and any other tag are all refused.
+    """
+    if not isinstance(cases, list) or not cases:
+        return NO_CASES, "there are no cases to store"
+    for index, case in enumerate(cases):
+        source = _source(case)
+        if source == SOURCE_LLM_UNVERIFIED:
+            return (LLM_EXPECTED_OUTPUT,
+                    f"case {index} has an LLM-generated expected output "
+                    f"(source: {SOURCE_LLM_UNVERIFIED})")
+        if not isinstance(source, str) or not source.strip():
+            return (PROVENANCE_MISSING,
+                    f"case {index} records no provenance")
+        if source not in PERSISTABLE_SOURCES:
+            return (PROVENANCE_UNKNOWN,
+                    f"case {index} claims a provenance this command cannot "
+                    f"verify")
+    return None
+
+
+def grading_truth_refusal(existing_cases, proposed_cases):
+    """
+    (code, reason) refusing this question, or None to proceed.
+
+    `existing_cases` is the stored suite; `proposed_cases` is what would be
+    stored if there is none. A stored suite is never written. But writing a
+    real statement over a placeholder makes the question servable, so a
+    stored suite holding any LLM-generated case is refused as well.
+    """
+    if isinstance(existing_cases, list) and existing_cases:
+        if any(_source(case) == SOURCE_LLM_UNVERIFIED
+               for case in existing_cases):
+            return (LLM_SUITE_ACTIVATION,
+                    "the stored suite holds LLM-generated expected outputs, "
+                    "and a real statement would make them servable")
+        return None
+    return provenance_refusal(proposed_cases)
+
 DEFAULT_FAILURE_FILE = "reseed_failures.json"
 
 # Every language the frontend actually offers
@@ -143,7 +244,9 @@ BONUS_LANGUAGES = ("java", "cpp", "javascript", "c")
 
 
 class Command(BaseCommand):
-    help = "Reseeds placeholder/boilerplate questions with AI-generated content, starter code, and test cases."
+    help = ("Rewrites the statement and starter code of placeholder questions whose hidden tests came "
+            "through an approved path. Never creates hidden tests: a question that would need LLM-generated "
+            "expected outputs is refused before any write (QP-G86).")
 
     def add_arguments(self, parser):
         parser.add_argument("--dry-run", action="store_true",
@@ -186,6 +289,7 @@ class Command(BaseCommand):
         processed = 0
         success = 0
         failed = 0
+        refused = 0
         interrupted = False
         failures = []  # collected as we go, written out at the end (and on interrupt)
 
@@ -225,13 +329,27 @@ class Command(BaseCommand):
                 new_content = f"{ai_data['content'].strip()}\n\n{examples_block}"
 
                 if dry_run:
+                    # The same decision `_save_question` enforces, reported
+                    # without writing. A refused question shows no preview:
+                    # its cases would have become hidden tests.
+                    refusal = self._refusal(q, ai_data)
+                    if refusal:
+                        self._report_refusal(q, title, *refusal, failures, dry_run=True)
+                        refused += 1
+                        continue
                     self.stdout.write(self.style.SUCCESS(f"  ✅ [DRY RUN] Would update: {title}"))
                     self.stdout.write(f"     Preview:\n{self._indent(examples_block)}")
                     self.stdout.write(f"     Bonus language coverage: {self._bonus_language_summary(ai_data)}")
                     success += 1
                     continue
 
-                if not self._save_question(q, ai_data, new_content):
+                try:
+                    saved = self._save_question(q, ai_data, new_content)
+                except GradingTruthRefused as refusal:
+                    self._report_refusal(q, title, refusal.code, refusal.reason, failures, dry_run=False)
+                    refused += 1
+                    continue
+                if not saved:
                     self.stdout.write(self.style.ERROR(f"  ❌ DB write failed for: {title}"))
                     failures.append({"id": q.id, "title": title, "reason": "db_write_failed"})
                     failed += 1
@@ -248,7 +366,24 @@ class Command(BaseCommand):
         if failures:
             self._write_failure_file(failure_file, failures)
 
-        self._print_summary(processed, success, failed, total, interrupted, dry_run, failure_file, len(failures))
+        self._print_summary(processed, success, failed, total, interrupted, dry_run, failure_file, len(failures),
+                            refused)
+
+    # ------------------------------------------------------------------
+    # QP-G86. `_refusal` is the one decision; `_save_question` enforces it
+    # before its first write, and the dry-run reports it.
+    # ------------------------------------------------------------------
+    def _refusal(self, q, ai_data):
+        return grading_truth_refusal(q.hidden_test_cases,
+                                     tag_unverified(ai_data["hidden_test_cases"]))
+
+    def _report_refusal(self, q, title, code, reason, failures, *, dry_run):
+        """Codes, a reason and the safe route. Never a case's stdin or output."""
+        verb = "[DRY RUN] Would REFUSE" if dry_run else "REFUSED"
+        self.stdout.write(self.style.ERROR(f"  ⛔ {verb} ({code}): {title} — nothing was written."))
+        self.stdout.write(f"     {reason}. An LLM-generated expected output is never grading truth; {SAFE_WORKFLOW}.")
+        logger.warning("refused id=%s code=%s dry_run=%s", q.id, code, dry_run)
+        failures.append({"id": q.id, "title": title, "reason": f"refused: {code}"})
 
     # ------------------------------------------------------------------
     def _build_queryset(self, topic_filter, retry_failed_path):
@@ -330,6 +465,11 @@ class Command(BaseCommand):
     # we were off doing the (slow) AI call.
     # ------------------------------------------------------------------
     def _save_question(self, q, ai_data, new_content):
+        # QP-G86: decided before the first write, and outside the retry
+        # loop, whose broad `except` would otherwise swallow the refusal.
+        refusal = self._refusal(q, ai_data)
+        if refusal:
+            raise GradingTruthRefused(*refusal)
         for attempt in range(2):
             try:
                 starter = ai_data["starter_code"]
@@ -346,30 +486,24 @@ class Command(BaseCommand):
                 #     q.boilerplate_code = {**(q.boilerplate_code or {}), **stubs}
                 merged_boilerplate = {**(q.boilerplate_code or {}), **starter}
 
-                # Hidden tests are GRADING TRUTH. reseed may arm a question
-                # that has none; it must never overwrite a suite that already
-                # exists, because those expected outputs may since have been
-                # verified against an oracle and this generator has no way to
-                # know. Regenerating them is P2.7c/P2.7d's job, behind the
+                # Hidden tests are GRADING TRUTH, and this command never writes
+                # them (QP-G86). Reaching here means the refusal above found a
+                # stored suite from an approved path; it is left exactly as
+                # it is, and its column is not even part of the write.
+                # Regenerating it is the Oracle pipeline's job, behind the
                 # approval gate.
-                existing_cases = q.hidden_test_cases
-                if isinstance(existing_cases, list) and existing_cases:
-                    proposed_cases = existing_cases
-                    self.stdout.write(self.style.WARNING(
-                        "     hidden tests already present — left untouched "
-                        "(regeneration requires the oracle pipeline)"
-                    ))
-                else:
-                    proposed_cases = tag_unverified(ai_data["hidden_test_cases"])
+                self.stdout.write(self.style.WARNING(
+                    "     hidden tests already present — left untouched "
+                    "(regeneration requires the oracle pipeline)"
+                ))
 
                 with transaction.atomic():
                     q.content = new_content
                     q.boilerplate_code = merged_boilerplate
-                    q.hidden_test_cases = proposed_cases
                     # execution_contract_version is deliberately ABSENT from
                     # update_fields: reseed must never migrate a question
                     # between grading contracts.
-                    q.save(update_fields=["content", "boilerplate_code", "hidden_test_cases"])
+                    q.save(update_fields=["content", "boilerplate_code"])
                 return True
             except OperationalError:
                 logger.warning("DB connection error saving id=%s, attempt %d/2 — reconnecting", q.id, attempt + 1)
@@ -611,17 +745,23 @@ class Command(BaseCommand):
         self.stdout.write(self.style.WARNING(f"Re-run just these with: --retry-failed {path}"))
 
     # ------------------------------------------------------------------
-    def _print_summary(self, processed, success, failed, total, interrupted, dry_run, failure_file, n_failures):
+    def _print_summary(self, processed, success, failed, total, interrupted, dry_run, failure_file, n_failures,
+                       refused=0):
         self.stdout.write("")
         if interrupted:
             self.stdout.write(self.style.ERROR(
-                f"⏸  Interrupted early. Processed {processed}/{total} ({success} succeeded, {failed} failed)."
+                f"⏸  Interrupted early. Processed {processed}/{total} ({success} succeeded, {failed} failed, "
+                f"{refused} refused)."
             ))
         else:
             verb = "would be updated" if dry_run else "updated"
             self.stdout.write(self.style.SUCCESS(
-                f"🎉 Finished. {success}/{processed} questions {verb}. {failed} failed."
+                f"🎉 Finished. {success}/{processed} questions {verb}. {failed} failed. {refused} refused."
             ))
+        if refused:
+            self.stdout.write(self.style.WARNING(
+                f"{refused} question(s) refused: an LLM-generated expected output is never grading truth; "
+                f"{SAFE_WORKFLOW}."))
         if dry_run and success > 0:
             self.stdout.write(self.style.WARNING("Dry run — no database rows were changed."))
         if n_failures:

@@ -227,7 +227,8 @@ def test_two_eligible_wrong_answers_still_lower_sm2_quality(learner, topic, trus
 
 
 @pytest.mark.django_db
-def test_one_eligible_wrong_answer_gives_quality_four(learner, topic, trusted, mastery):
+def test_one_eligible_wrong_answer_still_multiplies_the_halflife_by_2_5(
+        learner, topic, trusted, mastery):
     submit(learner, trusted, "wrong_answer")
     before = halflife(learner, topic)
     submit(learner, trusted, "accepted")
@@ -249,7 +250,8 @@ def test_evidence_is_counted_back_to_the_last_acceptance_only(learner, topic, tr
 
 
 @pytest.mark.django_db
-def test_first_ever_acceptance_with_no_history(learner, topic, trusted, mastery):
+def test_first_ever_acceptance_multiplies_the_halflife_by_2_5(
+        learner, topic, trusted, mastery):
     submit(learner, trusted, "accepted")
     assert halflife(learner, topic) == pytest.approx(START_HALFLIFE * 2.5)
 

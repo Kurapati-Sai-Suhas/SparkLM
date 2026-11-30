@@ -90,16 +90,21 @@ def compute_routing_telemetry(user, window: int = 20):
     """
     FR-RTR-01 (v2, frozen architecture §6.2): mean accuracy and
     Wald–Wolfowitz runs-test streakiness z over the user's last `window`
-    submissions. Correctness is binary per submission (accepted or not) —
-    per-test-case pass fractions aren't persisted on CodeSubmission, so
-    binary outcomes are the available signal. The math lives in
-    learning.router; this function owns only the DB fetch.
+    ELIGIBLE KNOWLEDGE-EVIDENCE submissions — adaptive-eligible rows whose
+    status is in `KNOWLEDGE_EVIDENCE_STATUSES` (accepted / wrong_answer;
+    GR-83). Compile, runtime and time-limit verdicts and ineligible attempts
+    are not read at all: they are neither successes nor failures and do not
+    occupy window slots. Correctness is binary per row (accepted or
+    wrong_answer) — per-test-case pass fractions aren't persisted on
+    CodeSubmission, so binary outcomes are the available signal. The math
+    lives in learning.router; this function owns only the DB fetch.
 
     The window is fetched OLDEST-FIRST once sliced, because the runs test
     reads sequence order (variance didn't care; the z-statistic does).
 
-    Returns (avg_acc, runs_z, sample_size). Cold start (no submissions)
-    returns pattern-neutral defaults so a brand-new user routes to the
+    Returns (avg_acc, runs_z, sample_size). Cold start (no eligible
+    knowledge-evidence submissions) returns pattern-neutral defaults so a
+    brand-new user routes to the
     hierarchical DAG and starts at a foundation topic, rather than being
     treated as "struggling" and dropped into flat practice.
     """

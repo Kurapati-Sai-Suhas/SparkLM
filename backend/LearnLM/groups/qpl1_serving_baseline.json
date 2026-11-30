@@ -1,0 +1,5808 @@
+{
+ "candidates": [
+  "c_cpp_starterless",
+  "c_inconsistent_stdin_shape",
+  "c_no_main",
+  "content_quarantined_q98",
+  "cpp_and_c_with_main",
+  "cpp_function_signature_disagrees_gr90",
+  "cpp_inconsistent_answer_form",
+  "cpp_no_main",
+  "java_abstract_solution",
+  "java_arity_disagrees",
+  "java_generic_method",
+  "java_int_overflow_case",
+  "java_literal_backslash_n",
+  "java_parameter_type_disagrees",
+  "java_public_solution_class",
+  "java_ready",
+  "java_return_unrenderable_v1",
+  "java_two_public_methods",
+  "java_unbindable_long_v1",
+  "java_unresolved_parameter_type",
+  "js_arity_disagrees",
+  "js_first_method_is_not_graded",
+  "js_no_solution_name",
+  "js_ready",
+  "js_solution_not_a_constructor",
+  "js_static_only_method",
+  "js_stored_under_alias",
+  "js_unclosed_class",
+  "js_unsafe_integer_case",
+  "non_text_case_all_five",
+  "py_blank_starter",
+  "py_in_place_return",
+  "py_no_solution_class",
+  "py_no_solution_class_names_treenode",
+  "py_no_starter",
+  "py_own_wrapper",
+  "py_ready_v1",
+  "py_structural_tree_v2_ready",
+  "py_unannotated_plain_param",
+  "py_undefined_annotation",
+  "py_unknown_contract_plain",
+  "py_unparseable_plain",
+  "py_v3_contract_all_five",
+  "python_bool_answer_form_all_five",
+  "trust_cpp_verified_published",
+  "trust_java_verified_broken_java_starter",
+  "trust_js_alias_verified_published",
+  "trust_published_unverified",
+  "trust_python_verified_published",
+  "trust_verified_but_blocked",
+  "trust_verified_in_unregistered_language",
+  "trust_verified_language_upper_case",
+  "trust_verified_pending_review"
+ ],
+ "fixture_count": 66,
+ "fixture_digest": "752f5190b55e4cd96b7ee87b6c03c0cd52f174b84a87feb034c4817f67783a11",
+ "fixtures": {
+  "c_cpp_starterless": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "python_source_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "servable": true,
+   "servable_single": true,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": true,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "c_inconsistent_stdin_shape": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "python_source_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "servable": true,
+   "servable_single": true,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": true,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "c_no_main": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "python_source_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "servable": true,
+   "servable_single": true,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": true,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "content_no_hidden_cases": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "python_source_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "servable": false,
+   "servable_single": false,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": false,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "content_placeholder": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "python_source_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "servable": false,
+   "servable_single": false,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": false,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "content_quarantined_q98": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "python_source_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "servable": true,
+   "servable_single": true,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": true,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "cpp_and_c_with_main": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "python_source_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "servable": true,
+   "servable_single": true,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": true,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "cpp_function_signature_disagrees_gr90": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "python_source_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "servable": true,
+   "servable_single": true,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": true,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "cpp_inconsistent_answer_form": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "python_source_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "servable": true,
+   "servable_single": true,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": true,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "cpp_no_main": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "python_source_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "servable": true,
+   "servable_single": true,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": true,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "java_abstract_solution": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "python_source_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "servable": true,
+   "servable_single": true,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": true,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "java_arity_disagrees": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "python_source_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "servable": true,
+   "servable_single": true,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": true,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "java_generic_method": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "python_source_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "servable": true,
+   "servable_single": true,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": true,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "java_int_overflow_case": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "python_source_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "servable": true,
+   "servable_single": true,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": true,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "java_literal_backslash_n": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "python_source_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "servable": true,
+   "servable_single": true,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": true,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "java_parameter_type_disagrees": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "python_source_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "servable": true,
+   "servable_single": true,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": true,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "java_public_solution_class": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "python_source_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "servable": true,
+   "servable_single": true,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": true,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "java_ready": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "python_source_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "servable": true,
+   "servable_single": true,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": true,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "java_return_unrenderable_v1": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "python_source_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "servable": true,
+   "servable_single": true,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": true,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "java_treenode_v1": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": "structural_type",
+   "deliverability_reason": "signature declares TreeNode, which only the v2 harness builds; this question declares v1, whose harness would pass a string",
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "structural_type",
+    "reason": "signature declares TreeNode, which only the v2 harness builds; this question declares v1, whose harness would pass a string",
+    "verdict": "NOT_READY"
+   },
+   "python_source_readiness": {
+    "cause": "structural_type",
+    "reason": "signature declares TreeNode, which only the v2 harness builds; this question declares v1, whose harness would pass a string",
+    "verdict": "NOT_READY"
+   },
+   "servable": false,
+   "servable_single": false,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": false,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": true,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "java_two_public_methods": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "python_source_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "servable": true,
+   "servable_single": true,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": true,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "java_unbindable_long_v1": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "python_source_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "servable": true,
+   "servable_single": true,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": true,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "java_unresolved_parameter_type": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "python_source_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "servable": true,
+   "servable_single": true,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": true,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "js_arity_disagrees": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "python_source_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "servable": true,
+   "servable_single": true,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": true,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "js_first_method_is_not_graded": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "python_source_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "servable": true,
+   "servable_single": true,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": true,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "js_no_solution_name": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "python_source_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "servable": true,
+   "servable_single": true,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": true,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "js_ready": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "python_source_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "servable": true,
+   "servable_single": true,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": true,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "js_solution_not_a_constructor": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "python_source_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "servable": true,
+   "servable_single": true,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": true,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "js_static_only_method": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "python_source_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "servable": true,
+   "servable_single": true,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": true,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "js_stored_under_alias": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "python_source_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "servable": true,
+   "servable_single": true,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": true,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "js_structure_declared_only_in_python": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": "structural_type",
+   "deliverability_reason": "signature declares TreeNode, which only the v2 harness builds; this question declares v1, whose harness would pass a string",
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "structural_type",
+    "reason": "signature declares TreeNode, which only the v2 harness builds; this question declares v1, whose harness would pass a string",
+    "verdict": "NOT_READY"
+   },
+   "python_source_readiness": {
+    "cause": "structural_type",
+    "reason": "signature declares TreeNode, which only the v2 harness builds; this question declares v1, whose harness would pass a string",
+    "verdict": "NOT_READY"
+   },
+   "servable": false,
+   "servable_single": false,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": false,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": true,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "js_unclosed_class": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "python_source_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "servable": true,
+   "servable_single": true,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": true,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "js_unsafe_integer_case": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "python_source_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "servable": true,
+   "servable_single": true,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": true,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "non_text_case_all_five": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "python_source_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "servable": true,
+   "servable_single": true,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": true,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "py_blank_starter": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "no_starter",
+    "reason": "no starter code exists for this language",
+    "verdict": "NOT_READY"
+   },
+   "python_source_readiness": {
+    "cause": "no_starter",
+    "reason": "no starter code exists for this language",
+    "verdict": "NOT_READY"
+   },
+   "servable": true,
+   "servable_single": true,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": true,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "py_in_place_return": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "python_source_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "servable": true,
+   "servable_single": true,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": true,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "py_no_solution_class": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "no_solution_class",
+    "reason": "the harness instantiates `Solution`, which the starter does not define",
+    "verdict": "NOT_READY"
+   },
+   "python_source_readiness": {
+    "cause": "no_solution_class",
+    "reason": "the harness instantiates `Solution`, which the starter does not define",
+    "verdict": "NOT_READY"
+   },
+   "servable": true,
+   "servable_single": true,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": true,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "py_no_solution_class_names_treenode": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "no_solution_class",
+    "reason": "the harness instantiates `Solution`, which the starter does not define",
+    "verdict": "NOT_READY"
+   },
+   "python_source_readiness": {
+    "cause": "no_solution_class",
+    "reason": "the harness instantiates `Solution`, which the starter does not define",
+    "verdict": "NOT_READY"
+   },
+   "servable": true,
+   "servable_single": true,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": true,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "py_no_starter": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "no_starter",
+    "reason": "no starter code exists for this language",
+    "verdict": "NOT_READY"
+   },
+   "python_source_readiness": {
+    "cause": "no_starter",
+    "reason": "no starter code exists for this language",
+    "verdict": "NOT_READY"
+   },
+   "servable": true,
+   "servable_single": true,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": true,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "py_own_wrapper": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "python_source_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "servable": true,
+   "servable_single": true,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": true,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "py_ready_v1": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "python_source_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "servable": true,
+   "servable_single": true,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": true,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "py_structural_tree_v2_ready": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "python_source_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "servable": true,
+   "servable_single": true,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": true,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "py_structural_type_list_node_v1": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": "structural_type",
+   "deliverability_reason": "signature declares ListNode, which only the v2 harness builds; this question declares v1, whose harness would pass a string",
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "structural_type",
+    "reason": "signature declares ListNode, which only the v2 harness builds; this question declares v1, whose harness would pass a string",
+    "verdict": "NOT_READY"
+   },
+   "python_source_readiness": {
+    "cause": "structural_type",
+    "reason": "signature declares ListNode, which only the v2 harness builds; this question declares v1, whose harness would pass a string",
+    "verdict": "NOT_READY"
+   },
+   "servable": false,
+   "servable_single": false,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": false,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": true,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "py_structural_type_tree_v1": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": "structural_type",
+   "deliverability_reason": "signature declares TreeNode, which only the v2 harness builds; this question declares v1, whose harness would pass a string",
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "structural_type",
+    "reason": "signature declares TreeNode, which only the v2 harness builds; this question declares v1, whose harness would pass a string",
+    "verdict": "NOT_READY"
+   },
+   "python_source_readiness": {
+    "cause": "structural_type",
+    "reason": "signature declares TreeNode, which only the v2 harness builds; this question declares v1, whose harness would pass a string",
+    "verdict": "NOT_READY"
+   },
+   "servable": false,
+   "servable_single": false,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": false,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": true,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "py_structural_undeclared_head_param_v2": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": "structural_undeclared",
+   "deliverability_reason": "parameter 'head' is unannotated, but its name is this bank's convention for a linked list; no contract builds a structure for an undeclared parameter, so it would receive the stored text",
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "python_source_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "servable": false,
+   "servable_single": false,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": false,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": true,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "py_structural_undeclared_root_param": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": "structural_undeclared",
+   "deliverability_reason": "parameter 'root' is unannotated, but its name is this bank's convention for a tree; no contract builds a structure for an undeclared parameter, so it would receive the stored text",
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "python_source_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "servable": false,
+   "servable_single": false,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": false,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": true,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "py_structural_unsupported_node": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": "structural_unsupported",
+   "deliverability_reason": "signature declares Node: `Node` names at least seven different structures in this bank (N-ary tree, random-pointer list, expression tree, graph, multilevel doubly-linked list, skiplist, quadtree); no single adapter can be correct for it",
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "structural_unsupported",
+    "reason": "signature declares Node: `Node` names at least seven different structures in this bank (N-ary tree, random-pointer list, expression tree, graph, multilevel doubly-linked list, skiplist, quadtree); no single adapter can be correct for it",
+    "verdict": "NOT_READY"
+   },
+   "python_source_readiness": {
+    "cause": "structural_unsupported",
+    "reason": "signature declares Node: `Node` names at least seven different structures in this bank (N-ary tree, random-pointer list, expression tree, graph, multilevel doubly-linked list, skiplist, quadtree); no single adapter can be correct for it",
+    "verdict": "NOT_READY"
+   },
+   "servable": false,
+   "servable_single": false,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": false,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": true,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "py_unannotated_plain_param": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "python_source_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "servable": true,
+   "servable_single": true,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": true,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "py_undefined_annotation": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "undefined_annotation",
+    "reason": "annotation names Widget, which the harness never defines \u2014 NameError before the learner's first line",
+    "verdict": "NOT_READY"
+   },
+   "python_source_readiness": {
+    "cause": "undefined_annotation",
+    "reason": "annotation names Widget, which the harness never defines \u2014 NameError before the learner's first line",
+    "verdict": "NOT_READY"
+   },
+   "servable": true,
+   "servable_single": true,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": true,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "py_unknown_contract_plain": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "raises": "UnknownExecutionContract"
+   },
+   "python_source_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "servable": true,
+   "servable_single": true,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": true,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "py_unknown_contract_tree": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": "structural_type",
+   "deliverability_reason": "signature declares TreeNode, which only the v2 harness builds; this question declares v9, whose harness would pass a string",
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "raises": "UnknownExecutionContract"
+   },
+   "python_source_readiness": {
+    "cause": "structural_type",
+    "reason": "signature declares TreeNode, which only the v2 harness builds; this question declares v9, whose harness would pass a string",
+    "verdict": "NOT_READY"
+   },
+   "servable": false,
+   "servable_single": false,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": false,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": true,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "py_unparseable_names_treenode": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": "structural_undeclared",
+   "deliverability_reason": "the Python starter does not parse, so no contract can read the structure this question carries (its text names TreeNode); the method would receive the stored text",
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "unparseable",
+    "reason": "starter does not parse (invalid syntax)",
+    "verdict": "NOT_READY"
+   },
+   "python_source_readiness": {
+    "cause": "unparseable",
+    "reason": "starter does not parse (invalid syntax)",
+    "verdict": "NOT_READY"
+   },
+   "servable": false,
+   "servable_single": false,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": false,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": true,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "py_unparseable_plain": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "unparseable",
+    "reason": "starter does not parse (expected ':')",
+    "verdict": "NOT_READY"
+   },
+   "python_source_readiness": {
+    "cause": "unparseable",
+    "reason": "starter does not parse (expected ':')",
+    "verdict": "NOT_READY"
+   },
+   "servable": true,
+   "servable_single": true,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": true,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "py_unparseable_structure_named_elsewhere": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": "structural_undeclared",
+   "deliverability_reason": "the Python starter does not parse, so no contract can read the structure this question carries (another language's starter declares one); the method would receive the stored text",
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "unparseable",
+    "reason": "starter does not parse (invalid syntax)",
+    "verdict": "NOT_READY"
+   },
+   "python_source_readiness": {
+    "cause": "unparseable",
+    "reason": "starter does not parse (invalid syntax)",
+    "verdict": "NOT_READY"
+   },
+   "servable": false,
+   "servable_single": false,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": false,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": true,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "py_v3_contract_all_five": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "python_source_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "servable": true,
+   "servable_single": true,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": true,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "python_bool_answer_form_all_five": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "python_source_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "servable": true,
+   "servable_single": true,
+   "status": "DRAFT",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": true,
+    "status": "DRAFT",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "trust_c_verified_but_undeliverable": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": true,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": "structural_type",
+   "deliverability_reason": "signature declares TreeNode, which only the v2 harness builds; this question declares v1, whose harness would pass a string",
+   "is_adaptive_eligible": true,
+   "python_readiness": {
+    "cause": "structural_type",
+    "reason": "signature declares TreeNode, which only the v2 harness builds; this question declares v1, whose harness would pass a string",
+    "verdict": "NOT_READY"
+   },
+   "python_source_readiness": {
+    "cause": "structural_type",
+    "reason": "signature declares TreeNode, which only the v2 harness builds; this question declares v1, whose harness would pass a string",
+    "verdict": "NOT_READY"
+   },
+   "servable": false,
+   "servable_single": false,
+   "status": "PUBLISHED",
+   "trust_state": "ORACLE_VERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": true,
+    "servable": false,
+    "status": "PUBLISHED",
+    "trust_state": "ORACLE_VERIFIED",
+    "verified_language": "c"
+   },
+   "undeliverable": true,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": "c"
+  },
+  "trust_cpp_verified_published": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": true,
+    "cpp": true,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": true,
+   "python_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "python_source_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "servable": true,
+   "servable_single": true,
+   "status": "PUBLISHED",
+   "trust_state": "ORACLE_VERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": true,
+    "servable": true,
+    "status": "PUBLISHED",
+    "trust_state": "ORACLE_VERIFIED",
+    "verified_language": "cpp"
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": "cpp"
+  },
+  "trust_java_verified_broken_java_starter": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": true,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": true,
+   "python_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "python_source_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "servable": true,
+   "servable_single": true,
+   "status": "PUBLISHED",
+   "trust_state": "ORACLE_VERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": true,
+    "servable": true,
+    "status": "PUBLISHED",
+    "trust_state": "ORACLE_VERIFIED",
+    "verified_language": "java"
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": "java"
+  },
+  "trust_js_alias_verified_published": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": true,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": true,
+    "js": true,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": true,
+   "python_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "python_source_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "servable": true,
+   "servable_single": true,
+   "status": "PUBLISHED",
+   "trust_state": "ORACLE_VERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": true,
+    "servable": true,
+    "status": "PUBLISHED",
+    "trust_state": "ORACLE_VERIFIED",
+    "verified_language": "js"
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": "js"
+  },
+  "trust_published_unverified": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "python_source_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "servable": true,
+   "servable_single": true,
+   "status": "PUBLISHED",
+   "trust_state": "UNVERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": true,
+    "status": "PUBLISHED",
+    "trust_state": "UNVERIFIED",
+    "verified_language": null
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": null
+  },
+  "trust_python_verified_published": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": true,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": true,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": true,
+   "python_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "python_source_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "servable": true,
+   "servable_single": true,
+   "status": "PUBLISHED",
+   "trust_state": "ORACLE_VERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": true,
+    "servable": true,
+    "status": "PUBLISHED",
+    "trust_state": "ORACLE_VERIFIED",
+    "verified_language": "python"
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": "python"
+  },
+  "trust_verified_but_blocked": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "python_source_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "servable": true,
+   "servable_single": true,
+   "status": "BLOCKED",
+   "trust_state": "ORACLE_VERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": true,
+    "status": "BLOCKED",
+    "trust_state": "ORACLE_VERIFIED",
+    "verified_language": "python"
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": "python"
+  },
+  "trust_verified_in_unregistered_language": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": true,
+   "python_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "python_source_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "servable": true,
+   "servable_single": true,
+   "status": "PUBLISHED",
+   "trust_state": "ORACLE_VERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": true,
+    "servable": true,
+    "status": "PUBLISHED",
+    "trust_state": "ORACLE_VERIFIED",
+    "verified_language": "rust"
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": "rust"
+  },
+  "trust_verified_language_upper_case": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": true,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": true,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": true,
+   "python_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "python_source_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "servable": true,
+   "servable_single": true,
+   "status": "PUBLISHED",
+   "trust_state": "ORACLE_VERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": true,
+    "servable": true,
+    "status": "PUBLISHED",
+    "trust_state": "ORACLE_VERIFIED",
+    "verified_language": "PYTHON"
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": "PYTHON"
+  },
+  "trust_verified_pending_review": {
+   "adaptive_eligible_for": {
+    "": false,
+    "JavaScript": false,
+    "PYTHON": false,
+    "c": false,
+    "c++": false,
+    "cpp": false,
+    "java": false,
+    "javascript": false,
+    "js": false,
+    "python": false,
+    "rust": false
+   },
+   "adaptive_eligible_for_none": false,
+   "deliverability_cause": null,
+   "deliverability_reason": null,
+   "is_adaptive_eligible": false,
+   "python_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "python_source_readiness": {
+    "cause": "",
+    "reason": "",
+    "verdict": "READY"
+   },
+   "servable": true,
+   "servable_single": true,
+   "status": "PENDING_REVIEW",
+   "trust_state": "ORACLE_VERIFIED",
+   "trust_summary": {
+    "adaptive_eligible": false,
+    "servable": true,
+    "status": "PENDING_REVIEW",
+    "trust_state": "ORACLE_VERIFIED",
+    "verified_language": "python"
+   },
+   "undeliverable": false,
+   "unregistered_language_readiness": {
+    "cause": "unregistered_language",
+    "reason": "'rust' is not a registered language",
+    "verdict": "NOT_READY"
+   },
+   "verified_language": "python"
+  }
+ },
+ "generated_at": "2759499bed686be515fde33850461bacdf4c95bc",
+ "informational": {
+  "c_cpp_starterless": {
+   "language_readiness": {
+    "c": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "cpp": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "java": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "javascript": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "python": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {
+     "c": "no starter code exists for this language",
+     "cpp": "no starter code exists for this language",
+     "java": "no starter code exists for this language",
+     "javascript": "no starter code exists for this language"
+    },
+    "ready": [
+     "python"
+    ]
+   }
+  },
+  "c_inconsistent_stdin_shape": {
+   "language_readiness": {
+    "c": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    },
+    "cpp": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    },
+    "java": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "javascript": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "python": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {
+     "java": "no starter code exists for this language",
+     "javascript": "no starter code exists for this language"
+    },
+    "ready": [
+     "python",
+     "cpp",
+     "c"
+    ]
+   }
+  },
+  "c_no_main": {
+   "language_readiness": {
+    "c": {
+     "cause": "no_entry_point",
+     "reason": "C is self-contained \u2014 no wrapper exists at any contract version \u2014 but the starter defines no main(), so the translation unit cannot link",
+     "verdict": "NOT_READY"
+    },
+    "cpp": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "java": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "javascript": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "python": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {
+     "c": "C is self-contained \u2014 no wrapper exists at any contract version \u2014 but the starter defines no main(), so the translation unit cannot link",
+     "cpp": "no starter code exists for this language",
+     "java": "no starter code exists for this language",
+     "javascript": "no starter code exists for this language"
+    },
+    "ready": [
+     "python"
+    ]
+   }
+  },
+  "content_no_hidden_cases": {
+   "language_readiness": {
+    "c": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "cpp": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "java": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "javascript": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "python": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {
+     "c": "no starter code exists for this language",
+     "cpp": "no starter code exists for this language",
+     "java": "no starter code exists for this language",
+     "javascript": "no starter code exists for this language"
+    },
+    "ready": [
+     "python"
+    ]
+   }
+  },
+  "content_placeholder": {
+   "language_readiness": {
+    "c": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "cpp": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "java": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "javascript": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "python": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {
+     "c": "no starter code exists for this language",
+     "cpp": "no starter code exists for this language",
+     "java": "no starter code exists for this language",
+     "javascript": "no starter code exists for this language"
+    },
+    "ready": [
+     "python"
+    ]
+   }
+  },
+  "content_quarantined_q98": {
+   "language_readiness": {
+    "c": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    },
+    "cpp": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    },
+    "java": {
+     "cause": "",
+     "reason": "starter shape is right; execution not statically decidable",
+     "verdict": "UNKNOWN"
+    },
+    "javascript": {
+     "cause": "",
+     "reason": "starter shape is right; execution not statically decidable",
+     "verdict": "UNKNOWN"
+    },
+    "python": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {},
+    "ready": [
+     "python",
+     "java",
+     "cpp",
+     "c",
+     "javascript"
+    ]
+   }
+  },
+  "cpp_and_c_with_main": {
+   "language_readiness": {
+    "c": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    },
+    "cpp": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    },
+    "java": {
+     "cause": "",
+     "reason": "starter shape is right; execution not statically decidable",
+     "verdict": "UNKNOWN"
+    },
+    "javascript": {
+     "cause": "",
+     "reason": "starter shape is right; execution not statically decidable",
+     "verdict": "UNKNOWN"
+    },
+    "python": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {},
+    "ready": [
+     "python",
+     "java",
+     "cpp",
+     "c",
+     "javascript"
+    ]
+   }
+  },
+  "cpp_function_signature_disagrees_gr90": {
+   "language_readiness": {
+    "c": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    },
+    "cpp": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    },
+    "java": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "javascript": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "python": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {
+     "java": "no starter code exists for this language",
+     "javascript": "no starter code exists for this language"
+    },
+    "ready": [
+     "python",
+     "cpp",
+     "c"
+    ]
+   }
+  },
+  "cpp_inconsistent_answer_form": {
+   "language_readiness": {
+    "c": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    },
+    "cpp": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    },
+    "java": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "javascript": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "python": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {
+     "java": "no starter code exists for this language",
+     "javascript": "no starter code exists for this language"
+    },
+    "ready": [
+     "python",
+     "cpp",
+     "c"
+    ]
+   }
+  },
+  "cpp_no_main": {
+   "language_readiness": {
+    "c": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "cpp": {
+     "cause": "no_entry_point",
+     "reason": "C++ is self-contained \u2014 no wrapper exists at any contract version \u2014 but the starter defines no main(), so the translation unit cannot link",
+     "verdict": "NOT_READY"
+    },
+    "java": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "javascript": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "python": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {
+     "c": "no starter code exists for this language",
+     "cpp": "C++ is self-contained \u2014 no wrapper exists at any contract version \u2014 but the starter defines no main(), so the translation unit cannot link",
+     "java": "no starter code exists for this language",
+     "javascript": "no starter code exists for this language"
+    },
+    "ready": [
+     "python"
+    ]
+   }
+  },
+  "java_abstract_solution": {
+   "language_readiness": {
+    "c": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "cpp": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "java": {
+     "cause": "",
+     "reason": "starter shape is right; execution not statically decidable",
+     "verdict": "UNKNOWN"
+    },
+    "javascript": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "python": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {
+     "c": "no starter code exists for this language",
+     "cpp": "no starter code exists for this language",
+     "javascript": "no starter code exists for this language"
+    },
+    "ready": [
+     "python",
+     "java"
+    ]
+   }
+  },
+  "java_arity_disagrees": {
+   "language_readiness": {
+    "c": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "cpp": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "java": {
+     "cause": "",
+     "reason": "starter shape is right; execution not statically decidable",
+     "verdict": "UNKNOWN"
+    },
+    "javascript": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "python": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {
+     "c": "no starter code exists for this language",
+     "cpp": "no starter code exists for this language",
+     "javascript": "no starter code exists for this language"
+    },
+    "ready": [
+     "python",
+     "java"
+    ]
+   }
+  },
+  "java_generic_method": {
+   "language_readiness": {
+    "c": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "cpp": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "java": {
+     "cause": "",
+     "reason": "starter shape is right; execution not statically decidable",
+     "verdict": "UNKNOWN"
+    },
+    "javascript": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "python": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {
+     "c": "no starter code exists for this language",
+     "cpp": "no starter code exists for this language",
+     "javascript": "no starter code exists for this language"
+    },
+    "ready": [
+     "python",
+     "java"
+    ]
+   }
+  },
+  "java_int_overflow_case": {
+   "language_readiness": {
+    "c": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "cpp": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "java": {
+     "cause": "",
+     "reason": "starter shape is right; execution not statically decidable",
+     "verdict": "UNKNOWN"
+    },
+    "javascript": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "python": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {
+     "c": "no starter code exists for this language",
+     "cpp": "no starter code exists for this language",
+     "javascript": "no starter code exists for this language"
+    },
+    "ready": [
+     "python",
+     "java"
+    ]
+   }
+  },
+  "java_literal_backslash_n": {
+   "language_readiness": {
+    "c": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "cpp": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "java": {
+     "cause": "",
+     "reason": "starter shape is right; execution not statically decidable",
+     "verdict": "UNKNOWN"
+    },
+    "javascript": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "python": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {
+     "c": "no starter code exists for this language",
+     "cpp": "no starter code exists for this language",
+     "javascript": "no starter code exists for this language"
+    },
+    "ready": [
+     "python",
+     "java"
+    ]
+   }
+  },
+  "java_parameter_type_disagrees": {
+   "language_readiness": {
+    "c": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "cpp": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "java": {
+     "cause": "",
+     "reason": "starter shape is right; execution not statically decidable",
+     "verdict": "UNKNOWN"
+    },
+    "javascript": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "python": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {
+     "c": "no starter code exists for this language",
+     "cpp": "no starter code exists for this language",
+     "javascript": "no starter code exists for this language"
+    },
+    "ready": [
+     "python",
+     "java"
+    ]
+   }
+  },
+  "java_public_solution_class": {
+   "language_readiness": {
+    "c": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "cpp": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "java": {
+     "cause": "",
+     "reason": "starter shape is right; execution not statically decidable",
+     "verdict": "UNKNOWN"
+    },
+    "javascript": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "python": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {
+     "c": "no starter code exists for this language",
+     "cpp": "no starter code exists for this language",
+     "javascript": "no starter code exists for this language"
+    },
+    "ready": [
+     "python",
+     "java"
+    ]
+   }
+  },
+  "java_ready": {
+   "language_readiness": {
+    "c": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    },
+    "cpp": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    },
+    "java": {
+     "cause": "",
+     "reason": "starter shape is right; execution not statically decidable",
+     "verdict": "UNKNOWN"
+    },
+    "javascript": {
+     "cause": "",
+     "reason": "starter shape is right; execution not statically decidable",
+     "verdict": "UNKNOWN"
+    },
+    "python": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {},
+    "ready": [
+     "python",
+     "java",
+     "cpp",
+     "c",
+     "javascript"
+    ]
+   }
+  },
+  "java_return_unrenderable_v1": {
+   "language_readiness": {
+    "c": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "cpp": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "java": {
+     "cause": "",
+     "reason": "starter shape is right; execution not statically decidable",
+     "verdict": "UNKNOWN"
+    },
+    "javascript": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "python": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {
+     "c": "no starter code exists for this language",
+     "cpp": "no starter code exists for this language",
+     "javascript": "no starter code exists for this language"
+    },
+    "ready": [
+     "python",
+     "java"
+    ]
+   }
+  },
+  "java_treenode_v1": {
+   "language_readiness": {
+    "c": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "cpp": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "java": {
+     "cause": "structural_type",
+     "reason": "starter declares TreeNode, which only the v2 harness builds; this question declares v1, whose harness would pass a string",
+     "verdict": "NOT_READY"
+    },
+    "javascript": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "python": {
+     "cause": "structural_type",
+     "reason": "signature declares TreeNode, which only the v2 harness builds; this question declares v1, whose harness would pass a string",
+     "verdict": "NOT_READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {
+     "c": "no starter code exists for this language",
+     "cpp": "no starter code exists for this language",
+     "java": "starter declares TreeNode, which only the v2 harness builds; this question declares v1, whose harness would pass a string",
+     "javascript": "no starter code exists for this language",
+     "python": "signature declares TreeNode, which only the v2 harness builds; this question declares v1, whose harness would pass a string"
+    },
+    "ready": []
+   }
+  },
+  "java_two_public_methods": {
+   "language_readiness": {
+    "c": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "cpp": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "java": {
+     "cause": "",
+     "reason": "starter shape is right; execution not statically decidable",
+     "verdict": "UNKNOWN"
+    },
+    "javascript": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "python": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {
+     "c": "no starter code exists for this language",
+     "cpp": "no starter code exists for this language",
+     "javascript": "no starter code exists for this language"
+    },
+    "ready": [
+     "python",
+     "java"
+    ]
+   }
+  },
+  "java_unbindable_long_v1": {
+   "language_readiness": {
+    "c": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "cpp": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "java": {
+     "cause": "",
+     "reason": "starter shape is right; execution not statically decidable",
+     "verdict": "UNKNOWN"
+    },
+    "javascript": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "python": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {
+     "c": "no starter code exists for this language",
+     "cpp": "no starter code exists for this language",
+     "javascript": "no starter code exists for this language"
+    },
+    "ready": [
+     "python",
+     "java"
+    ]
+   }
+  },
+  "java_unresolved_parameter_type": {
+   "language_readiness": {
+    "c": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "cpp": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "java": {
+     "cause": "",
+     "reason": "starter shape is right; execution not statically decidable",
+     "verdict": "UNKNOWN"
+    },
+    "javascript": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "python": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {
+     "c": "no starter code exists for this language",
+     "cpp": "no starter code exists for this language",
+     "javascript": "no starter code exists for this language"
+    },
+    "ready": [
+     "python",
+     "java"
+    ]
+   }
+  },
+  "js_arity_disagrees": {
+   "language_readiness": {
+    "c": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "cpp": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "java": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "javascript": {
+     "cause": "",
+     "reason": "starter shape is right; execution not statically decidable",
+     "verdict": "UNKNOWN"
+    },
+    "python": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {
+     "c": "no starter code exists for this language",
+     "cpp": "no starter code exists for this language",
+     "java": "no starter code exists for this language"
+    },
+    "ready": [
+     "python",
+     "javascript"
+    ]
+   }
+  },
+  "js_first_method_is_not_graded": {
+   "language_readiness": {
+    "c": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "cpp": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "java": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "javascript": {
+     "cause": "",
+     "reason": "starter shape is right; execution not statically decidable",
+     "verdict": "UNKNOWN"
+    },
+    "python": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {
+     "c": "no starter code exists for this language",
+     "cpp": "no starter code exists for this language",
+     "java": "no starter code exists for this language"
+    },
+    "ready": [
+     "python",
+     "javascript"
+    ]
+   }
+  },
+  "js_no_solution_name": {
+   "language_readiness": {
+    "c": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "cpp": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "java": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "javascript": {
+     "cause": "no_solution_class",
+     "reason": "the harness instantiates `Solution`, which the starter does not define",
+     "verdict": "NOT_READY"
+    },
+    "python": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {
+     "c": "no starter code exists for this language",
+     "cpp": "no starter code exists for this language",
+     "java": "no starter code exists for this language",
+     "javascript": "the harness instantiates `Solution`, which the starter does not define"
+    },
+    "ready": [
+     "python"
+    ]
+   }
+  },
+  "js_ready": {
+   "language_readiness": {
+    "c": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    },
+    "cpp": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    },
+    "java": {
+     "cause": "",
+     "reason": "starter shape is right; execution not statically decidable",
+     "verdict": "UNKNOWN"
+    },
+    "javascript": {
+     "cause": "",
+     "reason": "starter shape is right; execution not statically decidable",
+     "verdict": "UNKNOWN"
+    },
+    "python": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {},
+    "ready": [
+     "python",
+     "java",
+     "cpp",
+     "c",
+     "javascript"
+    ]
+   }
+  },
+  "js_solution_not_a_constructor": {
+   "language_readiness": {
+    "c": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "cpp": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "java": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "javascript": {
+     "cause": "",
+     "reason": "starter shape is right; execution not statically decidable",
+     "verdict": "UNKNOWN"
+    },
+    "python": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {
+     "c": "no starter code exists for this language",
+     "cpp": "no starter code exists for this language",
+     "java": "no starter code exists for this language"
+    },
+    "ready": [
+     "python",
+     "javascript"
+    ]
+   }
+  },
+  "js_static_only_method": {
+   "language_readiness": {
+    "c": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "cpp": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "java": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "javascript": {
+     "cause": "",
+     "reason": "starter shape is right; execution not statically decidable",
+     "verdict": "UNKNOWN"
+    },
+    "python": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {
+     "c": "no starter code exists for this language",
+     "cpp": "no starter code exists for this language",
+     "java": "no starter code exists for this language"
+    },
+    "ready": [
+     "python",
+     "javascript"
+    ]
+   }
+  },
+  "js_stored_under_alias": {
+   "language_readiness": {
+    "c": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "cpp": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "java": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "javascript": {
+     "cause": "",
+     "reason": "starter shape is right; execution not statically decidable",
+     "verdict": "UNKNOWN"
+    },
+    "python": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {
+     "c": "no starter code exists for this language",
+     "cpp": "no starter code exists for this language",
+     "java": "no starter code exists for this language"
+    },
+    "ready": [
+     "python",
+     "javascript"
+    ]
+   }
+  },
+  "js_structure_declared_only_in_python": {
+   "language_readiness": {
+    "c": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "cpp": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "java": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "javascript": {
+     "cause": "structural_type",
+     "reason": "the JavaScript starter names no type, but the question's signature does \u2014 its Python starter: signature declares TreeNode, which only the v2 harness builds; this question declares v1, whose harness would pass a string. The harness is chosen by the contract, not the language, so the v1 JavaScript harness builds no such structure either",
+     "verdict": "NOT_READY"
+    },
+    "python": {
+     "cause": "structural_type",
+     "reason": "signature declares TreeNode, which only the v2 harness builds; this question declares v1, whose harness would pass a string",
+     "verdict": "NOT_READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {
+     "c": "no starter code exists for this language",
+     "cpp": "no starter code exists for this language",
+     "java": "no starter code exists for this language",
+     "javascript": "the JavaScript starter names no type, but the question's signature does \u2014 its Python starter: signature declares TreeNode, which only the v2 harness builds; this question declares v1, whose harness would pass a string. The harness is chosen by the contract, not the language, so the v1 JavaScript harness builds no such structure either",
+     "python": "signature declares TreeNode, which only the v2 harness builds; this question declares v1, whose harness would pass a string"
+    },
+    "ready": []
+   }
+  },
+  "js_unclosed_class": {
+   "language_readiness": {
+    "c": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "cpp": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "java": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "javascript": {
+     "cause": "",
+     "reason": "starter shape is right; execution not statically decidable",
+     "verdict": "UNKNOWN"
+    },
+    "python": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {
+     "c": "no starter code exists for this language",
+     "cpp": "no starter code exists for this language",
+     "java": "no starter code exists for this language"
+    },
+    "ready": [
+     "python",
+     "javascript"
+    ]
+   }
+  },
+  "js_unsafe_integer_case": {
+   "language_readiness": {
+    "c": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "cpp": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "java": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "javascript": {
+     "cause": "",
+     "reason": "starter shape is right; execution not statically decidable",
+     "verdict": "UNKNOWN"
+    },
+    "python": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {
+     "c": "no starter code exists for this language",
+     "cpp": "no starter code exists for this language",
+     "java": "no starter code exists for this language"
+    },
+    "ready": [
+     "python",
+     "javascript"
+    ]
+   }
+  },
+  "non_text_case_all_five": {
+   "language_readiness": {
+    "c": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    },
+    "cpp": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    },
+    "java": {
+     "cause": "",
+     "reason": "starter shape is right; execution not statically decidable",
+     "verdict": "UNKNOWN"
+    },
+    "javascript": {
+     "cause": "",
+     "reason": "starter shape is right; execution not statically decidable",
+     "verdict": "UNKNOWN"
+    },
+    "python": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {},
+    "ready": [
+     "python",
+     "java",
+     "cpp",
+     "c",
+     "javascript"
+    ]
+   }
+  },
+  "py_blank_starter": {
+   "language_readiness": {
+    "c": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "cpp": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "java": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "javascript": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "python": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {
+     "c": "no starter code exists for this language",
+     "cpp": "no starter code exists for this language",
+     "java": "no starter code exists for this language",
+     "javascript": "no starter code exists for this language",
+     "python": "no starter code exists for this language"
+    },
+    "ready": []
+   }
+  },
+  "py_in_place_return": {
+   "language_readiness": {
+    "c": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "cpp": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "java": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "javascript": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "python": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {
+     "c": "no starter code exists for this language",
+     "cpp": "no starter code exists for this language",
+     "java": "no starter code exists for this language",
+     "javascript": "no starter code exists for this language"
+    },
+    "ready": [
+     "python"
+    ]
+   }
+  },
+  "py_no_solution_class": {
+   "language_readiness": {
+    "c": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "cpp": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "java": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "javascript": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "python": {
+     "cause": "no_solution_class",
+     "reason": "the harness instantiates `Solution`, which the starter does not define",
+     "verdict": "NOT_READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {
+     "c": "no starter code exists for this language",
+     "cpp": "no starter code exists for this language",
+     "java": "no starter code exists for this language",
+     "javascript": "no starter code exists for this language",
+     "python": "the harness instantiates `Solution`, which the starter does not define"
+    },
+    "ready": []
+   }
+  },
+  "py_no_solution_class_names_treenode": {
+   "language_readiness": {
+    "c": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "cpp": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "java": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "javascript": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "python": {
+     "cause": "no_solution_class",
+     "reason": "the harness instantiates `Solution`, which the starter does not define",
+     "verdict": "NOT_READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {
+     "c": "no starter code exists for this language",
+     "cpp": "no starter code exists for this language",
+     "java": "no starter code exists for this language",
+     "javascript": "no starter code exists for this language",
+     "python": "the harness instantiates `Solution`, which the starter does not define"
+    },
+    "ready": []
+   }
+  },
+  "py_no_starter": {
+   "language_readiness": {
+    "c": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "cpp": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "java": {
+     "cause": "",
+     "reason": "starter shape is right; execution not statically decidable",
+     "verdict": "UNKNOWN"
+    },
+    "javascript": {
+     "cause": "",
+     "reason": "starter shape is right; execution not statically decidable",
+     "verdict": "UNKNOWN"
+    },
+    "python": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {
+     "c": "no starter code exists for this language",
+     "cpp": "no starter code exists for this language",
+     "python": "no starter code exists for this language"
+    },
+    "ready": [
+     "java",
+     "javascript"
+    ]
+   }
+  },
+  "py_own_wrapper": {
+   "language_readiness": {
+    "c": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "cpp": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "java": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "javascript": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "python": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {
+     "c": "no starter code exists for this language",
+     "cpp": "no starter code exists for this language",
+     "java": "no starter code exists for this language",
+     "javascript": "no starter code exists for this language"
+    },
+    "ready": [
+     "python"
+    ]
+   }
+  },
+  "py_ready_v1": {
+   "language_readiness": {
+    "c": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "cpp": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "java": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "javascript": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "python": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {
+     "c": "no starter code exists for this language",
+     "cpp": "no starter code exists for this language",
+     "java": "no starter code exists for this language",
+     "javascript": "no starter code exists for this language"
+    },
+    "ready": [
+     "python"
+    ]
+   }
+  },
+  "py_structural_tree_v2_ready": {
+   "language_readiness": {
+    "c": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "cpp": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "java": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "javascript": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "python": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {
+     "c": "no starter code exists for this language",
+     "cpp": "no starter code exists for this language",
+     "java": "no starter code exists for this language",
+     "javascript": "no starter code exists for this language"
+    },
+    "ready": [
+     "python"
+    ]
+   }
+  },
+  "py_structural_type_list_node_v1": {
+   "language_readiness": {
+    "c": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "cpp": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "java": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "javascript": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "python": {
+     "cause": "structural_type",
+     "reason": "signature declares ListNode, which only the v2 harness builds; this question declares v1, whose harness would pass a string",
+     "verdict": "NOT_READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {
+     "c": "no starter code exists for this language",
+     "cpp": "no starter code exists for this language",
+     "java": "no starter code exists for this language",
+     "javascript": "no starter code exists for this language",
+     "python": "signature declares ListNode, which only the v2 harness builds; this question declares v1, whose harness would pass a string"
+    },
+    "ready": []
+   }
+  },
+  "py_structural_type_tree_v1": {
+   "language_readiness": {
+    "c": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "cpp": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "java": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "javascript": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "python": {
+     "cause": "structural_type",
+     "reason": "signature declares TreeNode, which only the v2 harness builds; this question declares v1, whose harness would pass a string",
+     "verdict": "NOT_READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {
+     "c": "no starter code exists for this language",
+     "cpp": "no starter code exists for this language",
+     "java": "no starter code exists for this language",
+     "javascript": "no starter code exists for this language",
+     "python": "signature declares TreeNode, which only the v2 harness builds; this question declares v1, whose harness would pass a string"
+    },
+    "ready": []
+   }
+  },
+  "py_structural_undeclared_head_param_v2": {
+   "language_readiness": {
+    "c": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "cpp": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "java": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "javascript": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "python": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {
+     "c": "no starter code exists for this language",
+     "cpp": "no starter code exists for this language",
+     "java": "no starter code exists for this language",
+     "javascript": "no starter code exists for this language"
+    },
+    "ready": [
+     "python"
+    ]
+   }
+  },
+  "py_structural_undeclared_root_param": {
+   "language_readiness": {
+    "c": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "cpp": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "java": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "javascript": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "python": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {
+     "c": "no starter code exists for this language",
+     "cpp": "no starter code exists for this language",
+     "java": "no starter code exists for this language",
+     "javascript": "no starter code exists for this language"
+    },
+    "ready": [
+     "python"
+    ]
+   }
+  },
+  "py_structural_unsupported_node": {
+   "language_readiness": {
+    "c": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "cpp": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "java": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "javascript": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "python": {
+     "cause": "structural_unsupported",
+     "reason": "signature declares Node: `Node` names at least seven different structures in this bank (N-ary tree, random-pointer list, expression tree, graph, multilevel doubly-linked list, skiplist, quadtree); no single adapter can be correct for it",
+     "verdict": "NOT_READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {
+     "c": "no starter code exists for this language",
+     "cpp": "no starter code exists for this language",
+     "java": "no starter code exists for this language",
+     "javascript": "no starter code exists for this language",
+     "python": "signature declares Node: `Node` names at least seven different structures in this bank (N-ary tree, random-pointer list, expression tree, graph, multilevel doubly-linked list, skiplist, quadtree); no single adapter can be correct for it"
+    },
+    "ready": []
+   }
+  },
+  "py_unannotated_plain_param": {
+   "language_readiness": {
+    "c": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "cpp": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "java": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "javascript": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "python": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {
+     "c": "no starter code exists for this language",
+     "cpp": "no starter code exists for this language",
+     "java": "no starter code exists for this language",
+     "javascript": "no starter code exists for this language"
+    },
+    "ready": [
+     "python"
+    ]
+   }
+  },
+  "py_undefined_annotation": {
+   "language_readiness": {
+    "c": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "cpp": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "java": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "javascript": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "python": {
+     "cause": "undefined_annotation",
+     "reason": "annotation names Widget, which the harness never defines \u2014 NameError before the learner's first line",
+     "verdict": "NOT_READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {
+     "c": "no starter code exists for this language",
+     "cpp": "no starter code exists for this language",
+     "java": "no starter code exists for this language",
+     "javascript": "no starter code exists for this language",
+     "python": "annotation names Widget, which the harness never defines \u2014 NameError before the learner's first line"
+    },
+    "ready": []
+   }
+  },
+  "py_unknown_contract_plain": {
+   "language_readiness": {
+    "c": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "cpp": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "java": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "javascript": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "python": {
+     "raises": "UnknownExecutionContract"
+    }
+   },
+   "payload_languages": {
+    "raises": "UnknownExecutionContract"
+   }
+  },
+  "py_unknown_contract_tree": {
+   "language_readiness": {
+    "c": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "cpp": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "java": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "javascript": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "python": {
+     "raises": "UnknownExecutionContract"
+    }
+   },
+   "payload_languages": {
+    "raises": "UnknownExecutionContract"
+   }
+  },
+  "py_unparseable_names_treenode": {
+   "language_readiness": {
+    "c": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "cpp": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "java": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "javascript": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "python": {
+     "cause": "unparseable",
+     "reason": "starter does not parse (invalid syntax)",
+     "verdict": "NOT_READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {
+     "c": "no starter code exists for this language",
+     "cpp": "no starter code exists for this language",
+     "java": "no starter code exists for this language",
+     "javascript": "no starter code exists for this language",
+     "python": "starter does not parse (invalid syntax)"
+    },
+    "ready": []
+   }
+  },
+  "py_unparseable_plain": {
+   "language_readiness": {
+    "c": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "cpp": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "java": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "javascript": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "python": {
+     "cause": "unparseable",
+     "reason": "starter does not parse (expected ':')",
+     "verdict": "NOT_READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {
+     "c": "no starter code exists for this language",
+     "cpp": "no starter code exists for this language",
+     "java": "no starter code exists for this language",
+     "javascript": "no starter code exists for this language",
+     "python": "starter does not parse (expected ':')"
+    },
+    "ready": []
+   }
+  },
+  "py_unparseable_structure_named_elsewhere": {
+   "language_readiness": {
+    "c": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "cpp": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "java": {
+     "cause": "structural_type",
+     "reason": "starter declares TreeNode, which only the v2 harness builds; this question declares v1, whose harness would pass a string",
+     "verdict": "NOT_READY"
+    },
+    "javascript": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "python": {
+     "cause": "unparseable",
+     "reason": "starter does not parse (invalid syntax)",
+     "verdict": "NOT_READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {
+     "c": "no starter code exists for this language",
+     "cpp": "no starter code exists for this language",
+     "java": "starter declares TreeNode, which only the v2 harness builds; this question declares v1, whose harness would pass a string",
+     "javascript": "no starter code exists for this language",
+     "python": "starter does not parse (invalid syntax)"
+    },
+    "ready": []
+   }
+  },
+  "py_v3_contract_all_five": {
+   "language_readiness": {
+    "c": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    },
+    "cpp": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    },
+    "java": {
+     "cause": "",
+     "reason": "starter shape is right; execution not statically decidable",
+     "verdict": "UNKNOWN"
+    },
+    "javascript": {
+     "cause": "",
+     "reason": "starter shape is right; execution not statically decidable",
+     "verdict": "UNKNOWN"
+    },
+    "python": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {},
+    "ready": [
+     "python",
+     "java",
+     "cpp",
+     "c",
+     "javascript"
+    ]
+   }
+  },
+  "python_bool_answer_form_all_five": {
+   "language_readiness": {
+    "c": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    },
+    "cpp": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    },
+    "java": {
+     "cause": "",
+     "reason": "starter shape is right; execution not statically decidable",
+     "verdict": "UNKNOWN"
+    },
+    "javascript": {
+     "cause": "",
+     "reason": "starter shape is right; execution not statically decidable",
+     "verdict": "UNKNOWN"
+    },
+    "python": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {},
+    "ready": [
+     "python",
+     "java",
+     "cpp",
+     "c",
+     "javascript"
+    ]
+   }
+  },
+  "trust_c_verified_but_undeliverable": {
+   "language_readiness": {
+    "c": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    },
+    "cpp": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "java": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "javascript": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "python": {
+     "cause": "structural_type",
+     "reason": "signature declares TreeNode, which only the v2 harness builds; this question declares v1, whose harness would pass a string",
+     "verdict": "NOT_READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {
+     "cpp": "no starter code exists for this language",
+     "java": "no starter code exists for this language",
+     "javascript": "no starter code exists for this language",
+     "python": "signature declares TreeNode, which only the v2 harness builds; this question declares v1, whose harness would pass a string"
+    },
+    "ready": [
+     "c"
+    ]
+   }
+  },
+  "trust_cpp_verified_published": {
+   "language_readiness": {
+    "c": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    },
+    "cpp": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    },
+    "java": {
+     "cause": "",
+     "reason": "starter shape is right; execution not statically decidable",
+     "verdict": "UNKNOWN"
+    },
+    "javascript": {
+     "cause": "",
+     "reason": "starter shape is right; execution not statically decidable",
+     "verdict": "UNKNOWN"
+    },
+    "python": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {},
+    "ready": [
+     "python",
+     "java",
+     "cpp",
+     "c",
+     "javascript"
+    ]
+   }
+  },
+  "trust_java_verified_broken_java_starter": {
+   "language_readiness": {
+    "c": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "cpp": {
+     "cause": "no_starter",
+     "reason": "no starter code exists for this language",
+     "verdict": "NOT_READY"
+    },
+    "java": {
+     "cause": "",
+     "reason": "starter shape is right; execution not statically decidable",
+     "verdict": "UNKNOWN"
+    },
+    "javascript": {
+     "cause": "",
+     "reason": "starter shape is right; execution not statically decidable",
+     "verdict": "UNKNOWN"
+    },
+    "python": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {
+     "c": "no starter code exists for this language",
+     "cpp": "no starter code exists for this language"
+    },
+    "ready": [
+     "python",
+     "java",
+     "javascript"
+    ]
+   }
+  },
+  "trust_js_alias_verified_published": {
+   "language_readiness": {
+    "c": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    },
+    "cpp": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    },
+    "java": {
+     "cause": "",
+     "reason": "starter shape is right; execution not statically decidable",
+     "verdict": "UNKNOWN"
+    },
+    "javascript": {
+     "cause": "",
+     "reason": "starter shape is right; execution not statically decidable",
+     "verdict": "UNKNOWN"
+    },
+    "python": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {},
+    "ready": [
+     "python",
+     "java",
+     "cpp",
+     "c",
+     "javascript"
+    ]
+   }
+  },
+  "trust_published_unverified": {
+   "language_readiness": {
+    "c": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    },
+    "cpp": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    },
+    "java": {
+     "cause": "",
+     "reason": "starter shape is right; execution not statically decidable",
+     "verdict": "UNKNOWN"
+    },
+    "javascript": {
+     "cause": "",
+     "reason": "starter shape is right; execution not statically decidable",
+     "verdict": "UNKNOWN"
+    },
+    "python": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {},
+    "ready": [
+     "python",
+     "java",
+     "cpp",
+     "c",
+     "javascript"
+    ]
+   }
+  },
+  "trust_python_verified_published": {
+   "language_readiness": {
+    "c": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    },
+    "cpp": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    },
+    "java": {
+     "cause": "",
+     "reason": "starter shape is right; execution not statically decidable",
+     "verdict": "UNKNOWN"
+    },
+    "javascript": {
+     "cause": "",
+     "reason": "starter shape is right; execution not statically decidable",
+     "verdict": "UNKNOWN"
+    },
+    "python": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {},
+    "ready": [
+     "python",
+     "java",
+     "cpp",
+     "c",
+     "javascript"
+    ]
+   }
+  },
+  "trust_verified_but_blocked": {
+   "language_readiness": {
+    "c": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    },
+    "cpp": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    },
+    "java": {
+     "cause": "",
+     "reason": "starter shape is right; execution not statically decidable",
+     "verdict": "UNKNOWN"
+    },
+    "javascript": {
+     "cause": "",
+     "reason": "starter shape is right; execution not statically decidable",
+     "verdict": "UNKNOWN"
+    },
+    "python": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {},
+    "ready": [
+     "python",
+     "java",
+     "cpp",
+     "c",
+     "javascript"
+    ]
+   }
+  },
+  "trust_verified_in_unregistered_language": {
+   "language_readiness": {
+    "c": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    },
+    "cpp": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    },
+    "java": {
+     "cause": "",
+     "reason": "starter shape is right; execution not statically decidable",
+     "verdict": "UNKNOWN"
+    },
+    "javascript": {
+     "cause": "",
+     "reason": "starter shape is right; execution not statically decidable",
+     "verdict": "UNKNOWN"
+    },
+    "python": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {},
+    "ready": [
+     "python",
+     "java",
+     "cpp",
+     "c",
+     "javascript"
+    ]
+   }
+  },
+  "trust_verified_language_upper_case": {
+   "language_readiness": {
+    "c": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    },
+    "cpp": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    },
+    "java": {
+     "cause": "",
+     "reason": "starter shape is right; execution not statically decidable",
+     "verdict": "UNKNOWN"
+    },
+    "javascript": {
+     "cause": "",
+     "reason": "starter shape is right; execution not statically decidable",
+     "verdict": "UNKNOWN"
+    },
+    "python": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {},
+    "ready": [
+     "python",
+     "java",
+     "cpp",
+     "c",
+     "javascript"
+    ]
+   }
+  },
+  "trust_verified_pending_review": {
+   "language_readiness": {
+    "c": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    },
+    "cpp": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    },
+    "java": {
+     "cause": "",
+     "reason": "starter shape is right; execution not statically decidable",
+     "verdict": "UNKNOWN"
+    },
+    "javascript": {
+     "cause": "",
+     "reason": "starter shape is right; execution not statically decidable",
+     "verdict": "UNKNOWN"
+    },
+    "python": {
+     "cause": "",
+     "reason": "",
+     "verdict": "READY"
+    }
+   },
+   "payload_languages": {
+    "blocked": {},
+    "ready": [
+     "python",
+     "java",
+     "cpp",
+     "c",
+     "javascript"
+    ]
+   }
+  }
+ },
+ "schema": 1,
+ "selected_by_elo": {
+  "1000": "py_ready_v1",
+  "1015": "py_no_starter",
+  "1030": "py_no_solution_class",
+  "1045": "py_no_solution_class_names_treenode",
+  "1060": "py_unparseable_plain",
+  "1075": "py_undefined_annotation",
+  "1090": "py_undefined_annotation",
+  "1105": "py_structural_tree_v2_ready",
+  "1120": "py_structural_tree_v2_ready",
+  "1135": "py_unannotated_plain_param",
+  "1150": "py_unannotated_plain_param",
+  "1165": "py_in_place_return",
+  "1180": "py_v3_contract_all_five",
+  "1195": "py_unknown_contract_plain",
+  "1210": "content_quarantined_q98",
+  "1225": "content_quarantined_q98",
+  "1240": "js_ready",
+  "1255": "js_static_only_method",
+  "1270": "trust_python_verified_published",
+  "1285": "trust_python_verified_published",
+  "1300": "trust_python_verified_published",
+  "1315": "trust_python_verified_published",
+  "1330": "trust_python_verified_published",
+  "1345": "trust_python_verified_published",
+  "1360": "trust_python_verified_published",
+  "1375": "trust_python_verified_published",
+  "1390": "trust_python_verified_published",
+  "1405": "trust_python_verified_published",
+  "1420": "trust_python_verified_published",
+  "1435": "trust_python_verified_published",
+  "1450": "trust_python_verified_published",
+  "1465": "trust_python_verified_published",
+  "1480": "trust_python_verified_published",
+  "1495": "trust_python_verified_published",
+  "1510": "trust_python_verified_published",
+  "1525": "trust_python_verified_published",
+  "1540": "trust_python_verified_published",
+  "1555": "trust_python_verified_published",
+  "1570": "trust_js_alias_verified_published",
+  "1585": "trust_java_verified_broken_java_starter",
+  "1600": "trust_cpp_verified_published",
+  "1615": "trust_cpp_verified_published",
+  "1630": "trust_verified_in_unregistered_language",
+  "1645": "trust_verified_in_unregistered_language",
+  "1660": "trust_verified_language_upper_case",
+  "1675": "trust_verified_language_upper_case",
+  "1690": "trust_verified_language_upper_case",
+  "2400": "trust_verified_language_upper_case",
+  "400": "py_ready_v1",
+  "985": "py_ready_v1"
+ }
+}

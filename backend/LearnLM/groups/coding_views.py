@@ -19,7 +19,8 @@ from rest_framework.permissions import IsAuthenticated
 from common import languages
 from common.throttling import ClientIPScopedRateThrottle
 from groups import (
-    deliverability, execution_contract, judge0_diagnostics, language_readiness,
+    deliverability, execution_contract, execution_status, judge0_diagnostics,
+    language_readiness,
 )
 
 # Import Models
@@ -364,14 +365,6 @@ def _run_on_judge0(source_code: str, language: str, stdin: str = "") -> dict:
         "X-RapidAPI-Host": JUDGE0_HOST,
     }
 
-    def decode(val):
-        if not val:
-            return ""
-        try:
-            return base64.b64decode(val).decode('utf-8', errors='replace')
-        except Exception:
-            return val
-
     try:
         res = requests.post(
             f"{JUDGE0_BASE}/submissions?base64_encoded=true&wait=true",
@@ -379,42 +372,163 @@ def _run_on_judge0(source_code: str, language: str, stdin: str = "") -> dict:
         )
         res.raise_for_status()
         data = res.json()
-        return {
-            "status":         data.get("status", {}).get("description", "Unknown"),
-            "status_id":      data.get("status", {}).get("id"),
-            "stdout":         decode(data.get("stdout")),
-            "stderr":         decode(data.get("stderr")),
-            "compile_output": decode(data.get("compile_output")),
-            "time":           data.get("time"),
-            "memory":         data.get("memory"),
-        }
-    except requests.Timeout as exc:
+    except requests.RequestException as exc:
         # Classified rather than collapsed (M10). `error` keeps its exact
         # meaning for the two existing readers — GradingService and
         # OracleService both raise on its presence — and the diagnosis is
         # ADDED alongside it, so an operator gets a remedy instead of a
         # status code and four milestones do not repeat the mistake of
         # inferring "quota" from a 403.
+        return _judge0_transport_error(exc)
+    except ValueError:
+        # A 2xx whose body is not JSON. Used to escape as an unhandled
+        # exception (a 500); it is the provider misbehaving (U2a).
+        return _judge0_error(execution_status.CATEGORY_INVALID_RESPONSE,
+                             "submission response is not JSON", retryable=True)
+
+    if not isinstance(data, dict):
+        return _judge0_error(execution_status.CATEGORY_INVALID_RESPONSE,
+                             "submission response is not an object", retryable=True)
+
+    status_id = _status_id_of(data)
+    if status_id is not None and status_id not in execution_status.JUDGE0_PENDING_IDS:
+        return _decoded_verdict(data)
+
+    # Not finished yet (U2a). Judge0's documented create response is
+    # `201 {"token": ...}` — "On an official Judge0 [wait] is not enabled" —
+    # and a waited request can also come back In Queue / Processing. Either
+    # way the submission EXISTS: poll it by its token. Never submit again.
+    token = data.get("token")
+    if isinstance(token, str) and token:
+        return _poll_judge0(token, headers)
+    return _judge0_error(
+        execution_status.CATEGORY_PROTOCOL_FAILURE,
+        "submission accepted without a token or a terminal status",
+        retryable=False)
+
+
+#: Bounded polling of one submission token (U2a). Both limits apply: the
+#: attempt count bounds the request volume, the wall-clock deadline bounds the
+#: learner's wait. Exhausting either is a provider failure, never a verdict.
+POLL_MAX_ATTEMPTS = 20
+POLL_INTERVAL_SECONDS = 0.5
+POLL_DEADLINE_SECONDS = 20.0
+_POLL_FIELDS = "token,stdout,stderr,compile_output,status,time,memory"
+#: Test seams: polling never really sleeps in tests.
+_poll_sleep = time.sleep
+_poll_clock = time.monotonic
+#: HTTP statuses where polling the same token again cannot help.
+_POLL_FATAL_HTTP = frozenset({400, 401, 403, 404, 422})
+
+
+def _status_id_of(data):
+    status = data.get("status")
+    if isinstance(status, dict):
+        return status.get("id")
+    return None
+
+
+def _decode_b64(val):
+    if not val:
+        return ""
+    try:
+        return base64.b64decode(val).decode('utf-8', errors='replace')
+    except Exception:
+        return val
+
+
+def _decoded_verdict(data):
+    """The verdict dict every caller reads, from one Judge0 submission body."""
+    status = data.get("status") if isinstance(data.get("status"), dict) else {}
+    return {
+        "status":         status.get("description", "Unknown"),
+        "status_id":      status.get("id"),
+        "stdout":         _decode_b64(data.get("stdout")),
+        "stderr":         _decode_b64(data.get("stderr")),
+        "compile_output": _decode_b64(data.get("compile_output")),
+        "time":           data.get("time"),
+        "memory":         data.get("memory"),
+    }
+
+
+def _judge0_error(category, detail, retryable):
+    return {
+        "error": judge0_diagnostics.describe(category, detail),
+        "judge0_category": category,
+        "judge0_detail": detail,
+        "judge0_retryable": retryable,
+    }
+
+
+def _judge0_transport_error(exc):
+    response = getattr(exc, "response", None)
+    if isinstance(exc, requests.Timeout):
         category, detail = judge0_diagnostics.classify(transport_error=exc)
-        return {
-            "error": judge0_diagnostics.describe(category, "request timed out"),
-            "judge0_category": category,
-            "judge0_detail": detail,
-            "judge0_retryable": judge0_diagnostics.is_retryable(category),
-        }
-    except requests.RequestException as exc:
-        response = getattr(exc, "response", None)
-        if response is None:
-            category, detail = judge0_diagnostics.classify(transport_error=exc)
-        else:
-            category, detail = judge0_diagnostics.classify(
-                status_code=response.status_code, body=response.text)
-        return {
-            "error": judge0_diagnostics.describe(category, detail),
-            "judge0_category": category,
-            "judge0_detail": detail,
-            "judge0_retryable": judge0_diagnostics.is_retryable(category),
-        }
+        detail = "request timed out"
+    elif response is None:
+        category, detail = judge0_diagnostics.classify(transport_error=exc)
+    else:
+        category, detail = judge0_diagnostics.classify(
+            status_code=response.status_code, body=response.text)
+    return {
+        "error": judge0_diagnostics.describe(category, detail),
+        "judge0_category": category,
+        "judge0_detail": detail,
+        "judge0_retryable": judge0_diagnostics.is_retryable(category),
+    }
+
+
+def _poll_judge0(token, headers):
+    """
+    GET the SAME submission until it reaches a terminal status (U2a).
+
+    Exactly one poller per execution: this loop is the only reader of the
+    token and it never issues a POST. Timeouts, 5xx/429, malformed JSON and
+    status-less bodies are retried within the budget; an auth/not-found reply
+    stops at once. On exhaustion the caller receives a provider error.
+    """
+    url = (f"{JUDGE0_BASE}/submissions/{token}"
+           f"?base64_encoded=true&fields={_POLL_FIELDS}")
+    deadline = _poll_clock() + POLL_DEADLINE_SECONDS
+    last_problem = "still queued or processing"
+    attempts = 0
+    while attempts < POLL_MAX_ATTEMPTS and _poll_clock() < deadline:
+        _poll_sleep(POLL_INTERVAL_SECONDS)
+        attempts += 1
+        try:
+            res = requests.get(url, headers=headers, timeout=10)
+            res.raise_for_status()
+            data = res.json()
+        except requests.Timeout:
+            last_problem = "poll timed out"
+            continue
+        except requests.RequestException as exc:
+            response = getattr(exc, "response", None)
+            if response is not None and response.status_code in _POLL_FATAL_HTTP:
+                return _judge0_transport_error(exc)
+            last_problem = f"poll failed ({type(exc).__name__})"
+            continue
+        except ValueError:
+            last_problem = "poll response is not JSON"
+            continue
+        if not isinstance(data, dict):
+            last_problem = "poll response is not an object"
+            continue
+        status_id = _status_id_of(data)
+        if status_id is None:
+            last_problem = "poll response carries no status"
+            continue
+        if status_id in execution_status.JUDGE0_PENDING_IDS:
+            last_problem = "still queued or processing"
+            continue
+        return _decoded_verdict(data)
+
+    logger.warning("Judge0 polling exhausted after %d attempts: %s",
+                   attempts, last_problem)
+    return _judge0_error(
+        execution_status.CATEGORY_POLLING_DEADLINE,
+        f"no terminal status after {attempts} polls: {last_problem}",
+        retryable=True)
 
 
 class GamificationDashboardView(APIView):
@@ -591,6 +705,14 @@ class CodeSubmitView(APIView):
         try:
             grade = GradingService(runner=_run_on_judge0).grade(question, language, raw_code)
         except GradingUnavailable as exc:
+            # Operational record (U2a): what failed, never which hidden data.
+            # No CodeSubmission row is written and no learner state moves.
+            logger.warning(
+                "Grading unavailable: outcome=%s category=%s provider_status=%r "
+                "case=%s question=%s language=%s",
+                exc.outcome, exc.category or "-", exc.provider_status_id,
+                exc.case_index, question.pk, language,
+            )
             return Response(
                 {"error": "Code Execution Service Unavailable", "details": exc.details},
                 status=503,

@@ -176,7 +176,11 @@ def test_the_runner_carries_the_diagnosis_without_changing_its_contract():
 
     from groups import coding_views
 
-    source = inspect.getsource(coding_views._run_on_judge0)
+    # U2a moved the error construction into two helpers that the runner and
+    # its token poller share; the contract is what the three produce together.
+    source = "".join(inspect.getsource(f) for f in (
+        coding_views._run_on_judge0, coding_views._judge0_error,
+        coding_views._judge0_transport_error))
 
     assert '"error"' in source
     assert "judge0_category" in source
@@ -197,11 +201,22 @@ def test_no_retry_loop_was_introduced():
 
     tree = ast.parse(pathlib.Path(
         inspect.getfile(coding_views)).read_text("utf-8"))
-    for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef) and node.name == "_run_on_judge0":
-            loops = [n for n in ast.walk(node)
-                     if isinstance(n, (ast.For, ast.While))]
-            assert loops == [], "_run_on_judge0 contains a loop"
+    functions = {node.name: node for node in ast.walk(tree)
+                 if isinstance(node, ast.FunctionDef)}
+
+    loops = [n for n in ast.walk(functions["_run_on_judge0"])
+             if isinstance(n, (ast.For, ast.While))]
+    assert loops == [], "_run_on_judge0 contains a loop"
+
+    # U2a added ONE bounded loop: `_poll_judge0` GETs an EXISTING submission's
+    # token until it is terminal. It must never re-submit (no POST anywhere in
+    # it), and an auth refusal stops it at once (`_POLL_FATAL_HTTP`) — so the
+    # hazard this test guards, retrying an unsubscribed call, cannot recur.
+    poller = functions["_poll_judge0"]
+    posts = [n for n in ast.walk(poller)
+             if isinstance(n, ast.Attribute) and n.attr == "post"]
+    assert posts == [], "the poller must never create a submission"
+    assert {401, 403} <= coding_views._POLL_FATAL_HTTP
 
 
 # ═════════════════════════════════════════════════════════════

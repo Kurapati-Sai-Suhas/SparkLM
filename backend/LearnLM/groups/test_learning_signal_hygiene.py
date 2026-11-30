@@ -149,11 +149,14 @@ def test_an_execution_failure_does_not_cut_the_memory_halflife(
 
 
 @pytest.mark.parametrize("status", NON_EVIDENCE)
-def test_an_execution_failure_still_counts_as_practice(topic, learner, status):
+def test_an_execution_failure_does_not_refresh_last_practiced(topic, learner, status):
     """
-    Recency is about showing up, not about being right. The learner did work
-    on this topic, so `last_practiced` must move even though the statistics
-    do not.
+    U2a REVERSES the P2.8b rule that stamped `last_practiced` for every
+    submission. `last_practiced` is learner SCHEDULING state: it restarts the
+    HLR forgetting clock and resets the legacy Elo inactivity decay. A compile
+    error, crash or timeout says nothing about the learner's knowledge, so
+    under U2a it moves no estimator and no schedule. The attempt itself is
+    still recorded as a CodeSubmission row.
     """
     question = verified(topic)
     submit(learner, question, "accepted", passed=3)
@@ -161,11 +164,9 @@ def test_an_execution_failure_still_counts_as_practice(topic, learner, status):
 
     submit(learner, question, status)
 
-    # STRICTLY greater. `>=` was satisfied by the timestamp simply not moving,
-    # so the test passed with the stamp deleted — mutation testing caught it.
-    assert mastery_of(learner, topic).last_practiced > before, (
-        f"{status} did not refresh last_practiced; recency must track "
-        f"showing up, not being right")
+    assert mastery_of(learner, topic).last_practiced == before, (
+        f"{status} refreshed last_practiced; a technical failure must not "
+        f"move learner scheduling state")
 
 
 def test_a_wrong_answer_does_move_the_learning_signal(topic, learner):

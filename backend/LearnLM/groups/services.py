@@ -38,6 +38,9 @@ from groups import execution_adapter, execution_contract
 from .engines.agentic_coach import trigger_agentic_coach
 from .engines.elo_engine import EloEngine
 from .engines.hlr_engine import HLREngine
+# U2a: on its own line, two lines away from the agentic_coach import, so this
+# branch and the U1 coach fix (which edits that import) merge without conflict.
+from groups import execution_status
 from .hybrid_router import GDCPEngine, HierarchicalEngine, IRTEngine
 from .models import (
     CodeSubmission, Question, RecommendationLog, Topic,
@@ -286,11 +289,36 @@ def wrapper_for(question, lang_key):
 
 
 class GradingUnavailable(Exception):
-    """Judge0 could not grade the submission (timeout or transport failure)."""
+    """
+    The provider could not grade the submission (U2a).
 
-    def __init__(self, details):
+    Raised for EVERY outcome not attributable to the program — transport and
+    auth failures, quota, a full queue, a polling deadline, In Queue /
+    Processing that never finished, Internal Error (13), Exec Format Error
+    (14), an unknown status, a missing or malformed status, an unrequested
+    status 4. None of them may become a learner verdict: the caller answers
+    503 and persists nothing.
+
+    `details` keeps its old meaning (the operator-readable line returned in
+    the 503 body); `outcome`, `category`, `provider_status_id` and
+    `case_index` are for operational logging and never carry program output.
+    """
+
+    def __init__(self, details, outcome=None, category="",
+                 provider_status_id=None, case_index=None):
         super().__init__(details)
         self.details = details
+        self.outcome = outcome or execution_status.PROVIDER_UNAVAILABLE
+        self.category = category
+        self.provider_status_id = provider_status_id
+        self.case_index = case_index
+
+    @classmethod
+    def from_run(cls, run, case_index=None):
+        return cls(run.message or run.describe(), outcome=run.outcome,
+                   category=run.category,
+                   provider_status_id=run.provider_status_id,
+                   case_index=case_index)
 
 
 class ExecutionContractError(Exception):
@@ -343,10 +371,12 @@ class GradeResult:
 #: missing semicolon counted as a topic failure in the learner's accuracy
 #: statistic and cut their memory half-life by 70%.
 #:
-#: Deliberately NOT extended to Elo in this phase. Elo still moves on every
-#: verdict, which is inconsistent with the above; changing it is a rating-model
-#: decision, not a taxonomy cleanup, and it is reported rather than assumed.
-LEARNER_EVIDENCE_STATUSES = frozenset({"accepted", "wrong_answer"})
+#: U2a extends this to EVERY learner estimator: legacy Elo, the routing-log
+#: label, mastery, SM-2/HLR (including the `last_practiced` stamp) and the
+#: Glicko shadow. It is the same object as
+#: `execution_status.KNOWLEDGE_EVIDENCE_STATUSES` — one definition, not two
+#: lists that can drift.
+LEARNER_EVIDENCE_STATUSES = execution_status.KNOWLEDGE_EVIDENCE_STATUSES
 
 
 def first_case_stats(results):
@@ -385,8 +415,15 @@ class GradingService:
             verdict = self._runner(
                 executable_code, language,
                 self.prepare_stdin(question, language, raw_stdin))
-            if "error" in verdict:
-                raise GradingUnavailable(verdict["error"])
+
+            # The provider's answer is classified BEFORE anything is compared
+            # (U2a). Anything not attributable to the program — pending,
+            # internal error, exec-format error, unknown or missing status,
+            # an unrequested status 4, or a runner error — aborts the WHOLE
+            # grade: a half-executed suite supports no verdict at all.
+            run = execution_status.classify_judge0(verdict)
+            if not run.attributable:
+                raise GradingUnavailable.from_run(run, case_index=i + 1)
 
             expected = raw_expected.strip()
 
@@ -398,23 +435,33 @@ class GradingService:
             # Normalize line endings / trailing whitespace before comparing.
             expected_norm = normalize_output(expected)
             actual_norm = normalize_output(actual)
+            matches = actual_norm == expected_norm
+            # Hidden inputs, expected outputs and program output are NOT
+            # logged: the program's output on a hidden input can echo it.
             logger.debug(
-                "Judge0 case %d q=%s stdin=%r expected=%r actual=%r stderr=%r compile=%r",
-                i + 1, question.pk, tc.get('stdin', ''), expected_norm, actual_norm,
-                verdict.get('stderr'), verdict.get('compile_output'),
+                "Judge0 case %d q=%s outcome=%s status=%r output_matches=%s",
+                i + 1, question.pk, run.outcome, run.provider_status_id, matches,
             )
 
-            ok = (actual_norm == expected_norm) and verdict.get('status_id') == 3
+            try:
+                outcome = execution_status.case_outcome(run, matches)
+            except execution_status.ProviderContradiction as exc:
+                # Judge0 said Wrong Answer, SparkLM's comparison says correct:
+                # neither may become the learner's verdict (fail closed).
+                raise GradingUnavailable(
+                    str(exc),
+                    outcome=execution_status.INVALID_PROVIDER_RESPONSE,
+                    provider_status_id=run.provider_status_id,
+                    case_index=i + 1) from None
+            ok = outcome == execution_status.ACCEPTED
             if ok:
                 passed += 1
 
             results.append({
                 "test_case":       i + 1,
                 "passed":          ok,
+                "outcome":         outcome,
                 "status":          verdict.get('status'),
-                # status_id is required by the final-status detection scan —
-                # without it every non-pass collapses to wrong_answer and
-                # TLE/compile/runtime errors are never reported correctly.
                 "status_id":       verdict.get('status_id'),
                 "your_output":     actual,
                 "expected_output": expected,
@@ -424,19 +471,17 @@ class GradingService:
 
         total = len(test_cases)
 
-        # Accurately report Judge0 status instead of defaulting to wrong_answer.
-        final_status = "accepted" if passed == total else "wrong_answer"
-        for v in results:
-            status_id = v.get("status_id")
-            if status_id == 5:
-                final_status = "time_limit"
-                break
-            elif status_id == 6:
-                final_status = "compile_error"
-                break
-            elif status_id in [7, 8, 9, 10, 11, 12]:
-                final_status = "runtime_error"
-                break
+        # One reduction, defined in `execution_status`: the first time-limit,
+        # compile or runtime case (suite order) decides; otherwise accepted
+        # only if every case was accepted. Identical to the previous scan for
+        # Judge0 ids 5, 6 and 7-12; what it no longer does is let an
+        # unrecognised status reach here and become wrong_answer.
+        #
+        # An EMPTY suite keeps its pre-U2a result ("accepted", vacuously):
+        # `_servable_questions()` already excludes such questions, and
+        # changing that is outside U2a's scope (reported as a residual risk).
+        final_status = (execution_status.final_status(r["outcome"] for r in results)
+                        if results else "accepted")
 
         return GradeResult(
             stored_code=stored_code,
@@ -609,6 +654,11 @@ class ProgressionService:
         Returns (submission, elo_result, profile).
         """
         all_passed = grade.all_passed
+        # Only accepted / wrong_answer say anything about the learner's
+        # knowledge (U2a). Compile, runtime and time-limit verdicts are stored
+        # and shown, but move NO estimator: not Elo, not the routing-log label,
+        # not mastery, SM-2/HLR or `last_practiced`, not the Glicko shadow.
+        is_evidence = execution_status.is_knowledge_evidence(grade.final_status)
 
         # GDCP is NO LONGER RESOLVED OR APPLIED HERE (M2 P2.8b — B5).
         #
@@ -677,8 +727,10 @@ class ProgressionService:
             )
 
             # The data-flywheel loop for the routing classifier is TRAINING
-            # DATA, so an unverified verdict must not close it (M2 P2.7c).
-            if adaptive_eligible:
+            # DATA, so an unverified verdict must not close it (M2 P2.7c), and
+            # neither may a technical failure (U2a): a compile error is not a
+            # "False" for "did the learner know this".
+            if adaptive_eligible and is_evidence:
                 recent_log = RecommendationLog.objects.filter(
                     user=user,
                     problem_id=str(question.id),
@@ -707,6 +759,18 @@ class ProgressionService:
                     "rating_change": 0.0,
                     "insight": "Practice mode: this problem's answers are not "
                                "yet verified, so it doesn't change your rating.",
+                }
+            elif not is_evidence:
+                # U2a: the program never got to be judged on its logic, so the
+                # verdict says nothing about the learner's knowledge. Reported
+                # unchanged rather than hidden, preserving the response shape.
+                elo_result = {
+                    "old_rating": round(profile.elo_rating, 2),
+                    "new_rating": round(profile.elo_rating, 2),
+                    "rating_change": 0.0,
+                    "insight": "Your code did not complete (compile error, "
+                               "runtime error or time limit), so your rating "
+                               "is unchanged. Fix it and submit again.",
                 }
             elif all_passed and already_solved:
                 # Re-solving an already-accepted problem is legitimate
@@ -811,11 +875,11 @@ class ProgressionService:
         # cut `hlr_halflife` to 30%, so one missing semicolon looked identical
         # to forgetting the topic.
         #
-        # `last_practiced` is still stamped below for ANY submission: the
-        # learner did show up and work on this topic, which is what recency
-        # measures. Only the correctness statistics are withheld.
-        if grade.final_status not in LEARNER_EVIDENCE_STATUSES:
-            EloEngine.record_real_submission(mastery)
+        # U2a: NOTHING on the mastery row moves for a non-evidence verdict —
+        # including `last_practiced`, which drives the review schedule and
+        # the legacy Elo inactivity decay. (P2.8b still stamped it here.)
+        # The attempt itself remains recorded as a CodeSubmission row.
+        if not execution_status.is_knowledge_evidence(grade.final_status):
             return
 
         quality = 0

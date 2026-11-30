@@ -461,16 +461,9 @@ class GradingService:
                 i + 1, question.pk, run.outcome, run.provider_status_id, matches,
             )
 
-            try:
-                outcome = execution_status.case_outcome(run, matches)
-            except execution_status.ProviderContradiction as exc:
-                # Judge0 said Wrong Answer, SparkLM's comparison says correct:
-                # neither may become the learner's verdict (fail closed).
-                raise GradingUnavailable(
-                    str(exc),
-                    outcome=execution_status.INVALID_PROVIDER_RESPONSE,
-                    provider_status_id=run.provider_status_id,
-                    case_index=i + 1) from None
+            # Status 4 never reaches here: it is classified as an anomaly
+            # above and refuses the grade (owner decision D2).
+            outcome = execution_status.case_outcome(run, matches)
             ok = outcome == execution_status.ACCEPTED
             if ok:
                 passed += 1

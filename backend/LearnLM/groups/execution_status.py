@@ -35,17 +35,16 @@ NOT ATTRIBUTABLE — infrastructure / provider (no verdict is created at all):
     SYSTEM_ERROR (13), EXEC_FORMAT_ERROR (14), PROVIDER_UNAVAILABLE (the
     runner reported an error: transport, auth, quota, queue full, polling
     deadline, protocol failure), INVALID_PROVIDER_RESPONSE (missing or
-    malformed status, non-dict verdict; also a status-4 contradiction — see
-    below),
+    malformed status, non-dict verdict, and status 4 — see below),
     UNKNOWN_PROVIDER_STATUS (an id this code has never seen)
 
-Status 4 "Wrong Answer" follows the documented Judge0 meaning (the program
-ran to completion and its output was judged wrong) — but SparkLM never sends
-`expected_output` and still compares the output itself. So a 4 becomes the
-learner's WRONG_ANSWER only when SparkLM's own comparison ALSO finds a
-mismatch. A 4 whose output SparkLM finds correct is the provider contradicting
-the grader: `case_outcome` raises `ProviderContradiction` and the grade is
-refused (fail closed), never turned into a verdict either way.
+Status 4 "Wrong Answer" is an ANOMALY (owner decision D2, 2026-11-30, adopting
+the D-core policy). Judge0 reports 4 only when a submission carries an
+`expected_output`, and SparkLM never sends one — it compares the output
+itself. A 4 is therefore the provider describing a comparison it was never
+asked to make: INVALID_PROVIDER_RESPONSE, whatever the output looks like. The
+earlier U2a rule (Wrong Answer when SparkLM's comparison also mismatched,
+contradiction otherwise) is withdrawn.
 
 The vocabulary mirrors `groups/execution_status.py` on the unmerged D-core
 branch so the two converge rather than conflict.
@@ -94,7 +93,7 @@ JUDGE0_STATUS = {
     1: QUEUED,
     2: PROCESSING,
     3: ACCEPTED,
-    4: WRONG_ANSWER,     # only if SparkLM's comparison agrees — see case_outcome
+    # 4 is deliberately ABSENT: see _UNREQUESTED_STATUSES.
     5: TIME_LIMIT,
     6: COMPILE_ERROR,
     7: RUNTIME_ERROR,    # SIGSEGV
@@ -110,8 +109,12 @@ JUDGE0_STATUS = {
 JUDGE0_PENDING_IDS = frozenset(k for k, v in JUDGE0_STATUS.items() if v in PENDING)
 
 
-class ProviderContradiction(ValueError):
-    """The provider's verdict contradicts SparkLM's own output comparison."""
+#: Statuses the provider may only report for something SparkLM never asks of
+#: it. Each is an anomaly, never a learner outcome (owner decision D2).
+_UNREQUESTED_STATUSES = {
+    4: "Judge0 reported Wrong Answer, but no expected_output is ever sent; "
+       "the provider compared something it was never given",
+}
 
 #: Stored form of each attributable outcome on `CodeSubmission.status`.
 SUBMISSION_STATUS = {
@@ -186,6 +189,9 @@ def classify_judge0(verdict):
     if isinstance(raw, bool) or not isinstance(raw, int):
         return RunStatus(INVALID_PROVIDER_RESPONSE, provider_status_id=raw,
                          detail="the status id is not an integer")
+    if raw in _UNREQUESTED_STATUSES:
+        return RunStatus(INVALID_PROVIDER_RESPONSE, provider_status_id=raw,
+                         detail=_UNREQUESTED_STATUSES[raw])
     outcome = JUDGE0_STATUS.get(raw)
     if outcome is None:
         return RunStatus(UNKNOWN_PROVIDER_STATUS, provider_status_id=raw)
@@ -204,10 +210,6 @@ def case_outcome(run, output_matches):
         raise ValueError(f"{run.outcome} is not attributable to the program")
     if run.outcome == ACCEPTED:
         return ACCEPTED if output_matches else WRONG_ANSWER
-    if run.outcome == WRONG_ANSWER and output_matches:
-        raise ProviderContradiction(
-            f"provider status {run.provider_status_id!r} reported Wrong Answer "
-            f"but the output matches")
     return run.outcome
 
 

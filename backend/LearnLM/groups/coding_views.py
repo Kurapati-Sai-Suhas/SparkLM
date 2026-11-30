@@ -69,6 +69,20 @@ JUDGE0_KEY  = os.environ.get('JUDGE0_API_KEY')
 # Learner-facing verdict text (M2 P2.5). Deliberately says nothing about WHICH
 # hidden case failed or what it expected — naming the case is itself a leak,
 # because repeated submissions would let a learner bisect the suite.
+#: Learner-facing bodies when the provider cannot execute (GR-75). Generic on
+#: purpose: provider diagnostics stay in the operator log, sanitized. The keys
+#: `error`/`details` match the previous Submit 503 shape so clients need no
+#: change; Run's client reads `error`.
+GRADING_UNAVAILABLE_MESSAGE = {
+    "error": "Code Execution Service Unavailable",
+    "details": ("Your code could not be graded right now, and nothing was "
+                "recorded. Please try again in a moment."),
+}
+EXECUTION_UNAVAILABLE_MESSAGE = {
+    "error": ("The code execution service is temporarily unavailable. "
+              "Please try again in a moment."),
+}
+
 SUBMIT_VERDICT_MESSAGES = {
     "accepted":      "Accepted: your solution passed every hidden test.",
     "wrong_answer":  "Wrong Answer: your solution failed one or more hidden tests.",
@@ -663,9 +677,21 @@ class CodeRunView(APIView):
                 )
 
         result = _run_on_judge0(executable_code, language, stdin)
-        
+
         if "error" in result:
-            return Response(result, status=400)
+            if "judge0_category" not in result:
+                # Raised before any provider call (unsupported language): a
+                # client error whose text names only the learner's own input.
+                return Response({"error": result["error"]}, status=400)
+            # Provider failure (GR-75): generic to the learner, a sanitized
+            # categorised line for operators. The runner's dict carries the
+            # provider body or transport-error text and is never returned.
+            logger.warning(
+                "Run unavailable: category=%s language=%s detail=%s",
+                result.get("judge0_category"), language,
+                judge0_diagnostics.sanitize(result.get("judge0_detail")),
+            )
+            return Response(dict(EXECUTION_UNAVAILABLE_MESSAGE), status=503)
         return Response(result)
 
 
@@ -740,16 +766,16 @@ class CodeSubmitView(APIView):
         except GradingUnavailable as exc:
             # Operational record (U2a): what failed, never which hidden data.
             # No CodeSubmission row is written and no learner state moves.
+            # The detail is sanitized for the log (GR-75) and never returned:
+            # provider bodies and transport errors can name hosts and paths.
             logger.warning(
                 "Grading unavailable: outcome=%s category=%s provider_status=%r "
-                "case=%s question=%s language=%s",
+                "case=%s question=%s language=%s detail=%s",
                 exc.outcome, exc.category or "-", exc.provider_status_id,
                 exc.case_index, question.pk, language,
+                judge0_diagnostics.sanitize(exc.details),
             )
-            return Response(
-                {"error": "Code Execution Service Unavailable", "details": exc.details},
-                status=503,
-            )
+            return Response(dict(GRADING_UNAVAILABLE_MESSAGE), status=503)
         except ExecutionContractError as exc:
             # 409, for the same reason as the no-test-cases branch above: the
             # question's stored test data cannot be executed as written, which

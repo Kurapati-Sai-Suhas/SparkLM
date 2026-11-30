@@ -806,8 +806,25 @@ ADMISSION_LIMIT = int(os.getenv("ADMISSION_LIMIT", "12"))
 # ⚠ Chosen, not measured. Daphne runs with no --http-timeout (none applies),
 # the Render proxy timeout is UNKNOWN, and no real Judge0 latency has been
 # observable (the key returns 403). See groups/grading_deadline.py.
-GRADING_REQUEST_BUDGET_SECONDS = float(os.getenv("GRADING_REQUEST_BUDGET_SECONDS", "40"))
-GRADING_RESPONSE_RESERVE_SECONDS = float(os.getenv("GRADING_RESPONSE_RESERVE_SECONDS", "15"))
+#
+# Validated against the contract in common/grading_budget.py (GR-74): finite,
+# 0 < budget <= 120, 0 <= reserve <= 60, reserve < budget. An out-of-contract
+# or non-numeric value stops startup with ImproperlyConfigured — never clamped.
+from common.grading_budget import (  # noqa: E402
+    GradingBudgetError as _GradingBudgetError,
+    from_environment as _grading_budget_from_environment,
+)
+try:
+    GRADING_REQUEST_BUDGET_SECONDS, GRADING_RESPONSE_RESERVE_SECONDS = (
+        _grading_budget_from_environment({
+            # Literal reads, so the feature-flag register test can see them.
+            "GRADING_REQUEST_BUDGET_SECONDS": os.getenv("GRADING_REQUEST_BUDGET_SECONDS"),
+            "GRADING_RESPONSE_RESERVE_SECONDS": os.getenv("GRADING_RESPONSE_RESERVE_SECONDS"),
+        }))
+except _GradingBudgetError as _grading_budget_error:
+    from django.core.exceptions import ImproperlyConfigured
+    raise ImproperlyConfigured(
+        f"Invalid grading budget configuration: {_grading_budget_error}") from None
 
 SIMPLE_JWT = {
     'ACCESS_TOKEN_LIFETIME': timedelta(minutes=60),

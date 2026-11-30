@@ -74,21 +74,24 @@ def test_each_judge0_status_maps_to_its_outcome(status_id, outcome):
     assert es.classify_judge0(verdict(status_id)).outcome == outcome
 
 
-def test_status_4_is_wrong_answer_when_sparklm_also_sees_a_mismatch():
-    # Documented Judge0 semantics: 4 = Wrong Answer, i.e. the program ran to
-    # completion. SparkLM still compares the output itself.
-    run = es.classify_judge0(verdict(4))
-    assert run.outcome == es.WRONG_ANSWER
-    assert run.attributable
-    assert es.case_outcome(run, output_matches=False) == es.WRONG_ANSWER
+@pytest.mark.parametrize("stdout", ["1", "definitely wrong", ""])
+def test_status_4_is_an_unrequested_anomaly_never_a_verdict(stdout):
+    # Owner decision D2 (2026-11-30), adopting D-core's policy: Judge0 reports
+    # 4 only when a submission carries `expected_output`, and SparkLM never
+    # sends one. A 4 is the provider describing a comparison it was never asked
+    # to make — an anomaly, whatever the output looks like.
+    run = es.classify_judge0(verdict(4, stdout=stdout))
+    assert run.outcome == es.INVALID_PROVIDER_RESPONSE
+    assert run.provider_status_id == 4
+    assert not run.attributable
+    for matches in (True, False):
+        with pytest.raises(ValueError):
+            es.case_outcome(run, output_matches=matches)
 
 
-def test_status_4_with_matching_output_is_a_provider_contradiction():
-    # SparkLM never sends expected_output, so a 4 whose output SparkLM finds
-    # CORRECT is the provider contradicting the grader: fail closed.
-    run = es.classify_judge0(verdict(4))
-    with pytest.raises(es.ProviderContradiction):
-        es.case_outcome(run, output_matches=True)
+def test_status_4_is_not_in_the_learner_status_map():
+    assert 4 not in es.JUDGE0_STATUS
+    assert 4 not in es.JUDGE0_PENDING_IDS
 
 
 @pytest.mark.parametrize("bad", [
@@ -130,7 +133,8 @@ def test_pending_statuses_are_not_terminal_and_not_attributable(status_id):
 def test_only_completed_or_program_failures_are_attributable():
     attributable = {s for s in range(0, 20)
                     if es.classify_judge0(verdict(s)).attributable}
-    assert attributable == {3, 4, 5, 6, 7, 8, 9, 10, 11, 12}
+    # 4 is excluded since owner decision D2 (an unrequested anomaly).
+    assert attributable == {3, 5, 6, 7, 8, 9, 10, 11, 12}
 
 
 @pytest.mark.parametrize("outcomes,expected", [
@@ -309,15 +313,16 @@ def test_token_only_post_is_pending_and_polled_1_2_3(provider):
     assert es.classify_judge0(result).outcome == es.ACCEPTED
 
 
-def test_token_only_post_polled_1_2_then_4(provider):
+def test_token_only_post_polled_1_2_then_4_is_an_anomaly(provider):
     fake = provider(FakeProvider(
         FakeHTTPResponse(201, {"token": TOKEN}),
         gets=[FakeHTTPResponse(200, judge0_body(1)),
               FakeHTTPResponse(200, judge0_body(2)),
               FakeHTTPResponse(200, judge0_body(4))]))
     result = run_once()
+    # 4 is terminal for the poller (it stops), and anomalous for the grader.
     assert result["status_id"] == 4
-    assert es.classify_judge0(result).outcome == es.WRONG_ANSWER
+    assert es.classify_judge0(result).outcome == es.INVALID_PROVIDER_RESPONSE
     assert len(fake.posts) == 1 and len(fake.gets) == 3
 
 
@@ -497,8 +502,9 @@ PROVIDER_FAILURES = {
     "malformed_status": {"status_id": "3", "stdout": HIDDEN_EXPECTED},
     "pending_1": verdict(1),
     "processing_2": verdict(2),
-    # 4 "Wrong Answer" whose output SparkLM finds CORRECT: a contradiction.
-    "status_4_contradiction": verdict(4, stdout=HIDDEN_EXPECTED),
+    # Status 4 is always an anomaly (owner decision D2), whatever the output.
+    "status_4_matching_output": verdict(4, stdout=HIDDEN_EXPECTED),
+    "status_4_mismatching_output": verdict(4, stdout="definitely wrong"),
     "deadline": {"error": "Judge0 polling deadline", "judge0_category": "polling_deadline",
                  "judge0_detail": "", "judge0_retryable": True},
     "auth_403": {"error": "Judge0 not_subscribed", "judge0_category": "not_subscribed",
@@ -595,19 +601,21 @@ def test_wrong_answer_updates_the_eligible_outcome_path(user, question, mastery,
 
 
 @pytest.mark.django_db
-def test_status_4_with_a_mismatch_is_a_learner_wrong_answer(user, question, mastery,
-                                                            router_log, monkeypatch):
+def test_status_4_with_a_mismatch_is_not_a_learner_wrong_answer(user, question, mastery,
+                                                                router_log, monkeypatch):
+    # Before D2 this was the learner's Wrong Answer. It is now an anomaly:
+    # 503, no row, no learner state — even though the output is wrong.
     monkeypatch.setattr(coding_views, "_run_on_judge0",
                         runner_returning(verdict(4, stdout="definitely wrong")))
     before = snapshot(user, question)
 
     response = submit(user)
 
-    assert response.status_code == 200
-    assert response.data["status"] == "wrong_answer"
-    assert snapshot(user, question)["reviews"] == before["reviews"] + 1
+    assert response.status_code == 503
+    assert not CodeSubmission.objects.filter(user=user).exists()
+    assert snapshot(user, question) == before
     router_log.refresh_from_db()
-    assert router_log.actual_result_correct is False
+    assert router_log.actual_result_correct is None
 
 
 @pytest.mark.django_db
@@ -874,3 +882,183 @@ def test_the_api_key_never_reaches_logs_errors_or_responses(
         assert SENTINEL_KEY not in record.getMessage()
         assert SENTINEL_KEY not in repr(record.args)
         assert SENTINEL_KEY not in (record.exc_text or "")
+
+
+# ═════════════════════════════════════════════════════════════
+# 5. GR-75 — provider diagnostics never reach a learner (release candidate)
+# ═════════════════════════════════════════════════════════════
+#
+# Before: the Submit 503 body carried `exc.details` and the Run error body
+# carried the runner's whole error dict — the provider's response body (up to
+# 300 chars) or the text of a `requests` exception, which names the Judge0
+# host and URL path. Learners now get a generic message; operators keep a
+# sanitized diagnostic line in the logs.
+
+SENT_HOST = "sentinel-judge0-host.example.invalid"
+SENT_PATH = "/sentinel-path/submissions"
+SENT_BODY = "SENTINEL-PROVIDER-BODY-subscription-text"
+SENT_EXC = "SENTINEL-CONNECTION-EXCEPTION-TEXT"
+SENT_CRED = "SENTINELCRED0123456789abcdefABCDEF"
+_DIAGNOSTIC_SENTINELS = (SENT_HOST, SENT_PATH, SENT_BODY, SENT_EXC, SENT_CRED)
+
+_EXC_TEXT = (f"HTTPSConnectionPool(host='{SENT_HOST}', port=443): Max retries "
+             f"exceeded with url: {SENT_PATH}?key={SENT_CRED} ({SENT_EXC})")
+
+_DISCLOSURE_SCENARIOS = {
+    "post_403_body": lambda: FakeProvider(FakeHTTPResponse(
+        403, text=f"{SENT_BODY} https://{SENT_HOST}{SENT_PATH}?key={SENT_CRED}")),
+    "post_503_queue_full": lambda: FakeProvider(FakeHTTPResponse(
+        503, text=f'{{"error": "queue is full", "detail": "{SENT_BODY} {SENT_CRED}"}}')),
+    "post_connection_error": lambda: FakeProvider(
+        requests_lib.exceptions.ConnectionError(_EXC_TEXT)),
+    "post_timeout": lambda: FakeProvider(requests_lib.exceptions.Timeout(_EXC_TEXT)),
+    "poll_401_body": lambda: FakeProvider(
+        FakeHTTPResponse(201, {"token": TOKEN}),
+        gets=[FakeHTTPResponse(401, text=f"{SENT_BODY} {SENT_CRED}")] * 2),
+}
+
+
+def _assert_no_sentinel(blob):
+    for s in _DIAGNOSTIC_SENTINELS:
+        assert s not in blob, f"learner-visible text leaked {s!r}"
+
+
+def _run(user):
+    client = APIClient()
+    client.force_authenticate(user=user)
+    return client.post(reverse("code-run"), {
+        "problem_id": 7171, "code": "print(1)", "language": "python",
+        "stdin": "1"}, format="json")
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("name", sorted(_DISCLOSURE_SCENARIOS))
+def test_submit_503_never_shows_provider_diagnostics(
+        name, provider, user, question, mastery, monkeypatch, caplog):
+    monkeypatch.setattr(coding_views, "JUDGE0_BASE", f"https://{SENT_HOST}")
+    caplog.set_level(logging.DEBUG)
+    provider(_DISCLOSURE_SCENARIOS[name]())
+
+    response = submit(user)
+
+    assert response.status_code == 503
+    body = json.dumps(response.data)
+    _assert_no_sentinel(body)
+    assert response.data["error"] == coding_views.GRADING_UNAVAILABLE_MESSAGE["error"]
+    assert "wrong_answer" not in body
+    assert not CodeSubmission.objects.filter(user=user).exists()
+    # Operators keep a sanitized, categorised line — but never the credential.
+    ops = [r.getMessage() for r in caplog.records
+           if "grading unavailable" in r.getMessage().lower()]
+    assert ops and all("category=" in m for m in ops)
+    for record in caplog.records:
+        assert SENT_CRED not in record.getMessage()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("name", sorted(_DISCLOSURE_SCENARIOS))
+def test_run_failure_never_shows_provider_diagnostics(
+        name, provider, user, question, monkeypatch, caplog):
+    monkeypatch.setattr(coding_views, "JUDGE0_BASE", f"https://{SENT_HOST}")
+    caplog.set_level(logging.DEBUG)
+    provider(_DISCLOSURE_SCENARIOS[name]())
+
+    response = _run(user)
+
+    assert response.status_code == 503
+    _assert_no_sentinel(json.dumps(response.data))
+    assert response.data == coding_views.EXECUTION_UNAVAILABLE_MESSAGE
+    for record in caplog.records:
+        assert SENT_CRED not in record.getMessage()
+
+
+@pytest.mark.django_db
+def test_run_with_unsupported_language_is_still_a_client_error(user, question):
+    client = APIClient()
+    client.force_authenticate(user=user)
+    response = client.post(reverse("code-run"), {
+        "problem_id": 7171, "code": "x", "language": "cobol"}, format="json")
+    assert response.status_code == 400
+    assert "Unsupported language" in response.data["error"]
+
+
+def test_diagnostic_sanitizer_redacts_urls_and_token_like_strings():
+    from groups import judge0_diagnostics as diag
+
+    clean = diag.sanitize(_EXC_TEXT + " " + SENT_BODY)
+    assert SENT_CRED not in clean and SENT_PATH not in clean
+    assert "<url>" in clean or "<redacted>" in clean
+    assert len(diag.sanitize("x" * 5000)) <= diag.SANITIZED_MAX_CHARS
+
+
+# ═════════════════════════════════════════════════════════════
+# 6. GR-79 — the Glicko-2 shadow does not move on non-evidence
+# ═════════════════════════════════════════════════════════════
+#
+# The shadow (groups/shadow.py) writes LearnerTopicSkill, QuestionSkill and a
+# GlickoSnapshot row per evidence submission, AFTER the main transaction. Its
+# gate is `is_shadow_evidence` (eligible + accepted/wrong_answer). These tests
+# drive the real submit path and pin every shadow column.
+
+def _shadow_state(user, question):
+    from groups.models import GlickoSnapshot, LearnerTopicSkill, QuestionSkill
+    learner = LearnerTopicSkill.objects.filter(user=user, topic=question.topic).values(
+        "rating", "rating_deviation", "volatility", "evidence_count",
+        "last_evidence_at").first()
+    q_skill = QuestionSkill.objects.filter(question=question).values(
+        "rating", "rating_deviation", "volatility", "evidence_count",
+        "last_evidence_at").first()
+    return {
+        "learner": learner, "question": q_skill,
+        "learner_rows": LearnerTopicSkill.objects.count(),
+        "question_rows": QuestionSkill.objects.count(),
+        "snapshots": GlickoSnapshot.objects.count(),
+    }
+
+
+@pytest.fixture
+def shadow_rows(user, question):
+    from groups import shadow
+    shadow.get_or_create_learner_skill(user, question.topic)
+    shadow.get_or_create_question_skill(question)
+    return _shadow_state(user, question)
+
+
+_SHADOW_NON_EVIDENCE = {
+    "compile_error": (verdict(6, stdout=""), 200),
+    "runtime_error": (verdict(11, stdout=""), 200),
+    "time_limit": (verdict(5, stdout=""), 200),
+    "provider_failure": ({"error": "Judge0 unavailable", "judge0_category": "unavailable",
+                          "judge0_detail": "", "judge0_retryable": True}, 503),
+    "pending": (verdict(1), 503),
+    "malformed": ({"status_id": "3", "stdout": HIDDEN_EXPECTED}, 503),
+    "status_4": (verdict(4, stdout="definitely wrong"), 503),
+}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("name", sorted(_SHADOW_NON_EVIDENCE))
+def test_non_evidence_never_changes_the_glicko_shadow(
+        name, user, question, mastery, shadow_rows, monkeypatch):
+    result, expected_http = _SHADOW_NON_EVIDENCE[name]
+    monkeypatch.setattr(coding_views, "_run_on_judge0", runner_returning(result))
+
+    response = submit(user)
+
+    assert response.status_code == expected_http
+    assert _shadow_state(user, question) == shadow_rows
+
+
+@pytest.mark.django_db
+def test_glicko_shadow_positive_control_evidence_does_move_it(
+        user, question, mastery, shadow_rows, monkeypatch):
+    """Without this, the tests above could pass because the shadow never runs."""
+    monkeypatch.setattr(coding_views, "_run_on_judge0",
+                        runner_returning(verdict(3, stdout=HIDDEN_EXPECTED)))
+
+    assert submit(user).status_code == 200
+
+    after = _shadow_state(user, question)
+    assert after["snapshots"] == shadow_rows["snapshots"] + 1
+    assert after["learner"]["evidence_count"] == shadow_rows["learner"]["evidence_count"] + 1
+    assert after["learner"]["rating"] != shadow_rows["learner"]["rating"]

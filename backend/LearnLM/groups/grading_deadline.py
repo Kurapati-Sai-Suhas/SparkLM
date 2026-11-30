@@ -25,10 +25,15 @@ its own (Run Code, the oracle command) opens a fresh one for that call only.
 """
 
 import contextvars
+import logging
 import time
 from contextlib import contextmanager
 
 from django.conf import settings
+
+from common import grading_budget
+
+logger = logging.getLogger(__name__)
 
 #: Test seam: the deadline's clock (simulated time in tests).
 _clock = time.monotonic
@@ -37,12 +42,22 @@ _current = contextvars.ContextVar("sparklm_grading_deadline", default=None)
 
 
 def provider_budget_seconds():
-    """Seconds Judge0 work may use in one request; 0.0 when misconfigured."""
-    budget = float(getattr(settings, "GRADING_REQUEST_BUDGET_SECONDS", 0.0))
-    reserve = float(getattr(settings, "GRADING_RESPONSE_RESERVE_SECONDS", 0.0))
-    remaining = budget - reserve
-    # `not remaining > 0` also catches NaN.
-    return remaining if remaining > 0 else 0.0
+    """
+    Seconds Judge0 work may use in one request; 0.0 when misconfigured.
+
+    Startup already refuses an invalid configuration (settings.py, GR-74).
+    This re-validates against the same contract because a setting can change
+    after startup (tests, a shell); an invalid value fails CLOSED — every
+    submission is refused — and is logged, never clamped.
+    """
+    try:
+        return grading_budget.validate(
+            getattr(settings, "GRADING_REQUEST_BUDGET_SECONDS", None),
+            getattr(settings, "GRADING_RESPONSE_RESERVE_SECONDS", None))
+    except grading_budget.GradingBudgetError as exc:
+        logger.error("Invalid grading budget configuration; every submission "
+                     "is refused until it is fixed: %s", exc)
+        return 0.0
 
 
 class Deadline:

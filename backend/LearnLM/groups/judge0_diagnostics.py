@@ -40,6 +40,8 @@ distinguish them:
 bucket is how "not subscribed" spent four milestones being called "quota".
 """
 
+import re
+
 AUTHENTICATION = "authentication"
 NOT_SUBSCRIBED = "not_subscribed"
 QUOTA = "quota"
@@ -120,6 +122,35 @@ def classify(status_code=None, body="", transport_error=None):
         return EXECUTION_FAILURE, text[:300]
 
     return UNKNOWN, (text[:300] or f"HTTP {status_code}")
+
+
+#: Longest diagnostic line `sanitize` returns.
+SANITIZED_MAX_CHARS = 200
+
+_URL = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*://\S+")
+_QUERY = re.compile(r"\?\S*")
+_PATH = re.compile(r"(?<![\w.])/[\w.~%-]+(?:/[\w.~%-]*)+")
+_TOKEN_LIKE = re.compile(r"[A-Za-z0-9_\-]{24,}")
+
+
+def sanitize(text):
+    """
+    A diagnostic line safe for operator LOGS (GR-75, 2026-11-30).
+
+    Provider bodies and `requests` exception text can carry the host and URL
+    path, a query string, or anything else the provider echoes back. Before a
+    detail is logged: URLs become `<url>`, query strings are dropped, bare
+    multi-segment paths become `<path>`, any token-like run of 24+ word
+    characters becomes `<redacted>`, and the line is capped. Learner-facing responses never carry provider text at all; this is
+    for the operational log line only.
+    """
+    text = str(text or "")
+    text = _URL.sub("<url>", text)
+    text = _QUERY.sub("", text)
+    text = _PATH.sub("<path>", text)
+    text = _TOKEN_LIKE.sub("<redacted>", text)
+    text = " ".join(text.split())
+    return text[:SANITIZED_MAX_CHARS]
 
 
 def describe(category, detail=""):

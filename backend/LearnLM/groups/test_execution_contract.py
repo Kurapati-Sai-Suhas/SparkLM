@@ -669,7 +669,6 @@ def test_judge0_language_ids_come_from_the_one_registry():
     (6, "compile_error"),
     (7, "runtime_error"),
     (11, "runtime_error"),
-    (4, "wrong_answer"),
 ])
 def test_execution_failures_are_not_collapsed_into_one_status(
     question, status_id, expected
@@ -688,3 +687,20 @@ def test_execution_failures_are_not_collapsed_into_one_status(
 
     assert grade.final_status == expected
     assert grade.all_passed is False
+
+
+def test_status_4_is_refused_not_graded_as_wrong_answer(question):
+    """
+    Owner decision D2 (2026-11-30): SparkLM never sends `expected_output`, so
+    Judge0 status 4 is an anomaly. It used to be listed above as
+    `wrong_answer`; it now refuses the whole grade.
+    """
+    from groups.services import GradingUnavailable
+
+    def runner(source, language, stdin):
+        return {"status": "x", "status_id": 4, "stdout": "nope",
+                "stderr": "", "compile_output": "", "time": "0.01", "memory": 1}
+
+    with pytest.raises(GradingUnavailable) as info:
+        GradingService(runner=runner).grade(question, "python", "print(1)")
+    assert info.value.provider_status_id == 4

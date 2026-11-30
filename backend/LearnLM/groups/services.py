@@ -875,9 +875,14 @@ class ProgressionService:
     def _apply_sm2_update(user, question, grade, submission, mastery):
         """
         SM-2 spaced repetition on the (locked) mastery row: quality comes
-        from the failures immediately preceding this attempt (consecutive,
-        newest first). Lifetime counting would permanently cap quality at
-        3 after two historic fails, no matter how cleanly later reviews go.
+        from the eligible wrong answers immediately preceding this attempt on
+        this question (consecutive, newest first, back to the last
+        acceptance). The look-back reads ELIGIBLE KNOWLEDGE EVIDENCE only —
+        adaptive-eligible rows with status in `LEARNER_EVIDENCE_STATUSES`
+        (GR-83) — so compile, runtime and time-limit verdicts and ineligible
+        attempts are never counted as failed recalls. Lifetime counting would
+        permanently cap quality at 3 after two historic fails, no matter how
+        cleanly later reviews go.
         """
         # Only a verdict that says something about the learner's ALGORITHM
         # updates the statistics (M2 P2.8b — B4). A compile error, a crash or
@@ -895,8 +900,14 @@ class ProgressionService:
 
         quality = 0
         if grade.all_passed:
+            # The look-back reads the SAME evidence this writer accepts
+            # (GR-83): eligible rows whose verdict is knowledge evidence.
+            # Technical failures are not forgetting, and attempts the trust
+            # gate excluded (unverified practice, an unverified language) are
+            # not trusted history — neither may lower the recall quality.
             prior_statuses = CodeSubmission.objects.filter(
-                user=user, question=question
+                user=user, question=question, adaptive_eligible=True,
+                status__in=LEARNER_EVIDENCE_STATUSES,
             ).exclude(pk=submission.pk).order_by('-submitted_at').values_list('status', flat=True)[:10]
 
             recent_fails = 0

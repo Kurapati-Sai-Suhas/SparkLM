@@ -528,7 +528,8 @@ def test_new_recommendations_carry_the_new_policy_version(topic, learner, client
     next_problem(client)
 
     log = RecommendationLog.objects.filter(user=learner).latest("created_at")
-    assert log.policy_version == "v2-exposure-aware" == ROUTING_POLICY_VERSION
+    # Bumped by GR-83 (evidence-only telemetry window), per the hybrid_router rule.
+    assert log.policy_version == "v3-evidence-telemetry" == ROUTING_POLICY_VERSION
 
 
 def test_historical_rows_keep_their_own_policy_version(topic, learner, client):

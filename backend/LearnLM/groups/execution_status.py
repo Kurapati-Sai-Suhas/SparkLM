@@ -83,6 +83,9 @@ KNOWLEDGE_EVIDENCE_STATUSES = frozenset({"accepted", "wrong_answer"})
 #: Runner-side error categories this module introduces (the rest come from
 #: `groups.judge0_diagnostics`).
 CATEGORY_POLLING_DEADLINE = "polling_deadline"
+#: The request's shared grading deadline left too little to START a
+#: submission (U2a follow-up): refused before any POST, so no credit is spent.
+CATEGORY_GRADING_DEADLINE = "grading_deadline"
 CATEGORY_PROTOCOL_FAILURE = "protocol_failure"
 CATEGORY_INVALID_RESPONSE = "invalid_provider_response"
 

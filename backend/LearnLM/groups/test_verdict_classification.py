@@ -21,9 +21,13 @@ status-less verdict that became a Wrong Answer instead of being polled.
 
 These tests pin the fixed behaviour. Judge0 is never contacted: HTTP is
 replaced by fakes and the poller's sleep/clock are injected.
+
+U2a follow-up (section 4): SparkLM now submits with `wait=false` — the
+official host rejects `wait=true` with `400 {"error":"wait not allowed"}` —
+polls the returned token, and every Judge0 call of one grading request shares
+ONE wall-clock deadline instead of each hidden case getting its own.
 """
 
-import itertools
 import json
 import logging
 
@@ -35,6 +39,7 @@ from rest_framework.test import APIClient
 
 import groups.coding_views as coding_views
 from groups import execution_status as es
+from groups import grading_deadline
 from groups.models import (
     CodeSubmission, CodingPortal, Question, RecommendationLog, Topic,
     UserCodingProfile, UserTopicMastery,
@@ -196,24 +201,56 @@ def judge0_body(status_id, stdout="1", token=TOKEN):
             "time": "0.01", "memory": 64}
 
 
-class FakeProvider:
-    """Scripted POST/GET responses; records every request."""
+class FakeClock:
+    """Simulated time: advances only when the code sleeps or HTTP 'takes' time."""
 
-    def __init__(self, post, gets=()):
+    def __init__(self):
+        self.t = 0.0
+
+    def now(self):
+        return self.t
+
+    def sleep(self, seconds):
+        self.t += seconds
+
+
+class FakeProvider:
+    """Scripted POST/GET responses; records every request and its timeout."""
+
+    def __init__(self, post, gets=(), latency=0.1):
         self.post_script = post if isinstance(post, list) else [post]
         self.get_script = list(gets)
+        self.latency = latency
+        self.clock = None
         self.posts = []
+        self.post_payloads = []
+        self.post_timeouts = []
         self.gets = []
+        self.get_timeouts = []
+        self.headers_seen = []
+
+    def _tick(self):
+        if self.clock is not None:
+            self.clock.sleep(self.latency)
 
     def post(self, url, json=None, headers=None, timeout=None, **kwargs):
         self.posts.append(url)
+        self.post_payloads.append(json)
+        self.post_timeouts.append(timeout)
+        self.headers_seen.append(dict(headers or {}))
+        self._tick()
         item = self.post_script[min(len(self.posts) - 1, len(self.post_script) - 1)]
+        if callable(item) and not isinstance(item, FakeHTTPResponse):
+            item = item(url, json)
         if isinstance(item, Exception):
             raise item
         return item
 
     def get(self, url, headers=None, timeout=None, **kwargs):
         self.gets.append(url)
+        self.get_timeouts.append(timeout)
+        self.headers_seen.append(dict(headers or {}))
+        self._tick()
         if not self.get_script:
             raise AssertionError("unexpected extra poll")
         item = self.get_script.pop(0)
@@ -224,16 +261,27 @@ class FakeProvider:
 
 @pytest.fixture
 def provider(monkeypatch):
-    """Install a FakeProvider, an instant sleep and a fake clock."""
-    clock = itertools.count(0.0, 0.5)
-    monkeypatch.setattr(coding_views, "_poll_sleep", lambda s: None)
-    monkeypatch.setattr(coding_views, "_poll_clock", lambda: next(clock))
+    """Install a FakeProvider, an instant sleep and a simulated clock."""
+    clock = FakeClock()
+    monkeypatch.setattr(coding_views, "_poll_sleep", clock.sleep)
+    monkeypatch.setattr(grading_deadline, "_clock", clock.now)
 
     def install(fake):
+        fake.clock = clock
         monkeypatch.setattr(coding_views.requests, "post", fake.post)
         monkeypatch.setattr(coding_views.requests, "get", fake.get)
         return fake
+    install.clock = clock
     return install
+
+
+@pytest.fixture
+def budget(settings):
+    """Set the provider budget directly: request budget = N, reserve = 0."""
+    def _set(seconds, reserve=0.0):
+        settings.GRADING_REQUEST_BUDGET_SECONDS = seconds + reserve
+        settings.GRADING_RESPONSE_RESERVE_SECONDS = reserve
+    return _set
 
 
 def run_once():
@@ -313,16 +361,18 @@ def test_polling_deadline_is_a_provider_failure_never_wrong_answer(provider, mon
     assert len(fake.gets) == 4, "bounded: exactly POLL_MAX_ATTEMPTS polls"
 
 
-def test_wall_clock_deadline_bounds_polling(provider, monkeypatch):
-    monkeypatch.setattr(coding_views, "POLL_DEADLINE_SECONDS", 1.0)  # clock steps 0.5
+def test_wall_clock_deadline_bounds_polling(provider, budget):
+    budget(4.0)
     fake = provider(FakeProvider(
         FakeHTTPResponse(201, {"token": TOKEN}),
         gets=[FakeHTTPResponse(200, judge0_body(1)) for _ in range(50)]))
     result = run_once()
     assert result["judge0_category"] == es.CATEGORY_POLLING_DEADLINE
-    # The clock advances 0.5 per reading and the deadline is 1.0, so the
-    # wall-clock bound (not the attempt cap of 20) must stop it within 3 polls.
-    assert len(fake.gets) <= 3
+    assert es.classify_judge0(result).outcome == es.PROVIDER_UNAVAILABLE
+    # The shared deadline (4 s), not the attempt cap (20), stopped it — and
+    # simulated time never ran past it.
+    assert 1 <= len(fake.gets) < coding_views.POLL_MAX_ATTEMPTS
+    assert provider.clock.t <= 4.0
     assert len(fake.posts) == 1
 
 
@@ -453,6 +503,12 @@ PROVIDER_FAILURES = {
                  "judge0_detail": "", "judge0_retryable": True},
     "auth_403": {"error": "Judge0 not_subscribed", "judge0_category": "not_subscribed",
                  "judge0_detail": "", "judge0_retryable": False},
+    # U2a follow-up: the shared grading deadline, and the official host's
+    # refusal of `wait=true`, are provider conditions like any other.
+    "grading_deadline": {"error": "Judge0 grading deadline", "judge0_category": "grading_deadline",
+                         "judge0_detail": "", "judge0_retryable": True},
+    "wait_not_allowed_400": {"error": "Judge0 bad request", "judge0_category": "bad_request",
+                             "judge0_detail": "wait not allowed", "judge0_retryable": False},
 }
 
 
@@ -570,3 +626,251 @@ def test_a_provider_failure_on_a_later_case_discards_the_whole_grade(
     assert response.status_code == 503
     assert not CodeSubmission.objects.filter(user=user).exists()
     assert snapshot(user, question) == before
+
+
+# ═════════════════════════════════════════════════════════════
+# 4. U2a follow-up — asynchronous submission and ONE shared deadline
+# ═════════════════════════════════════════════════════════════
+#
+# The official Judge0 CE host answers `wait=true` with
+# `400 {"error":"wait not allowed"}`, so every submission SparkLM made with
+# it was refused before any code ran. The documented flow is: POST with
+# `wait=false`, receive `201 {"token": ...}`, GET that token until its status
+# is terminal. And every hidden case of one request now draws on a single
+# wall-clock budget, so N cases can no longer take N full deadlines.
+
+SENTINEL_KEY = "SENTINEL-JUDGE0-KEY-u2a-followup"
+
+
+def test_default_settings_leave_room_to_grade():
+    """Shipped defaults must be able to submit at all (budget > minimum)."""
+    assert grading_deadline.provider_budget_seconds() >= coding_views.MIN_SUBMIT_SECONDS
+
+
+def test_provider_budget_is_request_budget_minus_reserve(settings):
+    settings.GRADING_REQUEST_BUDGET_SECONDS = 40.0
+    settings.GRADING_RESPONSE_RESERVE_SECONDS = 15.0
+    assert grading_deadline.provider_budget_seconds() == 25.0
+
+
+@pytest.mark.parametrize("request_budget,reserve", [(10.0, 10.0), (5.0, 9.0), (0.0, 0.0)])
+def test_a_misconfigured_budget_fails_closed_never_unbounded(settings, request_budget, reserve):
+    settings.GRADING_REQUEST_BUDGET_SECONDS = request_budget
+    settings.GRADING_RESPONSE_RESERVE_SECONDS = reserve
+    assert grading_deadline.provider_budget_seconds() == 0.0
+
+
+def test_nested_scopes_share_one_deadline_and_are_released():
+    assert grading_deadline.current() is None
+    with grading_deadline.shared() as outer:
+        with grading_deadline.shared() as inner:
+            assert inner is outer, "a nested runner call must not get a fresh budget"
+        assert grading_deadline.current() is outer
+    assert grading_deadline.current() is None, "no deadline leaks past the request"
+
+
+def test_submission_uses_wait_false(provider):
+    fake = provider(FakeProvider(
+        FakeHTTPResponse(201, {"token": TOKEN}),
+        gets=[FakeHTTPResponse(200, judge0_body(3))]))
+    run_once()
+    assert len(fake.posts) == 1
+    assert "wait=false" in fake.posts[0]
+    assert "wait=true" not in fake.posts[0]
+    assert fake.post_payloads[0].get("wait") in (None, False)
+
+
+def test_a_201_token_only_response_is_normal_not_an_error(provider, caplog):
+    caplog.set_level(logging.WARNING)
+    fake = provider(FakeProvider(
+        FakeHTTPResponse(201, {"token": TOKEN}),
+        gets=[FakeHTTPResponse(200, judge0_body(3, stdout="7"))]))
+    result = run_once()
+    assert "error" not in result
+    assert result["status_id"] == 3 and result["stdout"] == "7"
+    assert fake.gets and all(TOKEN in url for url in fake.gets)
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+def _strict_official_host(url, payload):
+    """Behaves like the official host: `wait=true` is refused outright."""
+    if "wait=true" in url or (payload or {}).get("wait") is True:
+        return FakeHTTPResponse(400, payload={"error": "wait not allowed"})
+    return FakeHTTPResponse(201, {"token": TOKEN})
+
+
+def test_a_host_that_forbids_wait_accepts_sparklm_submissions(provider):
+    fake = provider(FakeProvider(
+        _strict_official_host, gets=[FakeHTTPResponse(200, judge0_body(3))]))
+    result = run_once()
+    assert "error" not in result, "SparkLM must not provoke `wait not allowed`"
+    assert result["status_id"] == 3
+    assert len(fake.posts) == 1
+
+
+def test_wait_not_allowed_is_a_provider_failure_never_a_verdict(provider):
+    fake = provider(FakeProvider(
+        FakeHTTPResponse(400, payload={"error": "wait not allowed"})))
+    result = run_once()
+    assert "error" in result
+    assert es.classify_judge0(result).outcome == es.PROVIDER_UNAVAILABLE
+    assert len(fake.posts) == 1 and fake.gets == []
+
+
+def test_no_submission_is_created_when_the_budget_cannot_fit_one(provider, budget):
+    budget(coding_views.MIN_SUBMIT_SECONDS - 1.0)
+    fake = provider(FakeProvider(FakeHTTPResponse(201, {"token": TOKEN})))
+    result = run_once()
+    assert fake.posts == [], "no credit is spent on a submission that cannot finish"
+    assert result["judge0_category"] == es.CATEGORY_GRADING_DEADLINE
+    assert es.classify_judge0(result).outcome == es.PROVIDER_UNAVAILABLE
+
+
+def test_http_timeouts_never_exceed_the_remaining_budget(provider, budget):
+    budget(4.0)
+    fake = provider(FakeProvider(
+        FakeHTTPResponse(201, {"token": TOKEN}),
+        gets=[FakeHTTPResponse(200, judge0_body(2)) for _ in range(50)]))
+    run_once()
+    assert fake.post_timeouts[0] <= 4.0, "the POST may not outlive the budget"
+    assert fake.get_timeouts and all(0 < t <= 4.0 for t in fake.get_timeouts)
+    assert provider.clock.t <= 4.0
+
+
+def test_an_overrunning_sleep_never_issues_a_zero_timeout_poll(provider, budget, monkeypatch):
+    """A real sleep can overrun; `requests` rejects timeout=0 with ValueError,
+    which must not be misread as a malformed body and retried."""
+    budget(4.0)
+    monkeypatch.setattr(coding_views, "_poll_sleep", lambda s: provider.clock.sleep(10.0))
+    fake = provider(FakeProvider(FakeHTTPResponse(201, {"token": TOKEN}),
+                                 gets=[FakeHTTPResponse(200, judge0_body(3))]))
+    result = run_once()
+    assert fake.gets == [], "no poll once the deadline has passed"
+    assert result["judge0_category"] == es.CATEGORY_POLLING_DEADLINE
+    assert es.classify_judge0(result).outcome == es.PROVIDER_UNAVAILABLE
+
+
+@pytest.mark.parametrize("bad_poll", [
+    FakeHTTPResponse(500, text="boom"),
+    FakeHTTPResponse(429, payload={"message": "Too many requests"}),
+    FakeHTTPResponse(200, bad_json=True),
+    requests_lib.exceptions.Timeout("t"),
+    requests_lib.exceptions.ConnectionError("c"),
+], ids=["5xx", "429", "bad_json", "timeout", "connection"])
+def test_transient_poll_failures_retry_the_same_token_never_resubmit(provider, bad_poll):
+    fake = provider(FakeProvider(
+        FakeHTTPResponse(201, {"token": TOKEN}),
+        gets=[bad_poll, bad_poll, FakeHTTPResponse(200, judge0_body(3))]))
+    result = run_once()
+    assert result["status_id"] == 3
+    assert len(fake.posts) == 1, "exactly one submission per execution"
+    assert len(fake.gets) == 3 and all(TOKEN in url for url in fake.gets)
+
+
+@pytest.mark.django_db
+def test_the_deadline_is_shared_across_hidden_cases(
+        provider, budget, user, question, mastery, router_log):
+    """
+    Three hidden cases, an 8 s budget, ~3 s per case: cases 1 and 2 spend it,
+    so case 3 is never submitted and the whole request fails closed.
+    """
+    budget(8.0)
+    question.hidden_test_cases = [{"stdin": str(n), "expected_output": "1"} for n in (1, 2, 3)]
+    question.save(update_fields=["hidden_test_cases"])
+
+    def slow_case(token):
+        return ([FakeHTTPResponse(200, judge0_body(1, token=token)) for _ in range(4)]
+                + [FakeHTTPResponse(200, judge0_body(3, token=token))])
+
+    fake = provider(FakeProvider(
+        [FakeHTTPResponse(201, {"token": "tok-a"}), FakeHTTPResponse(201, {"token": "tok-b"}),
+         FakeHTTPResponse(201, {"token": "tok-c"})],
+        gets=slow_case("tok-a") + slow_case("tok-b") + slow_case("tok-c")))
+    before = snapshot(user, question)
+
+    response = submit(user)
+
+    assert response.status_code == 503
+    assert len(fake.posts) == 2, "case 3 must not be submitted once the budget is spent"
+    assert provider.clock.t <= 8.0, "one budget for the request, not one per case"
+    assert not CodeSubmission.objects.filter(user=user).exists()
+    assert snapshot(user, question) == before
+    router_log.refresh_from_db()
+    assert router_log.actual_result_correct is None
+
+
+@pytest.mark.django_db
+def test_the_service_stops_calling_any_runner_after_the_deadline(
+        provider, budget, question):
+    """Defence in depth: even a runner that ignores deadlines is not called again."""
+    from groups.services import GradingService, GradingUnavailable
+
+    budget(8.0)
+    question.hidden_test_cases = [{"stdin": str(n), "expected_output": "1"} for n in (1, 2, 3)]
+    calls = []
+
+    def slow_runner(source_code, language, stdin=""):
+        calls.append(stdin)
+        provider.clock.sleep(5.0)
+        return verdict(3, stdout="1")
+
+    with pytest.raises(GradingUnavailable) as info:
+        GradingService(runner=slow_runner).grade(question, "python", "print(1)")
+    assert len(calls) == 2
+    assert info.value.category == es.CATEGORY_GRADING_DEADLINE
+    assert info.value.case_index == 3
+    assert info.value.outcome == es.PROVIDER_UNAVAILABLE
+    assert grading_deadline.current() is None
+
+
+@pytest.mark.django_db
+def test_a_fast_multi_case_suite_still_grades_within_the_budget(
+        provider, budget, user, question, mastery, router_log):
+    budget(8.0)
+    question.hidden_test_cases = [{"stdin": str(n), "expected_output": "1"} for n in (1, 2, 3)]
+    question.save(update_fields=["hidden_test_cases"])
+    fake = provider(FakeProvider(
+        FakeHTTPResponse(201, {"token": TOKEN}),
+        gets=[FakeHTTPResponse(200, judge0_body(3)) for _ in range(3)]))
+
+    response = submit(user)
+
+    assert response.status_code == 200
+    assert response.data["status"] == "accepted"
+    assert len(fake.posts) == 3 and len(fake.gets) == 3
+
+
+_KEY_SCENARIOS = {
+    "post_403": lambda: FakeProvider(FakeHTTPResponse(
+        403, payload={"message": "You are not subscribed to this API."})),
+    "post_connection": lambda: FakeProvider(
+        requests_lib.exceptions.ConnectionError("unreachable")),
+    "poll_401": lambda: FakeProvider(
+        FakeHTTPResponse(201, {"token": TOKEN}),
+        gets=[FakeHTTPResponse(401, payload={"message": "no"})] * 2),
+    "poll_exhausted": lambda: FakeProvider(
+        FakeHTTPResponse(201, {"token": TOKEN}),
+        gets=[FakeHTTPResponse(200, judge0_body(2)) for _ in range(50)]),
+}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("name", sorted(_KEY_SCENARIOS))
+def test_the_api_key_never_reaches_logs_errors_or_responses(
+        name, provider, user, question, mastery, monkeypatch, caplog):
+    monkeypatch.setattr(coding_views, "JUDGE0_KEY", SENTINEL_KEY)
+    caplog.set_level(logging.DEBUG)
+    fake = provider(_KEY_SCENARIOS[name]())
+
+    direct = run_once()
+    response = submit(user)
+
+    # The key WAS used — the scenario really exercised the authenticated path.
+    assert any(h.get("X-RapidAPI-Key") == SENTINEL_KEY for h in fake.headers_seen)
+    assert SENTINEL_KEY not in json.dumps(direct)
+    assert response.status_code == 503
+    assert SENTINEL_KEY not in json.dumps(response.data)
+    for record in caplog.records:
+        assert SENTINEL_KEY not in record.getMessage()
+        assert SENTINEL_KEY not in repr(record.args)
+        assert SENTINEL_KEY not in (record.exc_text or "")

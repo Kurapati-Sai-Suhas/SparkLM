@@ -792,6 +792,23 @@ from datetime import timedelta
 # 0 disables the middleware entirely (logged loudly at boot).
 ADMISSION_LIMIT = int(os.getenv("ADMISSION_LIMIT", "12"))
 
+# ── Shared grading deadline (U2a follow-up) ──────────────────────────────
+#
+# Every Judge0 call of one grading request (all hidden cases: submissions
+# AND token polls) shares ONE wall-clock budget of
+#
+#     GRADING_REQUEST_BUDGET_SECONDS - GRADING_RESPONSE_RESERVE_SECONDS
+#
+# The reserve covers what a submit still does after grading: the
+# learner-state transaction, the coach webhook (requests timeout=10),
+# serialization and delivery. Defaults: 40 - 15 = 25 s of Judge0 work.
+#
+# ⚠ Chosen, not measured. Daphne runs with no --http-timeout (none applies),
+# the Render proxy timeout is UNKNOWN, and no real Judge0 latency has been
+# observable (the key returns 403). See groups/grading_deadline.py.
+GRADING_REQUEST_BUDGET_SECONDS = float(os.getenv("GRADING_REQUEST_BUDGET_SECONDS", "40"))
+GRADING_RESPONSE_RESERVE_SECONDS = float(os.getenv("GRADING_RESPONSE_RESERVE_SECONDS", "15"))
+
 SIMPLE_JWT = {
     'ACCESS_TOKEN_LIFETIME': timedelta(minutes=60),
     'REFRESH_TOKEN_LIFETIME': timedelta(days=1),

@@ -19,8 +19,8 @@ from rest_framework.permissions import IsAuthenticated
 from common import languages
 from common.throttling import ClientIPScopedRateThrottle
 from groups import (
-    deliverability, execution_contract, execution_status, judge0_diagnostics,
-    language_readiness,
+    deliverability, execution_contract, execution_status, grading_deadline,
+    judge0_diagnostics, language_readiness,
 )
 
 # Import Models
@@ -345,12 +345,14 @@ def _run_on_judge0(source_code: str, language: str, stdin: str = "") -> dict:
     if not language_id:
         return {"error": f"Unsupported language '{language}'. Use: {list(LANGUAGE_IDS.keys())}"}
 
+    # No `wait` here and `wait=false` in the URL (U2a follow-up): the official
+    # host refuses `wait=true` with `400 {"error":"wait not allowed"}`, so a
+    # waited submission never ran at all. Create, then poll the token.
     payload = {
         "source_code":    base64.b64encode(source_code.encode()).decode(),
         "language_id":    language_id,
         "stdin":          base64.b64encode(stdin.encode()).decode() if stdin else "",
         "base64_encoded": True,
-        "wait":           True,
     }
     # Opt-in only, empty unless an operator configures it (M2 P2.6). Judge0
     # rejects submissions exceeding its server-side max_cpu_time_limit, and
@@ -365,58 +367,77 @@ def _run_on_judge0(source_code: str, language: str, stdin: str = "") -> dict:
         "X-RapidAPI-Host": JUDGE0_HOST,
     }
 
-    try:
-        res = requests.post(
-            f"{JUDGE0_BASE}/submissions?base64_encoded=true&wait=true",
-            json=payload, headers=headers, timeout=15
-        )
-        res.raise_for_status()
-        data = res.json()
-    except requests.RequestException as exc:
-        # Classified rather than collapsed (M10). `error` keeps its exact
-        # meaning for the two existing readers — GradingService and
-        # OracleService both raise on its presence — and the diagnosis is
-        # ADDED alongside it, so an operator gets a remedy instead of a
-        # status code and four milestones do not repeat the mistake of
-        # inferring "quota" from a 403.
-        return _judge0_transport_error(exc)
-    except ValueError:
-        # A 2xx whose body is not JSON. Used to escape as an unhandled
-        # exception (a 500); it is the provider misbehaving (U2a).
-        return _judge0_error(execution_status.CATEGORY_INVALID_RESPONSE,
-                             "submission response is not JSON", retryable=True)
+    # Every call draws on the request's ONE shared deadline (U2a follow-up):
+    # inside GradingService.grade this is the deadline of the whole suite;
+    # called on its own (Run Code, the oracle command) it opens one for this
+    # call only. See groups/grading_deadline.py.
+    with grading_deadline.shared() as deadline:
+        if deadline.remaining() < MIN_SUBMIT_SECONDS:
+            # Refused BEFORE the POST: a submission that cannot finish inside
+            # the budget would spend a credit and still end in a 503.
+            return _judge0_error(
+                execution_status.CATEGORY_GRADING_DEADLINE,
+                "grading deadline reached before submission", retryable=True)
+        try:
+            res = requests.post(
+                f"{JUDGE0_BASE}/submissions?base64_encoded=true&wait=false",
+                json=payload, headers=headers,
+                timeout=min(POST_TIMEOUT_SECONDS, deadline.remaining()),
+            )
+            res.raise_for_status()
+            data = res.json()
+        except requests.RequestException as exc:
+            # Classified rather than collapsed (M10). `error` keeps its exact
+            # meaning for the two existing readers — GradingService and
+            # OracleService both raise on its presence — and the diagnosis is
+            # ADDED alongside it, so an operator gets a remedy instead of a
+            # status code and four milestones do not repeat the mistake of
+            # inferring "quota" from a 403.
+            return _judge0_transport_error(exc)
+        except ValueError:
+            # A 2xx whose body is not JSON. Used to escape as an unhandled
+            # exception (a 500); it is the provider misbehaving (U2a).
+            return _judge0_error(execution_status.CATEGORY_INVALID_RESPONSE,
+                                 "submission response is not JSON", retryable=True)
 
-    if not isinstance(data, dict):
-        return _judge0_error(execution_status.CATEGORY_INVALID_RESPONSE,
-                             "submission response is not an object", retryable=True)
+        if not isinstance(data, dict):
+            return _judge0_error(execution_status.CATEGORY_INVALID_RESPONSE,
+                                 "submission response is not an object", retryable=True)
 
-    status_id = _status_id_of(data)
-    if status_id is not None and status_id not in execution_status.JUDGE0_PENDING_IDS:
-        return _decoded_verdict(data)
+        # A create response that already carries a terminal status (a host
+        # with wait enabled, or a cached result) needs no poll.
+        status_id = _status_id_of(data)
+        if status_id is not None and status_id not in execution_status.JUDGE0_PENDING_IDS:
+            return _decoded_verdict(data)
 
-    # Not finished yet (U2a). Judge0's documented create response is
-    # `201 {"token": ...}` — "On an official Judge0 [wait] is not enabled" —
-    # and a waited request can also come back In Queue / Processing. Either
-    # way the submission EXISTS: poll it by its token. Never submit again.
-    token = data.get("token")
-    if isinstance(token, str) and token:
-        return _poll_judge0(token, headers)
-    return _judge0_error(
-        execution_status.CATEGORY_PROTOCOL_FAILURE,
-        "submission accepted without a token or a terminal status",
-        retryable=False)
+        # The normal case: `201 {"token": ...}`, or a body still In Queue /
+        # Processing. Either way the submission EXISTS: poll it by its token.
+        # Never submit again.
+        token = data.get("token")
+        if isinstance(token, str) and token:
+            return _poll_judge0(token, headers, deadline)
+        return _judge0_error(
+            execution_status.CATEGORY_PROTOCOL_FAILURE,
+            "submission accepted without a token or a terminal status",
+            retryable=False)
 
 
-#: Bounded polling of one submission token (U2a). Both limits apply: the
-#: attempt count bounds the request volume, the wall-clock deadline bounds the
+#: Request timeouts for ONE HTTP call; each is further capped by what is left
+#: of the shared grading deadline (U2a follow-up).
+POST_TIMEOUT_SECONDS = 15.0
+POLL_REQUEST_TIMEOUT_SECONDS = 10.0
+#: The least budget worth starting a submission with: one POST and at least
+#: one poll. Below it the submission is refused rather than created.
+MIN_SUBMIT_SECONDS = 3.0
+#: Bounded polling of one submission token (U2a). Two limits apply: the
+#: attempt count bounds the request volume, the shared deadline bounds the
 #: learner's wait. Exhausting either is a provider failure, never a verdict.
 POLL_MAX_ATTEMPTS = 20
 POLL_INTERVAL_SECONDS = 0.5
-POLL_DEADLINE_SECONDS = 20.0
 _POLL_FIELDS = "token,stdout,stderr,compile_output,status,time,memory"
-#: Test seams: polling never really sleeps in tests.
+#: Test seam: polling never really sleeps in tests (the clock is
+#: grading_deadline._clock).
 _poll_sleep = time.sleep
-_poll_clock = time.monotonic
 #: HTTP statuses where polling the same token again cannot help.
 _POLL_FATAL_HTTP = frozenset({400, 401, 403, 404, 422})
 
@@ -478,25 +499,37 @@ def _judge0_transport_error(exc):
     }
 
 
-def _poll_judge0(token, headers):
+def _poll_judge0(token, headers, deadline):
     """
     GET the SAME submission until it reaches a terminal status (U2a).
 
     Exactly one poller per execution: this loop is the only reader of the
     token and it never issues a POST. Timeouts, 5xx/429, malformed JSON and
     status-less bodies are retried within the budget; an auth/not-found reply
-    stops at once. On exhaustion the caller receives a provider error.
+    stops at once. The budget is the request's shared `deadline`: a poll is
+    started only if a whole interval is left, and its HTTP timeout never
+    exceeds what remains. On exhaustion the caller receives a provider error.
     """
     url = (f"{JUDGE0_BASE}/submissions/{token}"
            f"?base64_encoded=true&fields={_POLL_FIELDS}")
-    deadline = _poll_clock() + POLL_DEADLINE_SECONDS
     last_problem = "still queued or processing"
     attempts = 0
-    while attempts < POLL_MAX_ATTEMPTS and _poll_clock() < deadline:
+    while attempts < POLL_MAX_ATTEMPTS:
+        if deadline.remaining() <= POLL_INTERVAL_SECONDS:
+            last_problem = f"grading deadline reached ({last_problem})"
+            break
         _poll_sleep(POLL_INTERVAL_SECONDS)
+        left = deadline.remaining()
+        if left <= 0:
+            # A sleep that overran: a zero timeout is a ValueError in
+            # requests, which must not be mistaken for a malformed body.
+            last_problem = f"grading deadline reached ({last_problem})"
+            break
         attempts += 1
         try:
-            res = requests.get(url, headers=headers, timeout=10)
+            res = requests.get(
+                url, headers=headers,
+                timeout=min(POLL_REQUEST_TIMEOUT_SECONDS, left))
             res.raise_for_status()
             data = res.json()
         except requests.Timeout:

@@ -40,7 +40,7 @@ from .engines.elo_engine import EloEngine
 from .engines.hlr_engine import HLREngine
 # U2a: on its own line, two lines away from the agentic_coach import, so this
 # branch and the U1 coach fix (which edits that import) merge without conflict.
-from groups import execution_status
+from groups import execution_status, grading_deadline
 from .hybrid_router import GDCPEngine, HierarchicalEngine, IRTEngine
 from .models import (
     CodeSubmission, Question, RecommendationLog, Topic,
@@ -397,6 +397,13 @@ class GradingService:
         self._runner = runner
 
     def grade(self, question, language, raw_code):
+        # ONE deadline for the whole suite (U2a follow-up): every runner call
+        # below — each case's submission and its polls — draws on it, so N
+        # hidden cases can no longer take N full budgets.
+        with grading_deadline.shared() as deadline:
+            return self._grade_within(question, language, raw_code, deadline)
+
+    def _grade_within(self, question, language, raw_code, deadline):
         executable_code, stored_code = self._build_executable(question, language, raw_code)
 
         passed = 0
@@ -411,6 +418,17 @@ class GradingService:
             if problem:
                 raise ExecutionContractError(
                     f"question {question.pk} test case {i + 1}: {problem}")
+
+            # Checked here as well as in the runner: a runner that ignores the
+            # deadline (an injected one, a future one) is still never called
+            # once it has passed. A partly graded suite supports no verdict.
+            if deadline.expired():
+                raise GradingUnavailable(
+                    f"grading deadline reached before hidden case {i + 1} "
+                    f"of {len(test_cases)}",
+                    outcome=execution_status.PROVIDER_UNAVAILABLE,
+                    category=execution_status.CATEGORY_GRADING_DEADLINE,
+                    case_index=i + 1)
 
             verdict = self._runner(
                 executable_code, language,

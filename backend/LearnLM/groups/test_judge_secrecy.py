@@ -21,8 +21,8 @@ expected output of a problem, from documented API responses, with no exploit.
 the leak: "Grading data never leaves the server."
 
 The detail still exists server-side. `ProgressionService` reads timings out of
-it and stores the whole structure on `AgenticCoachLog.error_logs`. It simply
-stops being serialised to the client.
+it. It simply stops being serialised to the client — and, since U1, it is no
+longer forwarded to the coach webhook either (`test_coach_webhook_privacy.py`).
 
 These tests assert on the SERIALISED response body, not on the view's return
 value, because that is what an attacker actually receives.
@@ -218,9 +218,8 @@ def test_the_grading_detail_is_still_available_to_the_server(
     user, question, monkeypatch
 ):
     """
-    The detail was not deleted, only unpublished — timings are read from it
-    and it is stored for the coach. A "fix" that stopped producing it would
-    silently break execution_time_ms and the coach's error logs.
+    The detail was not deleted, only unpublished — timings are read from it.
+    A "fix" that stopped producing it would silently break execution_time_ms.
     """
     from groups.services import GradingService
 

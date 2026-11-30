@@ -199,6 +199,13 @@ the number of questions. Measured on the production bank (2026-10-01):
   questions the remediation commands refuse by name); write commands do.
 - Its categories describe the next allowed operation, not a promise that the
   operation will succeed.
+- Its per-language states (QP-L1) are a classification, not a
+  certification. Trust stays per language: a state past `TRUST_PENDING`
+  exists only in the question's own `verified_language`. Integrating them
+  into the release candidate changed no serving or trust behaviour; this is
+  proven by `test_qpl1_serving_equivalence` against a baseline taken before
+  the integration. See `LANGUAGE_PIPELINE.md` §9 (and GR-90, GR-91 and GR-94
+  there).
 
 ## 10. Baseline (production, 2026-10-01)
 

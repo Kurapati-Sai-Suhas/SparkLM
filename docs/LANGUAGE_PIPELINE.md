@@ -105,6 +105,12 @@ reported with `TRUST_INVARIANT_BROKEN`, never inherited.
 
 ## 4. C and C++
 
+> **Previous contract (GR-90).** This section, and every C/C++ state QP-L1
+> reports, models the whole-program contract that is deployed today. The
+> approved C/C++ function-binding contract (2026-10-14) is not modelled here,
+> so a C/C++ signature that disagrees with the declared one is not detected.
+> See §9.
+
 The learner writes a complete program; nothing wraps, binds or renders. So
 the checks are:
 - **The starter must link.** A stored starter must define `main`. With no stored
@@ -213,3 +219,54 @@ The main moves:
   so it is no longer a pure B repair.
 
 These numbers are evidence of the day, not targets.
+
+## 9. Integration into the release candidate (QP-L1i, 2026-12-01)
+
+QP-L1 was cherry-picked onto the release candidate (`2759499`) on branch
+`qp/l1-integration`. Before the cherry-pick, a 66-question fixture bank was
+observed through the serving and trust seams and frozen into
+`groups/qpl1_serving_baseline.json`. After it,
+`groups/test_qpl1_serving_equivalence.py` shows these are unchanged:
+- the servable set, candidate set and selection at 50 Elo targets;
+- the undeliverable set and its causes;
+- Python readiness;
+- `adaptive_eligible_for` in all five languages and their aliases;
+- status, trust state and the trust summary.
+
+What that does and does not establish:
+
+- **Readiness is not certification.** A language state says whether a
+  starter and a suite fit that language's harness. It says nothing about
+  whether the answer key is right. "0 UNKNOWN" means every cell is
+  *classified*. It does not mean any cell is *certified*. With the bank's
+  real evidence, no fixture is `ADAPTIVE_ELIGIBLE` in any language.
+- **Trust is language-specific; there is no cross-language certification.**
+  Under synthetic evidence that satisfies every rung in every language, a
+  Python-verified question reaches `ADAPTIVE_ELIGIBLE` in Python only. Every
+  other language stops at `TRUST_PENDING`. C and C++ do not share trust
+  either.
+- **Readiness is reported, not enforced (GR-91).** Serving still filters on
+  deliverability alone. A question whose Java starter cannot compile stays
+  servable. When the trust predicate and readiness disagree, the report adds
+  `TRUST_INVARIANT_BROKEN`; it changes neither trust nor serving.
+- **The C/C++ states reflect the previous contract (GR-90).** See §4. The
+  disagreement is pinned by a strict expected-failure test, so reconciling
+  the contracts must update it deliberately.
+- **Local compiler parity is not Judge0 evidence.** `test_language_parity`
+  runs the templates under this machine's Node, JDK 21, gcc and g++. Judge0
+  CE 1.14.0 runs Java 13, Node 12 and GCC 9.2, so a local pass shows the
+  contract is modelled correctly, not that Judge0 agrees. The only Oracle
+  remains Judge0 (see §7).
+- **What did change, and is advisory only.** Java and JavaScript cells that
+  were UNKNOWN are now decided. The question payload's `languages.ready`
+  list can lose a Java or JavaScript entry that QP-L1 proves `NOT_READY`.
+  That field is reported, never enforced, and the SPA does not read it. The
+  `question_readiness` census, `v2_migration_worklist` and
+  `reseed_questions`' template check read the same verdicts, so their
+  Java/JavaScript output changes too. None of them is a serving path.
+- **An unknown contract version is not a named state (GR-94).** A row
+  declaring a version no harness knows makes every readiness engine raise.
+  That includes the release candidate's own. The census counts such a row
+  as an assessment error. This is pinned by a strict expected-failure test.
+- **The baseline in §8 is the QP-L1 production census of 2026-10-02.** It
+  was not re-run during integration.

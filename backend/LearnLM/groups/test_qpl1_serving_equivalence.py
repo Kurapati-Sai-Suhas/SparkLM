@@ -44,11 +44,14 @@ import json
 import os
 import pathlib
 import subprocess
+from dataclasses import replace
 
 import pytest
 
 from common import languages
 from groups import coding_views, deliverability, language_readiness
+from groups import execution_contract, provenance
+from groups import question_readiness as qr
 from groups.models import CodingPortal, Question, Topic, UserCodingProfile
 
 BASELINE = pathlib.Path(__file__).with_name("qpl1_serving_baseline.json")
@@ -671,3 +674,434 @@ def test_the_bank_has_servable_and_unservable_rows():
     baseline = load_baseline()
     flags = {row["servable"] for row in baseline["fixtures"].values()}
     assert flags == {True, False}
+
+
+# ═════════════════════════════════════════════════════════════
+# QP-L1 behaviour on the same bank (added after the cherry-pick)
+#
+# Four different things, kept apart on purpose:
+#   deliverability  can the platform grade it at all (serving, above);
+#   readiness       does a language's starter and suite fit its harness;
+#   trust           Question.adaptive_eligible_for(language);
+#   certification   none of the above, and nothing here claims it.
+# ═════════════════════════════════════════════════════════════
+
+#: The rows declaring a contract version no harness knows. Every readiness
+#: engine raises on them — the release candidate's too — so the census
+#: counts them as assessment ERRORS rather than naming a state (GR-94).
+UNKNOWN_CONTRACT_FIXTURES = ("py_unknown_contract_plain",
+                             "py_unknown_contract_tree")
+NON_PYTHON = tuple(lang for lang in LANGS if lang != "python")
+
+
+@pytest.fixture
+def bank(db):
+    _topic, rows = build_bank()
+    return rows
+
+
+def plain_context(bank):
+    return qr.BankContext.load(question_ids=[q.pk for q in bank.values()])
+
+
+def full_evidence_context(bank):
+    """
+    The real context plus, for EVERY language of every fixture: an APPROVED
+    reference, a SUCCESS Oracle execution of it on every case whose output
+    equals the stored answer, and a passing quality approval.
+
+    Synthetic and deliberately generous. With every evidence rung satisfied
+    in every language, the trust predicate is the only gate left, so a
+    language reaching TRUST_VERIFIED or ADAPTIVE_ELIGIBLE without being the
+    verified language could only be cross-language inheritance.
+    """
+    reference_ids, references, runs, approvals, successes = {}, {}, {}, {}, {}
+    next_id = 880001
+    for question in bank.values():
+        cases = question.hidden_test_cases
+        if not isinstance(cases, list):
+            continue
+        for lang in LANGS:
+            reference_ids.setdefault(question.pk, {})[lang] = next_id
+            references.setdefault(question.pk, []).append(lang)
+            for case in cases:
+                if not isinstance(case, dict):
+                    continue
+                runs.setdefault(question.pk, []).append(qr.OracleRun(
+                    lang, next_id,
+                    provenance.case_identity(str(case.get("stdin", ""))),
+                    "SUCCESS", str(case.get("expected_output", ""))))
+                successes[question.pk] = successes.get(question.pk, 0) + 1
+            approvals.setdefault(question.pk, []).append(qr.Approval(
+                quality_passed=True, promoted=True, language=lang))
+            next_id += 1
+    return replace(plain_context(bank), reference_ids=reference_ids,
+                   references={k: tuple(sorted(v))
+                               for k, v in references.items()},
+                   oracle_runs=runs, approvals=approvals,
+                   oracle_success=successes)
+
+
+def states(question, context):
+    """{language: LanguageReadiness} from the QP-L1 report."""
+    report = qr.assess(question, context)
+    return {row.language: row for row in report.language_readiness}
+
+
+def codes(row):
+    return [blocker.code for blocker in row.blockers]
+
+
+# ── 0 UNKNOWN, and only UNKNOWN was decided ─────────────────────────────
+
+def test_no_language_state_is_unknown():
+    assert "UNKNOWN" not in qr.LANGUAGE_STATES
+    assert language_readiness.UNKNOWN not in qr.LANGUAGE_STATES
+
+
+@pytest.mark.django_db
+def test_every_fixture_gets_a_decided_verdict_and_a_named_state(bank):
+    context = plain_context(bank)
+    for title, question in bank.items():
+        if title in UNKNOWN_CONTRACT_FIXTURES:
+            continue
+        for lang in LANGS:
+            verdict = language_readiness.assess(question, lang).verdict
+            assert verdict in (language_readiness.READY,
+                               language_readiness.NOT_READY), (title, lang)
+        for lang, row in states(question, context).items():
+            assert row.verdict != language_readiness.UNKNOWN, (title, lang)
+            assert row.state in qr.LANGUAGE_STATES, (title, lang)
+            if row.state != qr.LANGUAGE_ADAPTIVE_ELIGIBLE:
+                assert row.blockers and row.blockers[0].code, (title, lang)
+
+
+@pytest.mark.django_db
+def test_qpl1_only_decides_what_the_release_candidate_left_unknown(bank):
+    """
+    Against the informational record taken on 2759499: Python, C and C++
+    are untouched; a Java or JavaScript verdict the candidate had DECIDED is
+    unchanged, cause and all; only UNKNOWN moved, and nothing is UNKNOWN now.
+    """
+    baseline = load_baseline()["informational"]
+    moved = 0
+    for title, question in bank.items():
+        for lang in LANGS:
+            before = baseline[title]["language_readiness"][lang]
+            now = _readiness(lambda q=question, k=lang:
+                             language_readiness.assess(q, k))
+            if lang not in ("java", "javascript") or "raises" in before:
+                assert now == before, (title, lang)
+            elif before["verdict"] != language_readiness.UNKNOWN:
+                assert (now["verdict"], now["cause"]) == (
+                    before["verdict"], before["cause"]), (title, lang)
+            else:
+                assert now["verdict"] != language_readiness.UNKNOWN
+                moved += 1
+    # 28 Java + 24 JavaScript cells were UNKNOWN on the candidate.
+    assert moved == 52
+
+
+@pytest.mark.django_db
+def test_the_advisory_languages_field_only_loses_what_qpl1_proved_broken(
+        bank):
+    """
+    `languages.ready` in the question payload is advisory (P2.35: reported,
+    never enforced; the SPA does not read it). It may lose a Java or
+    JavaScript entry QP-L1 now proves NOT_READY — never anything else.
+    """
+    baseline = load_baseline()["informational"]
+    for title, question in bank.items():
+        before = baseline[title]["payload_languages"]
+        now = _payload_languages(question)
+        if "raises" in before:
+            assert now == before, title
+            continue
+        lost = set(before["ready"]) - set(now["ready"])
+        assert set(now["ready"]) <= set(before["ready"]), title
+        assert lost <= {"java", "javascript"}, title
+        for lang in lost:
+            assert lang in now["blocked"], (title, lang)
+        for lang in ("python", "c", "cpp"):
+            assert now["blocked"].get(lang) == before["blocked"].get(lang)
+
+
+# ── The five-language negative matrix ───────────────────────────────────
+
+#: (fixture, language, state, first blocker code, dimension). Read from the
+#: report with the bank's real (empty) evidence context.
+NEGATIVE_MATRIX = [
+    # JavaScript
+    ("py_v3_contract_all_five", "javascript", "NOT_SUPPORTED",
+     "CONTRACT_PYTHON_ONLY", "malformed contract"),
+    ("non_text_case_all_five", "javascript", "INPUT_BINDING_INVALID",
+     "NON_TEXT_CASE", "malformed contract"),
+    ("js_static_only_method", "javascript", "CONTRACT_INVALID",
+     "JS_NO_PROTOTYPE_METHOD", "starter shape"),
+    ("js_unclosed_class", "javascript", "CONTRACT_INVALID",
+     "JS_UNPARSEABLE", "starter shape"),
+    ("js_solution_not_a_constructor", "javascript", "CONTRACT_INVALID",
+     "JS_NO_SOLUTION_CONSTRUCTOR", "starter shape"),
+    ("js_no_solution_name", "javascript", "CONTRACT_INVALID",
+     "NO_SOLUTION_CLASS", "starter shape"),
+    ("js_arity_disagrees", "javascript", "CONTRACT_INVALID",
+     "SIGNATURE_DISAGREES", "signature mismatch"),
+    ("js_first_method_is_not_graded", "javascript", "CONTRACT_INVALID",
+     "SIGNATURE_DISAGREES", "signature mismatch"),
+    ("js_unsafe_integer_case", "javascript", "INPUT_BINDING_INVALID",
+     "INPUT_MISBINDS", "unbindable input"),
+    ("python_bool_answer_form_all_five", "javascript", "OUTPUT_INVALID",
+     "INTENT_UNESTABLISHED", "output contract"),
+    ("js_structure_declared_only_in_python", "javascript",
+     "CONTRACT_INVALID", "STRUCTURAL_UNDELIVERABLE", "structural"),
+    # Java
+    ("py_v3_contract_all_five", "java", "NOT_SUPPORTED",
+     "CONTRACT_PYTHON_ONLY", "malformed contract"),
+    ("non_text_case_all_five", "java", "INPUT_BINDING_INVALID",
+     "NON_TEXT_CASE", "malformed contract"),
+    ("java_literal_backslash_n", "java", "CONTRACT_INVALID",
+     "JAVA_UNPARSEABLE", "malformed contract"),
+    ("java_public_solution_class", "java", "CONTRACT_INVALID",
+     "JAVA_PUBLIC_SOLUTION_CLASS", "starter shape"),
+    ("java_abstract_solution", "java", "CONTRACT_INVALID",
+     "JAVA_NOT_INSTANTIABLE", "starter shape"),
+    ("java_two_public_methods", "java", "CONTRACT_INVALID",
+     "JAVA_AMBIGUOUS_PUBLIC_METHODS", "starter shape"),
+    ("java_unresolved_parameter_type", "java", "CONTRACT_INVALID",
+     "JAVA_TYPE_UNRESOLVED", "starter shape"),
+    ("java_arity_disagrees", "java", "CONTRACT_INVALID",
+     "SIGNATURE_DISAGREES", "signature mismatch"),
+    ("java_parameter_type_disagrees", "java", "CONTRACT_INVALID",
+     "SIGNATURE_DISAGREES", "signature mismatch"),
+    ("java_unbindable_long_v1", "java", "CONTRACT_INVALID",
+     "JAVA_PARAMETER_UNBINDABLE", "unbindable parameter"),
+    ("java_generic_method", "java", "CONTRACT_INVALID",
+     "JAVA_PARAMETER_UNBINDABLE", "unbindable parameter"),
+    ("java_int_overflow_case", "java", "INPUT_BINDING_INVALID",
+     "INPUT_THROWS", "unbindable input"),
+    ("java_return_unrenderable_v1", "java", "CONTRACT_INVALID",
+     "JAVA_RETURN_UNRENDERABLE", "output contract"),
+    ("python_bool_answer_form_all_five", "java", "OUTPUT_INVALID",
+     "INTENT_UNESTABLISHED", "output contract"),
+    ("java_treenode_v1", "java", "CONTRACT_INVALID",
+     "STRUCTURAL_UNDELIVERABLE", "structural"),
+    # C and C++ — the whole-program contract QP-L1 models (GR-90)
+    ("py_v3_contract_all_five", "c", "NOT_SUPPORTED",
+     "CONTRACT_PYTHON_ONLY", "malformed contract"),
+    ("py_v3_contract_all_five", "cpp", "NOT_SUPPORTED",
+     "CONTRACT_PYTHON_ONLY", "malformed contract"),
+    ("non_text_case_all_five", "c", "INPUT_BINDING_INVALID",
+     "NON_TEXT_CASE", "malformed contract"),
+    ("non_text_case_all_five", "cpp", "INPUT_BINDING_INVALID",
+     "NON_TEXT_CASE", "malformed contract"),
+    ("c_no_main", "c", "CONTRACT_INVALID", "NO_ENTRY_POINT",
+     "starter shape"),
+    ("cpp_no_main", "cpp", "CONTRACT_INVALID", "NO_ENTRY_POINT",
+     "starter shape"),
+    ("c_inconsistent_stdin_shape", "c", "INPUT_BINDING_INVALID",
+     "INCONSISTENT_STDIN_SHAPE", "unbindable input"),
+    ("c_inconsistent_stdin_shape", "cpp", "INPUT_BINDING_INVALID",
+     "INCONSISTENT_STDIN_SHAPE", "unbindable input"),
+    ("cpp_inconsistent_answer_form", "c", "OUTPUT_INVALID",
+     "INCONSISTENT_ANSWER_FORM", "output contract"),
+    ("cpp_inconsistent_answer_form", "cpp", "OUTPUT_INVALID",
+     "INCONSISTENT_ANSWER_FORM", "output contract"),
+    ("py_structural_type_tree_v1", "c", "CONTRACT_INVALID",
+     "STRUCTURAL_UNDELIVERABLE", "structural"),
+    ("py_structural_type_tree_v1", "cpp", "CONTRACT_INVALID",
+     "STRUCTURAL_UNDELIVERABLE", "structural"),
+]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "title,lang,state,code,dimension", NEGATIVE_MATRIX,
+    ids=[f"{lang}-{title}" for title, lang, *_rest in NEGATIVE_MATRIX])
+def test_a_defined_failure_returns_its_named_state(bank, title, lang, state,
+                                                   code, dimension):
+    row = states(bank[title], plain_context(bank))[lang]
+    assert (row.state, codes(row)[0]) == (state, code), dimension
+    assert not bank[title].adaptive_eligible_for(lang)
+
+
+def test_the_matrix_covers_every_dimension_in_every_non_python_language():
+    required = {"malformed contract", "starter shape", "unbindable input",
+                "output contract"}
+    for lang in NON_PYTHON:
+        dimensions = {d for _t, k, _s, _c, d in NEGATIVE_MATRIX if k == lang}
+        assert required <= dimensions, lang
+    for lang in ("java", "javascript"):
+        assert "signature mismatch" in {d for _t, k, _s, _c, d
+                                        in NEGATIVE_MATRIX if k == lang}
+
+
+@pytest.mark.django_db
+@pytest.mark.xfail(strict=True, reason=(
+    "GR-90: QP-L1 classifies C/C++ under the previous whole-program "
+    "contract, which has no function signature to compare. Under the "
+    "approved function-binding contract this is a named failure; QP-L1 "
+    "reports REFERENCE_MISSING. Not fixed here (D-core reconciliation)."))
+@pytest.mark.parametrize("lang", ["c", "cpp"])
+def test_a_c_or_cpp_signature_disagreement_is_named(bank, lang):
+    row = states(bank["cpp_function_signature_disagrees_gr90"],
+                 plain_context(bank))[lang]
+    assert row.state == "CONTRACT_INVALID"
+
+
+@pytest.mark.django_db
+@pytest.mark.xfail(strict=True,
+                   raises=execution_contract.UnknownExecutionContract,
+                   reason=("GR-94: a row declaring an unknown contract "
+                           "version is an assessment ERROR in every "
+                           "readiness engine (pre-existing on the release "
+                           "candidate), not a named state"))
+@pytest.mark.parametrize("title", UNKNOWN_CONTRACT_FIXTURES)
+def test_an_unknown_contract_version_gets_a_named_state(bank, title):
+    for row in states(bank[title], plain_context(bank)).values():
+        assert row.state in qr.LANGUAGE_STATES
+
+
+# ── Trust is per language: no inheritance ──────────────────────────────
+
+@pytest.mark.django_db
+def test_a_python_verified_question_is_never_adaptive_eligible_elsewhere(
+        bank):
+    """
+    Every evidence rung satisfied in every language; trusted in Python.
+    Python reaches ADAPTIVE_ELIGIBLE; every other language stops at
+    TRUST_PENDING, whatever its own evidence says.
+    """
+    question = bank["trust_python_verified_published"]
+    rows = states(question, full_evidence_context(bank))
+    assert rows["python"].state == qr.LANGUAGE_ADAPTIVE_ELIGIBLE
+    assert rows["python"].blockers == ()
+    for lang in NON_PYTHON:
+        assert rows[lang].state == qr.TRUST_PENDING, lang
+        assert codes(rows[lang]) == [qr.NOT_ORACLE_VERIFIED], lang
+        assert "verified in python" in rows[lang].blockers[0].detail
+        assert not question.adaptive_eligible_for(lang)
+
+
+@pytest.mark.django_db
+def test_trust_follows_the_verified_language_in_both_directions(bank):
+    context = full_evidence_context(bank)
+    expected = {
+        "trust_js_alias_verified_published": "javascript",
+        "trust_cpp_verified_published": "cpp",
+        "trust_verified_language_upper_case": "python",
+    }
+    for title, trusted in expected.items():
+        rows = states(bank[title], context)
+        assert rows[trusted].state == qr.LANGUAGE_ADAPTIVE_ELIGIBLE, title
+        for lang in LANGS:
+            if lang != trusted:
+                assert rows[lang].state == qr.TRUST_PENDING, (title, lang)
+
+
+@pytest.mark.django_db
+def test_c_and_cpp_do_not_share_trust(bank):
+    rows = states(bank["trust_cpp_verified_published"],
+                  full_evidence_context(bank))
+    assert rows["cpp"].state == qr.LANGUAGE_ADAPTIVE_ELIGIBLE
+    assert rows["c"].state == qr.TRUST_PENDING
+
+
+@pytest.mark.django_db
+def test_verified_but_unpublished_is_trust_verified_in_its_language_only(
+        bank):
+    context = full_evidence_context(bank)
+    for title in ("trust_verified_but_blocked",
+                  "trust_verified_pending_review"):
+        rows = states(bank[title], context)
+        assert (rows["python"].state, codes(rows["python"])) == (
+            qr.TRUST_VERIFIED, [qr.NOT_PUBLISHED]), title
+        for lang in NON_PYTHON:
+            assert rows[lang].state == qr.TRUST_PENDING, (title, lang)
+
+
+@pytest.mark.django_db
+def test_no_language_inherits_trust_anywhere_in_the_bank(bank):
+    """
+    Bank-wide, under full evidence: TRUST_VERIFIED and ADAPTIVE_ELIGIBLE
+    occur only in the question's own verified language, ADAPTIVE_ELIGIBLE
+    only where the model's predicate holds — and exactly these cells.
+    """
+    context = full_evidence_context(bank)
+    eligible = set()
+    for title, question in bank.items():
+        if title in UNKNOWN_CONTRACT_FIXTURES:
+            continue
+        verified = languages.canonical(question.verified_language)
+        for lang, row in states(question, context).items():
+            if row.state in (qr.TRUST_VERIFIED, qr.LANGUAGE_ADAPTIVE_ELIGIBLE):
+                assert lang == verified, (title, lang)
+                assert question.trust_state == Question.TRUST_ORACLE_VERIFIED
+            if row.state == qr.LANGUAGE_ADAPTIVE_ELIGIBLE:
+                assert question.adaptive_eligible_for(lang), (title, lang)
+                eligible.add((title, lang))
+            if verified == "python" and lang != "python":
+                assert row.state != qr.LANGUAGE_ADAPTIVE_ELIGIBLE
+    assert eligible == {
+        ("trust_python_verified_published", "python"),
+        ("trust_js_alias_verified_published", "javascript"),
+        ("trust_cpp_verified_published", "cpp"),
+        ("trust_verified_language_upper_case", "python"),
+    }
+
+
+# ── Readiness is reported, not enforced, and is not certification ───────
+
+@pytest.mark.django_db
+def test_a_trusted_language_whose_starter_is_broken_is_flagged_not_hidden(
+        bank):
+    """
+    The model says eligible; readiness says the starter cannot compile.
+    QP-L1 reports the disagreement (TRUST_INVARIANT_BROKEN) and changes
+    neither trust nor serving: readiness is not enforced (GR-91).
+    """
+    context = full_evidence_context(bank)
+    java = bank["trust_java_verified_broken_java_starter"]
+    row = states(java, context)["java"]
+    assert row.state == "CONTRACT_INVALID"
+    assert codes(row) == ["JAVA_PUBLIC_SOLUTION_CLASS",
+                          qr.TRUST_INVARIANT_BROKEN]
+    assert java.adaptive_eligible_for("java")
+    assert java.pk in set(coding_views._servable_questions()
+                          .values_list("pk", flat=True))
+
+    c_row = states(bank["trust_c_verified_but_undeliverable"], context)["c"]
+    assert codes(c_row) == [qr.STRUCTURAL_UNDELIVERABLE,
+                            qr.TRUST_INVARIANT_BROKEN]
+    assert bank["trust_c_verified_but_undeliverable"].adaptive_eligible_for(
+        "c")
+
+
+@pytest.mark.django_db
+def test_zero_unknown_is_not_certification(bank):
+    """
+    With the bank's real evidence — none — every cell is decided and named,
+    yet NO cell is ADAPTIVE_ELIGIBLE, and every cell the trust predicate
+    calls eligible is flagged TRUST_INVARIANT_BROKEN. A complete
+    classification certifies nothing.
+    """
+    context = plain_context(bank)
+    for title, question in bank.items():
+        if title in UNKNOWN_CONTRACT_FIXTURES:
+            continue
+        for lang, row in states(question, context).items():
+            assert row.state != qr.LANGUAGE_ADAPTIVE_ELIGIBLE, (title, lang)
+            if question.adaptive_eligible_for(lang):
+                assert qr.TRUST_INVARIANT_BROKEN in codes(row), (title, lang)
+
+
+@pytest.mark.django_db
+def test_per_language_readiness_is_reported_not_enforced_in_serving(bank):
+    """GR-91 is a decision for the owner, not something QP-L1i makes."""
+    servable = set(coding_views._servable_questions()
+                   .values_list("pk", flat=True))
+    for title in ("java_public_solution_class", "js_static_only_method",
+                  "c_no_main", "cpp_no_main", "java_unbindable_long_v1"):
+        question = bank[title]
+        assert not all(language_readiness.assess(question, lang).ready
+                       for lang in LANGS), title
+        assert question.pk in servable, title

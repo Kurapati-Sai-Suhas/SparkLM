@@ -895,8 +895,14 @@ class ProgressionService:
 
         quality = 0
         if grade.all_passed:
+            # The look-back reads the SAME evidence this writer accepts
+            # (GR-83): eligible rows whose verdict is knowledge evidence.
+            # Technical failures are not forgetting, and attempts the trust
+            # gate excluded (unverified practice, an unverified language) are
+            # not trusted history — neither may lower the recall quality.
             prior_statuses = CodeSubmission.objects.filter(
-                user=user, question=question
+                user=user, question=question, adaptive_eligible=True,
+                status__in=LEARNER_EVIDENCE_STATUSES,
             ).exclude(pk=submission.pk).order_by('-submitted_at').values_list('status', flat=True)[:10]
 
             recent_fails = 0

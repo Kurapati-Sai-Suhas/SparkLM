@@ -461,3 +461,81 @@ def test_a_mixed_suite_with_any_llm_case_is_not_activated():
 def test_a_reviewed_suite_is_left_alone_and_not_refused():
     assert refusal(llm_payload()["hidden_test_cases"],
                    existing=REVIEWED_SUITE) is None
+
+
+# ═════════════════════════════════════════════════════════════
+# Five languages: one shared suite, so one refusal for all
+# ═════════════════════════════════════════════════════════════
+
+#: One starter per language, valid under the generator's CURRENT contract.
+#: C and C++ are complete programs (the whole-program model). That is the
+#: legacy generator's rule, not the approved C/C++ function-binding contract
+#: (GR-90); QP-G86 does not change starter generation.
+FIVE_STARTERS = {
+    "python": PY_OK,
+    "java": JAVA_OK,
+    "javascript": "class Solution {\n  solve(x) {\n    return 0;\n  }\n}\n",
+    "c": "#include <stdio.h>\nint main(void) {\n    return 0;\n}\n",
+    "cpp": "#include <iostream>\nint main() {\n    return 0;\n}\n",
+}
+LANGUAGES = tuple(FIVE_STARTERS)
+
+
+def assert_trusted_nowhere(question):
+    """No language gains trust from anything this command does."""
+    question.refresh_from_db()
+    assert (question.status, question.trust_state,
+            question.verified_language) == ("DRAFT", "UNVERIFIED", None)
+    for language in LANGUAGES:
+        assert not question.adaptive_eligible_for(language), language
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("language", LANGUAGES)
+def test_the_refusal_holds_whichever_language_the_starter_is_for(
+        topic, language):
+    """
+    A hidden suite is one list of stdin/expected_output pairs that every
+    language is graded against. An LLM-made answer is refused for all five,
+    and no language's starter is written either.
+    """
+    question = placeholder_question(topic, boilerplate={})
+    before = snapshot(question)
+    starter = {"python": PY_OK, language: FIVE_STARTERS[language]}
+
+    output = run(payload=llm_payload(starter=starter))
+
+    assert snapshot(question) == before
+    assert reseed_questions.LLM_EXPECTED_OUTPUT in output
+    assert_trusted_nowhere(question)
+
+
+@pytest.mark.django_db
+def test_all_five_starters_at_once_are_refused_together(topic):
+    question = placeholder_question(topic, boilerplate={})
+    before = snapshot(question)
+
+    run(payload=llm_payload(starter=dict(FIVE_STARTERS)))
+
+    assert snapshot(question) == before
+    assert_trusted_nowhere(question)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("language", LANGUAGES)
+def test_authoring_still_works_for_every_language_over_a_reviewed_suite(
+        topic, language):
+    """
+    Over a suite from an approved path, each language's starter is still
+    merged in, the suite is byte-identical, and no language becomes trusted.
+    """
+    question = placeholder_question(topic, cases=list(REVIEWED_SUITE),
+                                    boilerplate={})
+
+    run(payload=llm_payload(starter={"python": PY_OK,
+                                     language: FIVE_STARTERS[language]}))
+
+    question.refresh_from_db()
+    assert question.boilerplate_code[language] == FIVE_STARTERS[language]
+    assert question.hidden_test_cases == REVIEWED_SUITE
+    assert_trusted_nowhere(question)

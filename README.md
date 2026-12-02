@@ -1455,7 +1455,7 @@ The problem bank is maintained by idempotent management commands — all dry-run
 | Command | Purpose |
 |---|---|
 | `seed_dsa_dag` | (Re)build the curriculum DAG over existing topics — never cascades into question data |
-| `reseed_questions --topic "Tree" --delay 2` | **SUPERSEDED — do not use for new work.** The original one-shot LLM generator: it writes content, hidden tests and starters together, from the title alone. That is exactly the design P2.7 replaced (see *Content trust architecture*). Retained for history; the current path is `reseed_generate` → human review → `reseed_statement` → `declare_signature`. |
+| `reseed_questions` | **RETIRED (QP-G86b).** Refuses every invocation, `--dry-run` included, and writes, reads and generates nothing. It was the original one-shot LLM generator that wrote content, hidden tests and starters together from the title alone, which is exactly the design P2.7 replaced (see *Content trust architecture*). The current path is `reseed_generate` → human review → `reseed_orchestrate` (`reseed_statement`, `declare_signature`) → `reseed_contract` → `expand_hidden_tests` → `oracle_execute` → `question_approve` → `question_promote` → `question_status`. |
 | `backfill_boilerplate` | Add missing language stubs to already-seeded questions (~5× cheaper than regeneration) |
 | `restore_questions` | Re-import missing rows for named topics from the canonical CSV |
 | `cleanup_question_bank --apply` | Remove junk topics with their questions (dry-run by default) |

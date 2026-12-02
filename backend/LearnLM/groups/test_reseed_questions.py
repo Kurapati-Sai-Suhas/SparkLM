@@ -1,22 +1,21 @@
 """
-reseed_questions — validation, retry, and coverage-visibility tests.
+reseed_questions — payload validation tests.
 
-Covers the review-pass fixes: validation-inside-retry (a schema-invalid but
-non-empty AI response must trigger a real retry, not a silent accept),
-stdin/expected_output type-checking (a bare number must be rejected here
-instead of crashing grading later), and --retry-failed re-checking the
-placeholder marker (an already-resolved question must not be silently
-reprocessed and re-billed).
+Covers the review-pass fix to stdin/expected_output type-checking (a bare
+number must be rejected instead of crashing grading later) and the P2.7b
+payload contract, through the pure validator the retired module still
+carries.
+
+QP-G86b (2026-12-02) retired the command's generation and write path. The
+tests of what that path did — validation inside the LLM retry loop
+(`_generate_with_retry`), the bonus-language summary
+(`_bonus_language_summary`) and `--retry-failed` re-checking the placeholder
+marker (`_build_queryset`) — went with the code they exercised. The command
+now calls no LLM, reads no question and refuses every flag, `--retry-failed`
+included; `test_qpg86b_legacy_reseed_retired` holds that.
 """
 
-import json
-from unittest.mock import patch
-
-import pytest
-
 from groups.management.commands.reseed_questions import Command
-from groups.ai_services import DailyQuotaExhausted
-from groups.models import CodingPortal, Question, Topic
 
 
 def _cases(n, start=0):
@@ -139,88 +138,3 @@ class TestValidateAiPayload:
         # are closed later by backfill_boilerplate.
         payload = _valid_payload(starter_code={"python": "class Solution:\n    def solve(self): pass"})
         assert self.cmd._validate_ai_payload(payload) is None
-
-
-class TestBonusLanguageSummary:
-    def setup_method(self):
-        self.cmd = Command()
-
-    def test_reports_all_present(self):
-        summary = self.cmd._bonus_language_summary(_valid_payload())
-        assert "all present" in summary
-        assert "c" in summary
-
-    def test_reports_missing_languages(self):
-        payload = _valid_payload(starter_code={"python": "x", "java": "y"})
-        summary = self.cmd._bonus_language_summary(payload)
-        assert "missing" in summary
-        assert "cpp" in summary and "c" in summary
-
-
-class TestGenerateWithRetry:
-    def setup_method(self):
-        self.cmd = Command()
-
-    @patch("groups.management.commands.reseed_questions.generate_full_question")
-    def test_retries_on_schema_invalid_response_and_succeeds(self, mock_gen):
-        # First call returns well-formed JSON that is missing
-        # hidden_test_cases entirely -- the pre-fix code treated any
-        # non-empty dict as success and never retried. Second call is
-        # fully valid; the fix must reach it.
-        incomplete = {
-            "content": "<p>ok but incomplete, long enough to pass the length check</p>",
-            "starter_code": {"python": "x"},
-        }
-        mock_gen.side_effect = [incomplete, _valid_payload()]
-        ai_data, error = self.cmd._generate_with_retry("Some Problem", delay=0)
-        assert ai_data is not None
-        assert error is None
-        assert mock_gen.call_count == 2
-
-    @patch("groups.management.commands.reseed_questions.generate_full_question")
-    def test_gives_up_after_max_retries_and_reports_last_error(self, mock_gen):
-        bad = {
-            "content": "<p>ok but incomplete, long enough to pass the length check</p>",
-            "starter_code": {"python": "x"},
-        }
-        mock_gen.return_value = bad
-        ai_data, error = self.cmd._generate_with_retry("Some Problem", delay=0)
-        assert ai_data is None
-        assert error is not None and "missing keys" in error
-
-    @patch("groups.management.commands.reseed_questions.generate_full_question")
-    def test_quota_exhaustion_propagates_immediately_no_pointless_retries(self, mock_gen):
-        mock_gen.side_effect = DailyQuotaExhausted("quota gone")
-        with pytest.raises(DailyQuotaExhausted):
-            self.cmd._generate_with_retry("Some Problem", delay=0)
-        assert mock_gen.call_count == 1
-
-
-@pytest.mark.django_db
-class TestBuildQuerysetRetryFailed:
-    def test_skips_already_resolved_questions(self, tmp_path):
-        portal = CodingPortal.objects.create(name="Retry Test Portal")
-        topic, _ = Topic.objects.get_or_create(
-            name="Retry Topic", defaults={"structure_type": "flat", "portal": portal}
-        )
-        still_placeholder = Question.objects.create(
-            topic=topic, title="Still Broken",
-            content=Question.PLACEHOLDER_MARKER + " this one.",
-            base_difficulty=1200.0,
-        )
-        already_fixed = Question.objects.create(
-            topic=topic, title="Already Fixed",
-            content="<p>A real, already-reseeded problem statement.</p>",
-            base_difficulty=1200.0,
-        )
-
-        failure_file = tmp_path / "failures.json"
-        failure_file.write_text(json.dumps([
-            {"id": still_placeholder.id, "title": "Still Broken", "reason": "x"},
-            {"id": already_fixed.id, "title": "Already Fixed", "reason": "x"},
-        ]))
-
-        cmd = Command()
-        qs = cmd._build_queryset(topic_filter=None, retry_failed_path=str(failure_file))
-        ids = set(qs.values_list("id", flat=True))
-        assert ids == {still_placeholder.id}

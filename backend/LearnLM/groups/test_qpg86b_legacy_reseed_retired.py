@@ -860,6 +860,8 @@ ALLOWED_IMPORTS = frozenset({
     "django.core.management.base.CommandError",
     "groups", "groups.hidden_tests", "groups.utils",
     "groups.utils.normalize_output",
+    # the lazy import inside the retained `_readiness_blocker` validator
+    "groups.language_readiness",
 })
 
 

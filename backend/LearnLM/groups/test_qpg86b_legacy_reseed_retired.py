@@ -848,6 +848,25 @@ def test_the_command_module_imports_no_llm_network_or_write_machinery():
     assert offending == set()
 
 
+#: Everything the retired command may import. The deny-list above names what
+#: was thought of; this names what is allowed, so `subprocess`, `os`,
+#: `ctypes` or any module nobody listed is refused too. It cannot see
+#: attribute reflection through an allowed module (`logging.os`), which no
+#: static list can; that residual is stated in the QP-G86b.1 report.
+ALLOWED_IMPORTS = frozenset({
+    "logging", "re", "typing", "typing.NamedTuple",
+    "django.core.management.base",
+    "django.core.management.base.BaseCommand",
+    "django.core.management.base.CommandError",
+    "groups", "groups.hidden_tests", "groups.utils",
+    "groups.utils.normalize_output",
+})
+
+
+def test_the_command_module_imports_only_what_it_needs():
+    assert _imports(_module_tree()) - ALLOWED_IMPORTS == set()
+
+
 def test_the_command_module_makes_no_write_or_dynamic_call():
     calls = set()
     for node in ast.walk(_module_tree()):

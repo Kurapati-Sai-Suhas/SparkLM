@@ -108,33 +108,35 @@ class P27Step(NamedTuple):
 
 
 #: The P2.7 route, in order (QP-G86b.1). `requires` names the earlier steps
-#: whose effect this step's command checks for; every such edge is pinned in
-#: `test_qpg86b_legacy_reseed_retired` against the code that enforces it.
-#: `reference` may run at any point before `reference_review`; nothing in the
-#: code orders it against the authoring steps.
+#: whose effect this step's command checks for directly; every such edge is
+#: pinned in `test_qpg86b_legacy_reseed_retired` against the code that
+#: enforces it. `reference` may run at any point before `reference_review`;
+#: nothing in the code orders it against the authoring steps.
 P27_ROUTE = (
     P27Step("capture", "preimage_capture",
             "opens a remediation batch and captures each question's "
             "pre-image; run it again with --freeze to freeze the batch", ()),
     P27Step("generate", "reseed_generate",
             "writes <id>.statement.html and a Python <id>.starter.py from "
-            "operator specifications (--spec-dir): files only, no database "
-            "write; the formatter is a stub by default, or Gemini/Groq via "
-            "--provider", ()),
+            "operator specifications (--spec-dir) for the frozen batch named "
+            "by --batch: files only, no database write. Without --batch the "
+            "manifest marks them inapplicable, but no later step reads that "
+            "mark (GR-103), so always pass it. The formatter is a stub by "
+            "default, or Gemini/Groq via --provider", ("capture",)),
     P27Step("orchestrate", "reseed_orchestrate",
-            "after a human reviews those files, applies them through "
+            "once a human has reviewed those files, applies them through "
             "reseed_statement and declare_signature (Python signatures "
             "only); refuses a batch that is not frozen; stops at "
             "SIGNATURE_WRITTEN", ("capture", "generate")),
     P27Step("contract", "reseed_contract",
-            "chooses the execution contract; refuses until the Python "
-            "signature is declared, and once any hidden test exists",
-            ("orchestrate",)),
+            "chooses the execution contract for a question the frozen batch "
+            "holds; refuses until the Python signature is declared, and once "
+            "any hidden test exists", ("capture", "orchestrate")),
     P27Step("suite", "expand_hidden_tests",
             "adds hidden test cases from a reviewed plan (--plan) to a "
             "question the frozen batch holds a pre-image of; each case must "
             "bind to the declared signature and contract",
-            ("capture", "contract")),
+            ("capture", "orchestrate", "contract")),
     P27Step("reference", "reference_create",
             "stores a reference solution from a file, as DRAFT and inactive",
             ()),
@@ -151,9 +153,12 @@ P27_ROUTE = (
             "the step is re-run",
             ("suite", "reference_review")),
     P27Step("quality", "quality_gate",
-            "runs the mutation quality gate against the stored suite (on "
-            "Judge0 unless --structural-only) and writes a JSON report with "
-            "--report-out; no database write", ("suite",)),
+            "runs the mutation quality gate against the stored suite on "
+            "Judge0 and writes its JSON report with --report-out; no "
+            "database write. A --structural-only run executes nothing, "
+            "writes no report and cannot pass. Re-run it after any change "
+            "to the suite: review and approval do not check which suite a "
+            "report measured (GR-102)", ("suite",)),
     P27Step("review", "question_review",
             "read-only: shows the grading artifact and prints its digest; "
             "needs the canonical reference and the quality report, and lists "
@@ -162,11 +167,11 @@ P27_ROUTE = (
     P27Step("approve", "question_approve",
             "records a human approval of that digest and quality report; "
             "refuses while any blocker remains, and changes no trust field",
-            ("review", "quality", "oracle")),
+            ("oracle", "quality", "review")),
     P27Step("pending", "question_status",
-            "--to PENDING_REVIEW: moves the question out of DRAFT; no "
-            "evidence is required, but promotion refuses a DRAFT question",
-            ()),
+            "--to PENDING_REVIEW: moves a question the frozen batch holds out "
+            "of DRAFT; no Oracle or approval evidence is required, but "
+            "promotion refuses a DRAFT question", ("capture",)),
     P27Step("promote", "question_promote",
             "sets trust_state ORACLE_VERIFIED and verified_language only if, "
             "at that moment, an approval exists, its schema and digest still "
@@ -177,8 +182,18 @@ P27_ROUTE = (
             "--to PUBLISHED: requires ORACLE_VERIFIED and re-checks the "
             "promoted approval (its reference still canonical, its digest "
             "still matching); adaptive eligibility then holds in the "
-            "verified language only", ("promote",)),
+            "verified language only", ("capture", "promote")),
 )
+
+_NUMBER = {step.step: number for number, step in enumerate(P27_ROUTE, 1)}
+
+
+def _route_line(number, step):
+    """One printed step: number, command, the steps it needs, what it does."""
+    numbers = sorted(_NUMBER[required] for required in step.requires)
+    needs = (f"[needs {', '.join(map(str, numbers))}] " if numbers else "")
+    return f"{number:>2}. {step.command:<19} {needs}{step.does}"
+
 
 #: The commands of the route, in order (`question_status` appears twice).
 P27_WORKFLOW = tuple(step.command for step in P27_ROUTE)
@@ -188,9 +203,10 @@ RETIREMENT_NOTICE = "\n".join(
      "questions, statements, starter code or hidden tests, and it calls no "
      "LLM. Nothing was read or written.",
      "Author placeholder questions through the P2.7 route, in this order. "
-     "Each step's command checks for what the earlier steps produce and "
-     "documents its arguments in its module docstring:"]
-    + [f"{number:>2}. {step.command:<19} {step.does}"
+     "[needs N] lists the earlier steps whose result a step's command "
+     "checks for; each command documents its arguments in its module "
+     "docstring:"]
+    + [_route_line(number, step)
        for number, step in enumerate(P27_ROUTE, start=1)]
     + ["Know before you start:",
        "  - Python only (GR-101): the reviewed route generates and declares "

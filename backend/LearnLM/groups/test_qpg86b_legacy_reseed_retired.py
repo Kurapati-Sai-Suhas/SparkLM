@@ -61,8 +61,8 @@ from django.test.utils import CaptureQueriesContext
 from django.utils.connection import BaseConnectionHandler
 
 from groups import (
-    ai_services, coding_views, oracle, pre_image, reseed_authoring,
-    reseed_generation,
+    ai_services, coding_views, oracle, pre_image, question_artifact,
+    reseed_authoring, reseed_generation, suite_admission,
 )
 from groups.management.commands import _question_trust as trust
 from groups.management.commands import question_status as status_command
@@ -326,13 +326,39 @@ EXPECTED_ROUTE = (
     ("promote", "question_promote"), ("publish", "question_status"),
 )
 EXPECTED_PREREQUISITES = {
+    ("generate", "capture"),
     ("orchestrate", "capture"), ("orchestrate", "generate"),
-    ("contract", "orchestrate"), ("suite", "capture"), ("suite", "contract"),
+    ("contract", "capture"), ("contract", "orchestrate"),
+    ("suite", "capture"), ("suite", "orchestrate"), ("suite", "contract"),
     ("reference_review", "reference"), ("oracle", "suite"),
     ("oracle", "reference_review"), ("quality", "suite"),
     ("review", "reference_review"), ("review", "quality"),
     ("approve", "review"), ("approve", "quality"), ("approve", "oracle"),
-    ("promote", "approve"), ("promote", "pending"), ("publish", "promote"),
+    ("pending", "capture"),
+    ("promote", "approve"), ("promote", "pending"),
+    ("publish", "capture"), ("publish", "promote"),
+}
+
+#: What each printed step must say, beyond its command name: the inputs an
+#: operator must supply and the limits they must know. Each phrase is backed
+#: by a witness below or by the command's own source.
+MATERIAL = {
+    "capture": ("--freeze",),
+    "generate": ("--batch", "--spec-dir", "Python", "inapplicable",
+                 "GR-103", "--provider"),
+    "orchestrate": ("human", "frozen", "Python", "SIGNATURE_WRITTEN"),
+    "contract": ("signature", "hidden test"),
+    "suite": ("--plan", "frozen", "signature", "contract"),
+    "reference": ("DRAFT", "inactive"),
+    "reference_review": ("submit", "approve", "activate", "canonical"),
+    "oracle": ("Judge0", "cannot write expected outputs", "adjudicates"),
+    "quality": ("Judge0", "--report-out", "--structural-only",
+                "cannot pass", "GR-102"),
+    "review": ("read-only", "digest", "quality report", "blockers"),
+    "approve": ("digest", "quality report", "blocker", "no trust field"),
+    "pending": ("PENDING_REVIEW", "DRAFT"),
+    "promote": ("ORACLE_VERIFIED", "verified_language", "not DRAFT"),
+    "publish": ("PUBLISHED", "ORACLE_VERIFIED", "verified language"),
 }
 
 
@@ -362,6 +388,35 @@ def test_the_notice_lists_every_step_in_order_with_what_it_does():
         assert step.does in notice, step.step
         positions.append(notice.index(line))
     assert positions == sorted(positions)
+
+
+def _printed_line(number, step):
+    prefix = f"{number:>2}. {step.command}"
+    lines = [line for line in reseed_questions.RETIREMENT_NOTICE.splitlines()
+             if line.startswith(prefix)]
+    assert len(lines) == 1, prefix
+    return lines[0]
+
+
+def test_each_printed_step_states_its_material_inputs_and_limits():
+    assert set(MATERIAL) == {s.step for s in reseed_questions.P27_ROUTE}
+    for number, step in enumerate(reseed_questions.P27_ROUTE, start=1):
+        line = _printed_line(number, step)
+        for phrase in MATERIAL[step.step]:
+            assert phrase in line, (step.step, phrase)
+
+
+def test_the_notice_shows_which_earlier_steps_each_step_needs():
+    numbers = {s.step: n for n, s in enumerate(reseed_questions.P27_ROUTE,
+                                               start=1)}
+    for number, step in enumerate(reseed_questions.P27_ROUTE, start=1):
+        line = _printed_line(number, step)
+        if step.requires:
+            needs = ", ".join(str(n) for n in sorted(numbers[r]
+                                                     for r in step.requires))
+            assert f"[needs {needs}]" in line, (step.step, line[:60])
+        else:
+            assert "[needs" not in line, step.step
 
 
 def test_the_notice_discloses_what_the_route_cannot_do_yet():
@@ -414,11 +469,53 @@ def test_each_step_requires_the_inputs_the_notice_says_it_needs(name,
     assert options <= _required_options(name), name
 
 
-def test_orchestration_and_suite_authoring_need_the_frozen_batch():
+def test_every_step_that_names_the_batch_needs_its_frozen_pre_image():
+    """generate (with --batch), contract, suite and both status steps call
+    `require_pre_image`; orchestration checks the batch state itself."""
     assert "batch.state != RemediationBatch.STATE_CAPTURED" in _source(
         "management/commands/reseed_orchestrate.py")
     assert "batch.state = RemediationBatch.STATE_CAPTURED" in _source(
         "pre_image.py")
+    for relative in ("reseed_generation.py",
+                     "management/commands/reseed_contract.py",
+                     "management/commands/expand_hidden_tests.py",
+                     "management/commands/question_status.py"):
+        assert "pre_image.require_pre_image(batch, question)" in _source(
+            relative), relative
+
+
+def test_artifacts_generated_without_the_batch_are_only_marked():
+    """GR-103: without --batch the manifest says `applicable: false`, but no
+    step that applies artifacts reads the manifest."""
+    assert '"applicable": bool(accepted and spec.frozen)' in _source(
+        "reseed_generation.py")
+    for relative in ("management/commands/reseed_orchestrate.py",
+                     "management/commands/reseed_statement.py",
+                     "management/commands/declare_signature.py"):
+        source = _source(relative)
+        assert "applicable" not in source and "manifest" not in source
+
+
+@pytest.mark.django_db
+def test_suite_cases_cannot_bind_before_the_signature_is_declared(topic):
+    undeclared = make(topic, "empty", boilerplate={"python": ""})
+    checks = suite_admission.check_case(
+        undeclared, {"stdin": "1\n", "expected_output": "1"})
+    assert any("there is no declared signature to bind against" in str(c)
+               for c in checks)
+
+
+def test_a_quality_report_is_not_checked_against_the_suite_it_measured():
+    """GR-102: review and approval read only the verdict fields, so a report
+    from an earlier suite or reference reads the same as a current one."""
+    verdict = {"tier1_kill_rate": 1.0, "tier2_kill_rate": 1.0,
+               "blockers": [], "mutant_identifiers": ["m1"]}
+    stale = dict(verdict, question_state_digest="an-earlier-suite",
+                 reference_id=-1, case_identities=["gone"])
+    outcome = question_artifact.QualityOutcome
+    assert outcome.from_mapping(stale) == outcome.from_mapping(verdict)
+    assert '"question_state_digest": pre_image.live_digest(question)' in (
+        _source("management/commands/quality_gate.py"))
 
 
 @pytest.mark.django_db

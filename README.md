@@ -1359,8 +1359,14 @@ A set of idempotent Django management commands, each safe to interrupt and re-ru
 
 #### Methodology & Architecture
 
+> **Historical.** `reseed_questions`, the first box below, is retired
+> (QP-G86b): it refuses every invocation and prints the P2.7 route instead (see
+> *Content pipeline*). The diagram records how it used to work. An LLM's
+> expected outputs are never grading truth. `backfill_boilerplate` still asks
+> an LLM for missing-language starters (GR-100, open).
+
 ```
-reseed_questions ──▶ Groq (full content + test cases + starter code)
+reseed_questions ──▶ Groq (full content + test cases + starter code)   [retired]
                               │
                     schema check (required keys, correct types)
                          │              │
@@ -1455,7 +1461,7 @@ The problem bank is maintained by idempotent management commands — all dry-run
 | Command | Purpose |
 |---|---|
 | `seed_dsa_dag` | (Re)build the curriculum DAG over existing topics — never cascades into question data |
-| `reseed_questions` | **RETIRED (QP-G86b).** Refuses every invocation, `--dry-run` included, and writes, reads and generates nothing. It was the original one-shot LLM generator that wrote content, hidden tests and starters together from the title alone, which is exactly the design P2.7 replaced (see *Content trust architecture*). The current path is `reseed_generate` → human review → `reseed_orchestrate` (`reseed_statement`, `declare_signature`) → `reseed_contract` → `expand_hidden_tests` → `oracle_execute` → `question_approve` → `question_promote` → `question_status`. |
+| `reseed_questions` | **RETIRED (QP-G86b).** Refuses every invocation, `--dry-run` included, and writes, reads and generates nothing. It was the original one-shot LLM generator that wrote content, hidden tests and starters together from the title alone, which is exactly the design P2.7 replaced (see *Content trust architecture*). Its refusal prints the current route (`reseed_questions.P27_ROUTE`, QP-G86b.1), fourteen steps in this order: `preimage_capture` (then again with `--freeze`) → `reseed_generate` (files only; a human reviews them before the next step) → `reseed_orchestrate` (`reseed_statement`, `declare_signature`; needs the frozen batch) → `reseed_contract` → `expand_hidden_tests` (needs the frozen pre-image) → `reference_create` → `reference_review` (submit, approve, activate) → `oracle_execute` → `quality_gate --report-out` → `question_review` → `question_approve` → `question_status --to PENDING_REVIEW` → `question_promote` → `question_status --to PUBLISHED`. On this route, `question_promote` is the step that sets `ORACLE_VERIFIED`; no earlier step verifies or publishes anything. **Python only (GR-101):** JavaScript, Java, C and C++ have no reviewed starter-authoring route yet. **Served before verified (GR-28):** a question with a real statement and hidden tests is served as practice whatever its status or trust. |
 | `backfill_boilerplate` | Add missing language stubs to already-seeded questions (~5× cheaper than regeneration) |
 | `restore_questions` | Re-import missing rows for named topics from the canonical CSV |
 | `cleanup_question_bank --apply` | Remove junk topics with their questions (dry-run by default) |
@@ -1486,7 +1492,7 @@ start if that role holds more privilege than the operation needs.
 | `question_approve` | `QuestionApproval` | `approve` |
 | `question_promote` | `trust_state` | `promote` |
 | `question_status` | `status` | `status` |
-| `reseed_orchestrate` | `ReseedLedger` only — stages 1–2, stops at `COMPLETE` | `reseed` |
+| `reseed_orchestrate` | `ReseedLedger` only — stages 1–2 (via `reseed_statement` and `declare_signature`), stops at `SIGNATURE_WRITTEN` | `reseed` |
 | `kt_data_readiness` / `kt_dataset_build` | nothing (read-only) | `default` |
 
 **No command writes `expected_output`.** That is deliberate and tested.

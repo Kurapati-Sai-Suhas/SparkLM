@@ -35,21 +35,21 @@ whole write path rather than add more label checks.
 
 ── What to use instead ─────────────────────────────────────────────────────
 
-The P2.7 workflow, each step under its own authority, role and gates (each
-command documents its arguments in its module docstring):
+The P2.7 route, `P27_ROUTE` below: fourteen steps over thirteen commands
+(`question_status` runs twice), each command with its own role and gates.
+The order and every stated
+prerequisite were read from the commands' own code (QP-G86b.1, after the
+first version of this notice was found to omit five required commands), and
+`test_qpg86b_legacy_reseed_retired` pins each prerequisite against the code
+that enforces it. The refusal prints the route, with three disclosures:
 
-  1. reseed_generate      statement and starter artifact FILES, offline, from
-                          an operator-supplied specification; no database write
-  2. reseed_orchestrate   applies reviewed statements and signatures through
-                          reseed_statement and declare_signature; stops at
-                          SIGNATURE_WRITTEN
-  3. reseed_contract      selects the execution contract
-  4. expand_hidden_tests  adds hidden test cases from a reviewed plan
-  5. oracle_execute       runs the canonical reference against the hidden
-                          cases and reports whether they agree
-  6. question_approve     records a human approval of the grading artifact
-  7. question_promote     sets trust_state and verified_language
-  8. question_status      moves the question along its status lifecycle
+  * Python only (GR-101): the reviewed route generates and declares Python
+    starters only; JavaScript, Java, C and C++ have no reviewed
+    starter-authoring route yet;
+  * served before verified (GR-28): once a question has a real statement and
+    hidden tests it is served as practice, whatever its status or trust;
+  * external services: `reseed_generate` may call Gemini or Groq as a
+    formatter, and `oracle_execute` and `quality_gate` run code on Judge0.
 
 ── What remains in this module ─────────────────────────────────────────────
 
@@ -64,6 +64,7 @@ removing them is a separate cleanup.
 
 import logging
 import re
+from typing import NamedTuple
 
 from django.core.management.base import BaseCommand, CommandError
 
@@ -98,38 +99,114 @@ def tag_unverified(cases):
     return tagged
 
 
-#: The approved route, in order. Every name is an existing management
-#: command; a test checks that, so the notice cannot drift into fiction.
-P27_WORKFLOW = (
-    "reseed_generate", "reseed_orchestrate", "reseed_contract",
-    "expand_hidden_tests", "oracle_execute", "question_approve",
-    "question_promote", "question_status",
+class P27Step(NamedTuple):
+    """One step of the route: the command, what it does, what must precede."""
+    step: str
+    command: str
+    does: str
+    requires: tuple
+
+
+#: The P2.7 route, in order (QP-G86b.1). `requires` names the earlier steps
+#: whose effect this step's command checks for; every such edge is pinned in
+#: `test_qpg86b_legacy_reseed_retired` against the code that enforces it.
+#: `reference` may run at any point before `reference_review`; nothing in the
+#: code orders it against the authoring steps.
+P27_ROUTE = (
+    P27Step("capture", "preimage_capture",
+            "opens a remediation batch and captures each question's "
+            "pre-image; run it again with --freeze to freeze the batch", ()),
+    P27Step("generate", "reseed_generate",
+            "writes <id>.statement.html and a Python <id>.starter.py from "
+            "operator specifications (--spec-dir): files only, no database "
+            "write; the formatter is a stub by default, or Gemini/Groq via "
+            "--provider", ()),
+    P27Step("orchestrate", "reseed_orchestrate",
+            "after a human reviews those files, applies them through "
+            "reseed_statement and declare_signature (Python signatures "
+            "only); refuses a batch that is not frozen; stops at "
+            "SIGNATURE_WRITTEN", ("capture", "generate")),
+    P27Step("contract", "reseed_contract",
+            "chooses the execution contract; refuses until the Python "
+            "signature is declared, and once any hidden test exists",
+            ("orchestrate",)),
+    P27Step("suite", "expand_hidden_tests",
+            "adds hidden test cases from a reviewed plan (--plan) to a "
+            "question the frozen batch holds a pre-image of; each case must "
+            "bind to the declared signature and contract",
+            ("capture", "contract")),
+    P27Step("reference", "reference_create",
+            "stores a reference solution from a file, as DRAFT and inactive",
+            ()),
+    P27Step("reference_review", "reference_review",
+            "submit, approve, activate: only an approved, active, unchanged "
+            "reference is canonical, and a question has exactly one",
+            ("reference",)),
+    P27Step("oracle", "oracle_execute",
+            "runs the canonical reference against the stored hidden cases on "
+            "Judge0 and records each execution; it cannot write expected "
+            "outputs and does not decide who is right when it disagrees "
+            "with a stored answer: a human adjudicates, then repairs the "
+            "answer (remediate_hidden_tests) or replaces the reference, and "
+            "the step is re-run",
+            ("suite", "reference_review")),
+    P27Step("quality", "quality_gate",
+            "runs the mutation quality gate against the stored suite (on "
+            "Judge0 unless --structural-only) and writes a JSON report with "
+            "--report-out; no database write", ("suite",)),
+    P27Step("review", "question_review",
+            "read-only: shows the grading artifact and prints its digest; "
+            "needs the canonical reference and the quality report, and lists "
+            "as blockers every case without agreeing Oracle executions that "
+            "match the stored answer", ("reference_review", "quality")),
+    P27Step("approve", "question_approve",
+            "records a human approval of that digest and quality report; "
+            "refuses while any blocker remains, and changes no trust field",
+            ("review", "quality", "oracle")),
+    P27Step("pending", "question_status",
+            "--to PENDING_REVIEW: moves the question out of DRAFT; no "
+            "evidence is required, but promotion refuses a DRAFT question",
+            ()),
+    P27Step("promote", "question_promote",
+            "sets trust_state ORACLE_VERIFIED and verified_language only if, "
+            "at that moment, an approval exists, its schema and digest still "
+            "match, the reference is canonical, the Oracle evidence "
+            "resolves, the approved quality verdict passed and the status is "
+            "not DRAFT", ("approve", "pending")),
+    P27Step("publish", "question_status",
+            "--to PUBLISHED: requires ORACLE_VERIFIED and re-checks the "
+            "promoted approval (its reference still canonical, its digest "
+            "still matching); adaptive eligibility then holds in the "
+            "verified language only", ("promote",)),
 )
 
-RETIREMENT_NOTICE = (
-    "reseed_questions is retired (QP-G86b). It no longer creates or updates "
-    "questions, statements, starter code or hidden tests, and it calls no "
-    "LLM. Nothing was read or written.\n"
-    "Author placeholder questions through the P2.7 workflow:\n"
-    "  1. reseed_generate      statement and starter artifact files, offline, "
-    "from an operator-supplied specification\n"
-    "  2. reseed_orchestrate   applies reviewed statements and signatures "
-    "(reseed_statement, declare_signature)\n"
-    "  3. reseed_contract      selects the execution contract\n"
-    "  4. expand_hidden_tests  adds hidden test cases from a reviewed plan\n"
-    "  5. oracle_execute       runs the canonical reference against the "
-    "hidden cases\n"
-    "  6. question_approve     records a human approval of the grading "
-    "artifact\n"
-    "  7. question_promote     sets trust from that approval\n"
-    "  8. question_status      moves the question along its status lifecycle\n"
-    "Each command documents its arguments in its module docstring."
-)
+#: The commands of the route, in order (`question_status` appears twice).
+P27_WORKFLOW = tuple(step.command for step in P27_ROUTE)
+
+RETIREMENT_NOTICE = "\n".join(
+    ["reseed_questions is retired (QP-G86b). It no longer creates or updates "
+     "questions, statements, starter code or hidden tests, and it calls no "
+     "LLM. Nothing was read or written.",
+     "Author placeholder questions through the P2.7 route, in this order. "
+     "Each step's command checks for what the earlier steps produce and "
+     "documents its arguments in its module docstring:"]
+    + [f"{number:>2}. {step.command:<19} {step.does}"
+       for number, step in enumerate(P27_ROUTE, start=1)]
+    + ["Know before you start:",
+       "  - Python only (GR-101): the reviewed route generates and declares "
+       "Python starters only. JavaScript, Java, C and C++ have no reviewed "
+       "starter-authoring route yet.",
+       "  - Served before it is verified (GR-28): once a question has a real "
+       "statement and hidden tests it is served as practice, whatever its "
+       "status or trust, before any Oracle step has run.",
+       "  - External services: reseed_generate may call Gemini or Groq; "
+       "oracle_execute and quality_gate run code on Judge0 and use its "
+       "quota."])
 
 
 class Command(BaseCommand):
     help = ("RETIRED (QP-G86b). Refuses every invocation and writes nothing; "
-            "author questions through the P2.7 workflow (see the notice).")
+            "the refusal prints the P2.7 route to use instead.")
 
     def add_arguments(self, parser):
         # Every legacy flag is still ACCEPTED — as plain text, so no value can

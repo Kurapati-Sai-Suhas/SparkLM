@@ -9,9 +9,12 @@ Binary Search, Greedy, Backtracking, Bit Manipulation) — about 109 rows.
 
 This command re-imports ONLY the missing rows for the requested topics from
 data/Leetcode_Questions_updated (2024-11-02).csv, using the same mapping as
-bulk_seed. Restored questions get placeholder content containing the
-reseed_questions marker, so the normal reseed pipeline can regenerate their
-full statements and test cases.
+bulk_seed. Restored questions get placeholder content containing
+Question.PLACEHOLDER_MARKER, which the P2.7 authoring route requires before it
+will write a statement. Author their statements, starters and hidden tests
+through that route: the refusal printed by the retired `reseed_questions`
+command lists its steps (`reseed_questions.P27_ROUTE`). The route is Python
+only for now (GR-101).
 
 Existing titles are never duplicated. Dry-run by default; --apply to write.
 
@@ -151,5 +154,6 @@ class Command(BaseCommand):
 
         self.stdout.write(self.style.SUCCESS(
             f"✅ Restored {len(to_create)} question(s) as reseedable placeholders. "
-            "Run reseed_questions to regenerate their content and test cases."
+            "Author their content and test cases through the P2.7 route "
+            "(run reseed_questions to print its steps; it writes nothing)."
         ))

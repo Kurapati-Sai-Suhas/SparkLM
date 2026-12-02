@@ -23,7 +23,10 @@ the claims:
   * it says plainly that the reviewed route authors Python starters only;
   * "no database access" is observed on every configured connection AND on
     every role alias settings.py can define (none exists under pytest, so a
-    request for one is recorded at the connection handler);
+    request for one is recorded at the connection handler). That observer
+    cannot see a raw driver connection opened outside Django; the import
+    ban (`db`, `models`, `psycopg`, `psycopg2`, `sqlite3`) covers that case
+    statically, and the claim is no wider than these two checks;
   * "no LLM" covers every LLM entry point, and the module's whole import
     graph is checked, not just its own import lines.
 
@@ -815,6 +818,11 @@ FORBIDDEN_IMPORT_PARTS = frozenset({
     "anthropic", "requests", "httpx", "urllib", "http", "socket",
     "transaction", "connection", "connections", "call_command", "importlib",
     "agent", "views", "services",
+    # Database access of any kind. The runtime observer sees every
+    # connection Django's handler gives out; a raw driver connection
+    # (psycopg, psycopg2, sqlite3) or an ORM read whose failure is
+    # swallowed is caught here instead.
+    "db", "models", "psycopg", "psycopg2", "sqlite3",
 })
 
 

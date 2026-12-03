@@ -1362,8 +1362,7 @@ A set of idempotent Django management commands, each safe to interrupt and re-ru
 > **Historical.** `reseed_questions`, the first box below, is retired
 > (QP-G86b): it refuses every invocation and prints the P2.7 route instead (see
 > *Content pipeline*). The diagram records how it used to work. An LLM's
-> expected outputs are never grading truth. `backfill_boilerplate` still asks
-> an LLM for missing-language starters (GR-100, open).
+> expected outputs are never grading truth. `backfill_boilerplate` still asks an LLM for missing Java, C++, JavaScript and C starters (GR-100, open).
 
 ```
 reseed_questions ──▶ Groq (full content + test cases + starter code)   [retired]
@@ -1461,7 +1460,7 @@ The problem bank is maintained by idempotent management commands — all dry-run
 | Command | Purpose |
 |---|---|
 | `seed_dsa_dag` | (Re)build the curriculum DAG over existing topics — never cascades into question data |
-| `reseed_questions` | **RETIRED (QP-G86b).** Refuses every invocation, `--dry-run` included, and writes, reads and generates nothing. It was the original one-shot LLM generator that wrote content, hidden tests and starters together from the title alone, which is exactly the design P2.7 replaced (see *Content trust architecture*). Its refusal prints the current route (`reseed_questions.P27_ROUTE`, QP-G86b.1), fourteen steps in this order, each printed with the earlier steps it needs: `preimage_capture` (then again with `--freeze`) → `reseed_generate --batch <the frozen batch>` (files only; a human reviews them before the next step) → `reseed_orchestrate` (`reseed_statement`, `declare_signature`) → `reseed_contract` → `expand_hidden_tests` → `reference_create` → `reference_review` (submit, approve, activate) → `oracle_execute` → `quality_gate --report-out` → `question_review` → `question_approve` → `question_status --to PENDING_REVIEW` → `question_promote` → `question_status --to PUBLISHED`. Every step that names the batch needs its frozen pre-image. Two traps: an artifact generated without `--batch` is only *marked* inapplicable, and no later step reads the mark (GR-103); and review and approval do not check which suite a quality report measured, so re-run `quality_gate` after any suite change (GR-102). On this route, `question_promote` is the step that sets `ORACLE_VERIFIED`; no earlier step verifies or publishes anything. **Python only (GR-101):** JavaScript, Java, C and C++ have no reviewed starter-authoring route yet. **Served before verified (GR-28):** a question with a real statement and hidden tests is served as practice whatever its status or trust. |
+| `reseed_questions` | **RETIRED (QP-G86b).** Refuses every invocation, `--dry-run` included, and writes, reads and generates nothing. It was the original one-shot LLM generator that wrote content, hidden tests and starters together from the title alone, which is exactly the design P2.7 replaced (see *Content trust architecture*). Its refusal prints the P2.7 route (`reseed_questions.P27_ROUTE`), fourteen steps in this order: `preimage_capture` (then `--freeze`) → `reseed_generate --batch B --emit` (files only; a human reviews them) → `reseed_orchestrate` (`reseed_statement`, `declare_signature`) → `reseed_contract` → `expand_hidden_tests` → `reference_create` → `reference_review` (submit, approve, activate) → `oracle_execute --execute` → `quality_gate --report-out` → `question_review` → `question_approve` → `question_status --to PENDING_REVIEW` → `question_promote` → `question_status --to PUBLISHED`. Each step is printed with the flags that make it act (`--apply` for the batch commands, plus `--confirm` on production and `--local` on any other database; see *Content-trust commands* for the rest). A dry run is not a completed step. Each step also says how it depends on earlier ones: *checks* (the command refuses without it), *with --batch, checks*, *reads a file from* (a file of any origin), *does not refuse without* (the result fails instead), or *must follow, unchecked*. Two orders are not enforced: the contract choice must come before the suite, but `expand_hidden_tests` does not check it and `reseed_contract` refuses once a suite exists (GR-105); and review should come before approval, but `question_review` leaves no record, `question_approve --dry-run` prints the same digest, and no second reviewer is required (GR-104). Traps: generated files are applied by question id from any batch or none (GR-103); a quality report is an unauthenticated file whose recorded provenance nothing checks, so re-run `quality_gate` after any suite change (GR-102); `oracle_execute` without `--execute` still runs every case on Judge0 and records nothing; approval also refuses on a content-quarantine entry or a repeat approval of the same artifact. The route was checked against the code; it has never been run end to end. On this route, `question_promote` is the step that sets `ORACLE_VERIFIED`; no earlier step verifies or publishes anything. **Python only (GR-101):** JavaScript, Java, C and C++ have no reviewed starter-authoring route yet. **Served before verified (GR-28):** a question with a real statement and hidden tests is served as practice whatever its status or trust. |
 | `backfill_boilerplate` | Add missing language stubs to already-seeded questions (~5× cheaper than regeneration) |
 | `restore_questions` | Re-import missing rows for named topics from the canonical CSV |
 | `cleanup_question_bank --apply` | Remove junk topics with their questions (dry-run by default) |
@@ -1471,9 +1470,28 @@ The problem bank is maintained by idempotent management commands — all dry-run
 
 ### Content-trust commands (P2.7)
 
-Every one of these is **dry-run by default** and requires `--apply --confirm`
-to write. Each also names the database alias it must run under, and refuses to
-start if that role holds more privilege than the operation needs.
+How each one acts — read from its argument parser; a dry run is not a
+completed step:
+
+- `preimage_capture`, `reseed_orchestrate`, `reseed_contract`,
+  `expand_hidden_tests`, `question_status`: print a plan unless `--apply` is
+  given. On production `--confirm` is also required; on any other database
+  `--local` is (as it is for `reseed_generate`).
+- `reseed_generate`: writes its files only with `--emit`.
+- `reference_create`: no dry run — it refuses without `--confirm`.
+- `reference_review`: `submit`, `approve --confirm`, `activate`, each with
+  `--operator`; `list` and `inspect` change nothing.
+- `oracle_execute`: records evidence only with `--execute --operator`.
+  Without `--execute` it still runs every case on Judge0, using quota, and
+  records nothing.
+- `quality_gate`: writes its report file only with `--report-out`; it never
+  writes the database.
+- `question_review`: read-only.
+- `question_approve`, `question_promote`: no `--apply` — they write when
+  run, refuse without `--confirm`, and only print a plan with `--dry-run`.
+
+Each also names the database alias it must run under, and refuses to start if
+that role holds more privilege than the operation needs.
 
 | Command | Writes | Role / alias |
 |---|---|---|
@@ -1485,14 +1503,15 @@ start if that role holds more privilege than the operation needs.
 | `declare_signature` | `boilerplate_code` (records `SIGNATURE_DECLARATION`) | `boilerplate` |
 | `remediate_boilerplate` | `boilerplate_code` — **annotation-only**, refuses renamed/reordered/added parameters | `boilerplate` |
 | `remediate_contract` | `execution_contract_version` | `contract` |
+| `reseed_contract` | `execution_contract_version` (records `CONTRACT_DECLARATION`; refuses once any hidden test exists) | `contract` |
 | `expand_hidden_tests` / `remediate_hidden_tests` | `hidden_test_cases` | `hiddentest` |
-| `quality_gate` | nothing — reports Tier-1/Tier-2 kill rates | `default` |
+| `quality_gate` | nothing in the database — reports Tier-1/Tier-2 kill rates; with `--report-out`, a JSON report file whose recorded provenance nothing checks (GR-102) | `default` |
 | `reference_create` / `reference_review` | `ReferenceSolution` lifecycle | `oracle` |
 | `oracle_execute` | `OracleExecution` provenance only | `oracle` |
 | `question_approve` | `QuestionApproval` | `approve` |
 | `question_promote` | `trust_state` | `promote` |
 | `question_status` | `status` | `status` |
-| `reseed_orchestrate` | `ReseedLedger` only — stages 1–2 (via `reseed_statement` and `declare_signature`), stops at `SIGNATURE_WRITTEN` | `reseed` |
+| `reseed_orchestrate` | `ReseedLedger` only — stages 1–2 (via `reseed_statement` under `--statement-alias` and `declare_signature` under `--signature-alias`), stops at `SIGNATURE_WRITTEN` | ledger role `learnlm_reseed_rw` (`ALLOWED_RESEED_ROLES`); `settings.py` defines no alias for it, and which role `default` connects as depends on deployment configuration this README does not describe |
 | `kt_data_readiness` / `kt_dataset_build` | nothing (read-only) | `default` |
 
 **No command writes `expected_output`.** That is deliberate and tested.

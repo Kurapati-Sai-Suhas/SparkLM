@@ -37,11 +37,24 @@ whole write path rather than add more label checks.
 
 The P2.7 route, `P27_ROUTE` below: fourteen steps over thirteen commands
 (`question_status` runs twice), each command with its own role and gates.
-The order and every stated
-prerequisite were read from the commands' own code (QP-G86b.1, after the
-first version of this notice was found to omit five required commands), and
-`test_qpg86b_legacy_reseed_retired` pins each prerequisite against the code
-that enforces it. The refusal prints the route, with three disclosures:
+The order was read from the commands' own code (QP-G86b.1, after the first
+version of this notice omitted five required commands). QP-G86b.2, after an
+independent review, stopped calling every dependency a check. Each one now
+has a kind, and only the first is a check the command itself makes:
+
+  checked            the command refuses unless the earlier result is there
+  checked if --batch only when the optional --batch is given
+  file               it reads a file the earlier step writes; it checks the
+                     file exists and parses, never where it came from
+  soft               nothing refuses; the result is a failure instead
+  order              it must come later, but nothing checks that it does
+
+Each step also carries `run`: the flags, read from its parser, that make it
+act. Without them most steps print only a plan. `test_qpg86b_legacy_reseed_
+retired` pins every dependency with a witness labelled by its evidence: it
+runs the real command, calls the real check, or only searches source text.
+None of that shows the route works end to end; it has never been run on a
+real question. The refusal prints the route, with three disclosures:
 
   * Python only (GR-101): the reviewed route generates and declares Python
     starters only; JavaScript, Java, C and C++ have no reviewed
@@ -99,100 +112,214 @@ def tag_unverified(cases):
     return tagged
 
 
+#: How one step depends on an earlier one (QP-G86b.2). Only CHECKED means
+#: the dependent command itself refuses when the earlier result is missing.
+CHECKED = "checked"
+IF_BATCH = "checked if --batch"
+FILE = "file"
+SOFT = "soft"
+ORDER = "order"
+DEPENDENCY_KINDS = (CHECKED, IF_BATCH, FILE, SOFT, ORDER)
+
+#: How each kind is printed, with the earlier step numbers in place of {}.
+#: Only CHECKED is printed as "checks".
+KIND_LABELS = {
+    CHECKED: "checks {}",
+    IF_BATCH: "with --batch, checks {}",
+    FILE: "reads a file from {}",
+    SOFT: "does not refuse without {}",
+    ORDER: "must follow {}, unchecked",
+}
+
+#: What each kind means, in the order the notice explains them.
+KIND_MEANINGS = {
+    CHECKED: "the command itself refuses unless step N's result is there",
+    IF_BATCH: "checked only when the optional --batch is given",
+    FILE: "it needs a file step N writes; it checks the file exists and "
+          "parses, never where it came from",
+    SOFT: "nothing refuses; without step N the result is a failure instead",
+    ORDER: "it must come after step N, but nothing checks that it did",
+}
+
+
+class Dependency(NamedTuple):
+    """One earlier step this step depends on, and how."""
+    on: str
+    kind: str
+
+
 class P27Step(NamedTuple):
-    """One step of the route: the command, what it does, what must precede."""
+    """One step: the command, the flags that make it act, what it does, and
+    the earlier steps it depends on."""
     step: str
     command: str
+    run: str
     does: str
-    requires: tuple
+    needs: tuple
 
 
-#: The P2.7 route, in order (QP-G86b.1). `requires` names the earlier steps
-#: whose effect this step's command checks for directly; every such edge is
-#: pinned in `test_qpg86b_legacy_reseed_retired` against the code that
-#: enforces it. `reference` may run at any point before `reference_review`;
-#: nothing in the code orders it against the authoring steps.
+#: The P2.7 route, in order. Read from the commands' code (QP-G86b.1) and
+#: classified (QP-G86b.2): every dependency is pinned, with its kind and the
+#: kind of evidence behind it, in `test_qpg86b_legacy_reseed_retired`. The
+#: `run` flags were read from each command's argument parser. `reference`
+#: may run at any point before `reference_review`; nothing in the code orders
+#: it against the authoring steps. The route has never been run end to end.
 P27_ROUTE = (
-    P27Step("capture", "preimage_capture",
-            "opens a remediation batch and captures each question's "
-            "pre-image; run it again with --freeze to freeze the batch", ()),
-    P27Step("generate", "reseed_generate",
-            "writes <id>.statement.html and a Python <id>.starter.py from "
-            "operator specifications (--spec-dir) for the frozen batch named "
-            "by --batch: files only, no database write. Without --batch the "
-            "manifest marks them inapplicable, but no later step reads that "
-            "mark (GR-103), so always pass it. The formatter is a stub by "
-            "default, or Gemini/Groq via --provider", ("capture",)),
-    P27Step("orchestrate", "reseed_orchestrate",
-            "once a human has reviewed those files, applies them through "
-            "reseed_statement and declare_signature (Python signatures "
-            "only); refuses a batch that is not frozen; stops at "
-            "SIGNATURE_WRITTEN", ("capture", "generate")),
-    P27Step("contract", "reseed_contract",
-            "chooses the execution contract for a question the frozen batch "
-            "holds; refuses until the Python signature is declared, and once "
-            "any hidden test exists", ("capture", "orchestrate")),
-    P27Step("suite", "expand_hidden_tests",
-            "adds hidden test cases from a reviewed plan (--plan) to a "
-            "question the frozen batch holds a pre-image of; each case must "
-            "bind to the declared signature and contract",
-            ("capture", "orchestrate", "contract")),
-    P27Step("reference", "reference_create",
-            "stores a reference solution from a file, as DRAFT and inactive",
-            ()),
-    P27Step("reference_review", "reference_review",
-            "submit, approve, activate: only an approved, active, unchanged "
-            "reference is canonical, and a question has exactly one",
-            ("reference",)),
-    P27Step("oracle", "oracle_execute",
-            "runs the canonical reference against the stored hidden cases on "
-            "Judge0 and records each execution; it cannot write expected "
-            "outputs and does not decide who is right when it disagrees "
-            "with a stored answer: a human adjudicates, then repairs the "
-            "answer (remediate_hidden_tests) or replaces the reference, and "
-            "the step is re-run",
-            ("suite", "reference_review")),
-    P27Step("quality", "quality_gate",
-            "runs the mutation quality gate against the stored suite on "
-            "Judge0 and writes its JSON report with --report-out; no "
-            "database write. A --structural-only run executes nothing, "
-            "writes no report and cannot pass. Re-run it after any change "
-            "to the suite: review and approval do not check which suite a "
-            "report measured (GR-102)", ("suite",)),
-    P27Step("review", "question_review",
-            "read-only: shows the grading artifact and prints its digest; "
-            "needs the canonical reference and the quality report, and lists "
-            "as blockers every case without agreeing Oracle executions that "
-            "match the stored answer", ("reference_review", "quality")),
-    P27Step("approve", "question_approve",
-            "records a human approval of that digest and quality report; "
-            "refuses while any blocker remains, and changes no trust field",
-            ("oracle", "quality", "review")),
-    P27Step("pending", "question_status",
-            "--to PENDING_REVIEW: moves a question the frozen batch holds out "
-            "of DRAFT; no Oracle or approval evidence is required, but "
-            "promotion refuses a DRAFT question", ("capture",)),
-    P27Step("promote", "question_promote",
-            "sets trust_state ORACLE_VERIFIED and verified_language only if, "
-            "at that moment, an approval exists, its schema and digest still "
-            "match, the reference is canonical, the Oracle evidence "
-            "resolves, the approved quality verdict passed and the status is "
-            "not DRAFT", ("approve", "pending")),
-    P27Step("publish", "question_status",
-            "--to PUBLISHED: requires ORACLE_VERIFIED and re-checks the "
-            "promoted approval (its reference still canonical, its digest "
-            "still matching); adaptive eligibility then holds in the "
-            "verified language only", ("capture", "promote")),
+    P27Step(
+        "capture", "preimage_capture",
+        "--batch B --questions ID ... --purpose TEXT --operator U --apply; "
+        "then --batch B --freeze --operator U --apply",
+        "opens a remediation batch and captures each listed question's "
+        "pre-image; the second run freezes the batch, after which its "
+        "membership cannot change", ()),
+    P27Step(
+        "generate", "reseed_generate",
+        "--spec-dir DIR --out-dir DIR --batch B --operator U --emit "
+        "(without --emit nothing is written)",
+        "writes <id>.statement.html and a Python <id>.starter.py from "
+        "operator specifications: files only, no database write. Pass the "
+        "frozen batch: without --batch the manifest marks the files "
+        "inapplicable, but no later step reads that mark, and files are "
+        "applied by question id alone, from any batch or none (GR-103). The "
+        "formatter is a stub by default, or Gemini/Groq via --provider",
+        (Dependency("capture", IF_BATCH),)),
+    P27Step(
+        "orchestrate", "reseed_orchestrate",
+        "--batch B --operator U --content-dir DIR --statement-alias A "
+        "--signature-alias A --apply",
+        "once a human has reviewed those files, applies them through "
+        "reseed_statement and declare_signature (Python signatures only); "
+        "refuses a batch that is not frozen; stops at SIGNATURE_WRITTEN. Its "
+        "closing message lists hidden tests before the contract: follow "
+        "this route instead",
+        (Dependency("capture", CHECKED), Dependency("generate", FILE))),
+    P27Step(
+        "contract", "reseed_contract",
+        "--batch B --question Q --expect-digest D --reason TEXT --operator U "
+        "--apply",
+        "chooses the execution contract for a question the frozen batch "
+        "holds; refuses until the Python signature is declared. Do it "
+        "before step 5: step 5 does not check it, and once any hidden test "
+        "exists this command refuses, so a skipped choice stays at the "
+        "default v1 and changing it may need a rollback (GR-105)",
+        (Dependency("capture", CHECKED), Dependency("orchestrate", CHECKED))),
+    P27Step(
+        "suite", "expand_hidden_tests",
+        "--batch B --question Q --plan PLAN --reason TEXT --operator U "
+        "--apply (--expect-digest D optional)",
+        "adds hidden test cases from a reviewed plan to a question the "
+        "frozen batch holds a pre-image of; each case must bind to the "
+        "declared signature under the question's current contract. It does "
+        "not check that step 4 ran (GR-105)",
+        (Dependency("capture", CHECKED), Dependency("orchestrate", CHECKED),
+         Dependency("contract", ORDER))),
+    P27Step(
+        "reference", "reference_create",
+        "--question Q --language L --source-file F --origin O --operator U "
+        "--confirm (without --confirm it refuses; there is no dry run)",
+        "stores a reference solution from a file, as DRAFT and inactive",
+        ()),
+    P27Step(
+        "reference_review", "reference_review",
+        "submit ID --operator U; approve ID --operator U --confirm; "
+        "activate ID --operator U",
+        "submit, approve, activate: only an approved, active, unchanged "
+        "reference is canonical, and a question has exactly one",
+        (Dependency("reference", CHECKED),)),
+    P27Step(
+        "oracle", "oracle_execute",
+        "--question Q --execute --operator U",
+        "runs every stored hidden case twice against the canonical "
+        "reference on Judge0 and, with --execute, records each execution. "
+        "Without --execute it still runs every case on Judge0, using quota, "
+        "and records nothing. It cannot write expected outputs and does not "
+        "decide who is right when it disagrees with a stored answer: a human "
+        "adjudicates, then repairs the answer (remediate_hidden_tests) or "
+        "replaces the reference, and the step is re-run. Its help text says "
+        "no question-approval step exists; steps 10-11 are that step",
+        (Dependency("suite", CHECKED),
+         Dependency("reference_review", CHECKED))),
+    P27Step(
+        "quality", "quality_gate",
+        "--question Q --operator U --spec SPEC --report-out FILE",
+        "runs the mutation quality gate against the stored suite on Judge0 "
+        "and, with --report-out, writes a JSON report; no database write. "
+        "An empty or short suite is not refused: the report fails. A "
+        "--structural-only run executes nothing, writes no report and cannot "
+        "pass. The report is a plain file whose recorded provenance nothing "
+        "checks (GR-102): re-run the gate after any change to the suite",
+        (Dependency("suite", SOFT),)),
+    P27Step(
+        "review", "question_review",
+        "--question Q --operator U --quality-report FILE",
+        "read-only: shows the grading artifact and prints its digest; needs "
+        "the canonical reference and the quality report file, and lists as "
+        "blockers every case without agreeing Oracle executions that match "
+        "the stored answer. It leaves no record that anyone reviewed "
+        "anything (GR-104)",
+        (Dependency("reference_review", CHECKED),
+         Dependency("quality", FILE))),
+    P27Step(
+        "approve", "question_approve",
+        "--question Q --operator U --quality-report FILE --digest D --confirm "
+        "(without --confirm it refuses; --dry-run only prints the plan)",
+        "records a human approval of that digest and quality report; it "
+        "changes no trust field. It refuses while any blocker remains: "
+        "missing or disagreeing Oracle evidence, a failing quality verdict, "
+        "a content-quarantine entry for the question, or an approval of this "
+        "exact artifact already on record. It does not check that step 10 "
+        "ran: its own --dry-run prints the same digest, and no second "
+        "reviewer is required (GR-104)",
+        (Dependency("reference_review", CHECKED),
+         Dependency("oracle", CHECKED), Dependency("quality", FILE),
+         Dependency("review", ORDER))),
+    P27Step(
+        "pending", "question_status",
+        "--batch B --question Q --to PENDING_REVIEW --digest D --reason TEXT "
+        "--operator U --apply",
+        "moves a question the frozen batch holds out of DRAFT; it needs no "
+        "Oracle or approval evidence, but promotion refuses a DRAFT question",
+        (Dependency("capture", CHECKED),)),
+    P27Step(
+        "promote", "question_promote",
+        "--question Q --operator U --confirm (without --confirm it refuses; "
+        "--dry-run only prints the plan)",
+        "sets trust_state ORACLE_VERIFIED and verified_language only if, at "
+        "that moment, an approval exists, its schema and digest still match, "
+        "the reference is canonical, the Oracle evidence resolves, the "
+        "approved quality verdict passed and the status is not DRAFT",
+        (Dependency("reference_review", CHECKED),
+         Dependency("oracle", CHECKED), Dependency("approve", CHECKED),
+         Dependency("pending", CHECKED))),
+    P27Step(
+        "publish", "question_status",
+        "--batch B --question Q --to PUBLISHED --digest D --reason TEXT "
+        "--operator U --apply",
+        "requires ORACLE_VERIFIED, status PENDING_REVIEW and the promoted "
+        "approval, re-checked: its reference still canonical, its digest "
+        "still matching, no artifact blocker; adaptive eligibility then "
+        "holds in the verified language only",
+        (Dependency("capture", CHECKED),
+         Dependency("reference_review", CHECKED),
+         Dependency("oracle", CHECKED), Dependency("approve", CHECKED),
+         Dependency("pending", CHECKED), Dependency("promote", CHECKED))),
 )
 
 _NUMBER = {step.step: number for number, step in enumerate(P27_ROUTE, 1)}
 
 
-def _route_line(number, step):
-    """One printed step: number, command, the steps it needs, what it does."""
-    numbers = sorted(_NUMBER[required] for required in step.requires)
-    needs = (f"[needs {', '.join(map(str, numbers))}] " if numbers else "")
-    return f"{number:>2}. {step.command:<19} {needs}{step.does}"
+def _route_lines(number, step):
+    """The step's line — number, command, dependencies, what it does — and
+    its `run:` line."""
+    parts = []
+    for kind in DEPENDENCY_KINDS:
+        numbers = sorted(_NUMBER[d.on] for d in step.needs if d.kind == kind)
+        if numbers:
+            listed = ", ".join(map(str, numbers))
+            parts.append(KIND_LABELS[kind].format(listed))
+    needs = f"[{'; '.join(parts)}] " if parts else ""
+    return [f"{number:>2}. {step.command:<19} {needs}{step.does}",
+            f"      run: {step.run}"]
 
 
 #: The commands of the route, in order (`question_status` appears twice).
@@ -202,12 +329,20 @@ RETIREMENT_NOTICE = "\n".join(
     ["reseed_questions is retired (QP-G86b). It no longer creates or updates "
      "questions, statements, starter code or hidden tests, and it calls no "
      "LLM. Nothing was read or written.",
-     "Author placeholder questions through the P2.7 route, in this order. "
-     "[needs N] lists the earlier steps whose result a step's command "
-     "checks for; each command documents its arguments in its module "
-     "docstring:"]
-    + [_route_line(number, step)
-       for number, step in enumerate(P27_ROUTE, start=1)]
+     "Author placeholder questions through the P2.7 route below, in this "
+     "order. The list was checked against the commands' code; the route "
+     "itself has never been run end to end.",
+     "How to read it:",
+     "  - run: gives the flags that make a step act. Without them most "
+     "steps only print a plan, and a dry run is not a completed step: "
+     "nothing it shows has been written, verified, approved or published. "
+     "On production every --apply also needs --confirm; on any other "
+     "database the batch commands need --local. Each command's database "
+     "alias is in the README (Content-trust commands)."]
+    + [f"  - [{KIND_LABELS[kind].format('N')}]: {KIND_MEANINGS[kind]}"
+       for kind in DEPENDENCY_KINDS]
+    + [line for number, step in enumerate(P27_ROUTE, start=1)
+       for line in _route_lines(number, step)]
     + ["Know before you start:",
        "  - Python only (GR-101): the reviewed route generates and declares "
        "Python starters only. JavaScript, Java, C and C++ have no reviewed "
@@ -216,8 +351,8 @@ RETIREMENT_NOTICE = "\n".join(
        "statement and hidden tests it is served as practice, whatever its "
        "status or trust, before any Oracle step has run.",
        "  - External services: reseed_generate may call Gemini or Groq; "
-       "oracle_execute and quality_gate run code on Judge0 and use its "
-       "quota."])
+       "oracle_execute, with or without --execute, and quality_gate run "
+       "code on Judge0 and use its quota."])
 
 
 class Command(BaseCommand):

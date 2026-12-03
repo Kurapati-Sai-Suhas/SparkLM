@@ -1,5 +1,6 @@
 """
-QP-G86b / QP-G86b.1: the legacy `reseed_questions` command is retired.
+QP-G86b / QP-G86b.1 / QP-G86b.2: the legacy `reseed_questions` command is
+retired, and its refusal prints the P2.7 route.
 
 QP-G86 refused LLM-made expected outputs by reading a provenance tag. The
 independent review showed what a tag cannot settle:
@@ -29,6 +30,15 @@ the claims:
     statically, and the claim is no wider than these two checks;
   * "no LLM" covers every LLM entry point, and the module's whole import
     graph is checked, not just its own import lines.
+
+QP-G86b.2 (after the independent review of QP-G86b.1) stopped the notice
+claiming more than the code does. Each dependency between steps now has a
+kind — checked by the command, checked only with --batch, a file of any
+origin, soft, or order only — and a witness test, labelled by its evidence:
+it runs the real command, calls the real check that command calls, or only
+searches source text. A source-text witness shows the code still contains a
+call; it cannot show that the call is reached. None of these tests shows the
+route works end to end: it has never been run in sequence on a real question.
 
 Suite fixtures carry their origin honestly. None of them unlocks anything:
 
@@ -64,10 +74,14 @@ from django.test.utils import CaptureQueriesContext
 from django.utils.connection import BaseConnectionHandler
 
 from groups import (
-    ai_services, coding_views, oracle, pre_image, question_artifact,
-    reseed_authoring, reseed_generation, suite_admission,
+    ai_services, coding_views, content_quarantine, hidden_test_quality,
+    oracle, oracle_pipeline, pre_image, question_artifact, reseed_authoring,
+    reseed_generation, suite_admission,
 )
+from groups.management.commands import _preimage_ops as ops
 from groups.management.commands import _question_trust as trust
+from groups.management.commands import backfill_boilerplate
+from groups.management.commands import quality_gate as quality_gate_command
 from groups.management.commands import question_status as status_command
 from groups.management.commands import reseed_questions
 from groups.models import (
@@ -314,11 +328,15 @@ def test_every_legacy_invocation_raises_exactly_the_notice(topic, tmp_path,
 
 
 # ═════════════════════════════════════════════════════════════
-# The P2.7 route: complete, ordered, and each step's prerequisite pinned
+# The P2.7 route: order, dependency kinds, flags — and the evidence for each
 # ═════════════════════════════════════════════════════════════
+#
+# These are DOCUMENTATION tests. They check that what the retirement notice
+# tells an operator matches the code. They do not show that the 14 steps work
+# end to end — the route has never been run in sequence on a real question.
 
-#: The route, source-verified (QP-G86b.1). Each edge (step, prerequisite) is
-#: enforced by the code each witness test below names.
+#: The step order (a change detector: it pins the order the notice prints;
+#: the evidence that the order is right is the witness map below).
 EXPECTED_ROUTE = (
     ("capture", "preimage_capture"), ("generate", "reseed_generate"),
     ("orchestrate", "reseed_orchestrate"), ("contract", "reseed_contract"),
@@ -328,109 +346,311 @@ EXPECTED_ROUTE = (
     ("approve", "question_approve"), ("pending", "question_status"),
     ("promote", "question_promote"), ("publish", "question_status"),
 )
-EXPECTED_PREREQUISITES = {
-    ("generate", "capture"),
-    ("orchestrate", "capture"), ("orchestrate", "generate"),
-    ("contract", "capture"), ("contract", "orchestrate"),
-    ("suite", "capture"), ("suite", "orchestrate"), ("suite", "contract"),
-    ("reference_review", "reference"), ("oracle", "suite"),
-    ("oracle", "reference_review"), ("quality", "suite"),
-    ("review", "reference_review"), ("review", "quality"),
-    ("approve", "review"), ("approve", "quality"), ("approve", "oracle"),
-    ("pending", "capture"),
-    ("promote", "approve"), ("promote", "pending"),
-    ("publish", "capture"), ("publish", "promote"),
+
+#: The dependency kinds, spelled as the command spells them.
+CHECKED, IF_BATCH, FILE, SOFT, ORDER = (
+    "checked", "checked if --batch", "file", "soft", "order")
+
+#: How each witness gets its evidence.
+COMMAND = "runs the real command"
+FUNCTION = "calls the real check the command calls"
+SOURCE = "source text only"
+
+#: Every dependency the notice states, its kind, and the test that witnesses
+#: it. A SOURCE witness only shows the code still contains a call or a string;
+#: it cannot show the call is reached at runtime.
+WITNESSES = {
+    ("generate", "capture"): (
+        IF_BATCH,
+        "test_generation_checks_the_batch_only_when_one_is_given", SOURCE),
+    ("orchestrate", "capture"): (
+        CHECKED,
+        "test_orchestration_refuses_a_batch_that_is_not_frozen", COMMAND),
+    ("orchestrate", "generate"): (
+        FILE,
+        "test_orchestration_reads_the_files_and_never_the_manifest", SOURCE),
+    ("contract", "capture"): (
+        CHECKED,
+        "test_batch_scoped_steps_refuse_an_unfrozen_batch", COMMAND),
+    ("contract", "orchestrate"): (
+        CHECKED,
+        "test_the_contract_needs_a_declared_signature_and_an_empty_suite",
+        FUNCTION),
+    ("suite", "capture"): (
+        CHECKED,
+        "test_batch_scoped_steps_refuse_an_unfrozen_batch", COMMAND),
+    ("suite", "orchestrate"): (
+        CHECKED,
+        "test_suite_cases_cannot_bind_before_the_signature_is_declared",
+        FUNCTION),
+    ("suite", "contract"): (
+        ORDER,
+        "test_suite_admission_does_not_check_that_the_contract_step_ran",
+        FUNCTION),
+    ("reference_review", "reference"): (
+        CHECKED,
+        "test_a_drafted_reference_is_not_canonical_until_reviewed", FUNCTION),
+    ("oracle", "suite"): (
+        CHECKED,
+        "test_the_oracle_refuses_without_a_suite_or_a_canonical_reference",
+        FUNCTION),
+    ("oracle", "reference_review"): (
+        CHECKED,
+        "test_the_oracle_refuses_without_a_suite_or_a_canonical_reference",
+        FUNCTION),
+    ("quality", "suite"): (
+        SOFT,
+        "test_the_quality_gate_fails_an_empty_suite_instead_of_refusing",
+        FUNCTION),
+    ("review", "reference_review"): (
+        CHECKED,
+        "test_review_and_approval_refuse_without_a_canonical_reference",
+        COMMAND),
+    ("review", "quality"): (
+        FILE,
+        "test_a_quality_report_is_read_without_checking_what_it_measured",
+        FUNCTION),
+    ("approve", "reference_review"): (
+        CHECKED,
+        "test_review_and_approval_refuse_without_a_canonical_reference",
+        COMMAND),
+    ("approve", "oracle"): (
+        CHECKED,
+        "test_the_artifact_blocks_approval_without_oracle_evidence", FUNCTION),
+    ("approve", "quality"): (
+        FILE,
+        "test_a_quality_report_is_read_without_checking_what_it_measured",
+        FUNCTION),
+    ("approve", "review"): (
+        ORDER,
+        "test_approval_prints_its_own_digest_without_question_review",
+        COMMAND),
+    ("pending", "capture"): (
+        CHECKED,
+        "test_batch_scoped_steps_refuse_an_unfrozen_batch", COMMAND),
+    ("promote", "approve"): (
+        CHECKED,
+        "test_promotion_refuses_without_an_approval", COMMAND),
+    ("promote", "pending"): (
+        CHECKED,
+        "test_promotion_cannot_happen_while_the_question_is_draft", FUNCTION),
+    ("promote", "reference_review"): (
+        CHECKED,
+        "test_promotion_and_publication_rebuild_reference_and_evidence",
+        SOURCE),
+    ("promote", "oracle"): (
+        CHECKED,
+        "test_promotion_and_publication_rebuild_reference_and_evidence",
+        SOURCE),
+    ("publish", "capture"): (
+        CHECKED,
+        "test_batch_scoped_steps_refuse_an_unfrozen_batch", COMMAND),
+    ("publish", "pending"): (
+        CHECKED,
+        "test_publication_is_reachable_only_from_pending_review", FUNCTION),
+    ("publish", "approve"): (
+        CHECKED,
+        "test_publication_refuses_without_an_approval_or_promotion", FUNCTION),
+    ("publish", "promote"): (
+        CHECKED,
+        "test_publication_refuses_without_an_approval_or_promotion", FUNCTION),
+    ("publish", "reference_review"): (
+        CHECKED,
+        "test_promotion_and_publication_rebuild_reference_and_evidence",
+        SOURCE),
+    ("publish", "oracle"): (
+        CHECKED,
+        "test_promotion_and_publication_rebuild_reference_and_evidence",
+        SOURCE),
 }
 
-#: What each printed step must say, beyond its command name: the inputs an
-#: operator must supply and the limits they must know. Each phrase is backed
-#: by a witness below or by the command's own source.
+#: What each printed step must say, beyond its command name: the inputs and
+#: flags an operator must supply and the limits they must know.
 MATERIAL = {
-    "capture": ("--freeze",),
-    "generate": ("--batch", "--spec-dir", "Python", "inapplicable",
+    "capture": ("--freeze", "--apply"),
+    "generate": ("--batch", "--spec-dir", "--emit", "Python", "inapplicable",
                  "GR-103", "--provider"),
-    "orchestrate": ("human", "frozen", "Python", "SIGNATURE_WRITTEN"),
-    "contract": ("signature", "hidden test"),
-    "suite": ("--plan", "frozen", "signature", "contract"),
-    "reference": ("DRAFT", "inactive"),
-    "reference_review": ("submit", "approve", "activate", "canonical"),
-    "oracle": ("Judge0", "cannot write expected outputs", "adjudicates"),
-    "quality": ("Judge0", "--report-out", "--structural-only",
-                "cannot pass", "GR-102"),
-    "review": ("read-only", "digest", "quality report", "blockers"),
-    "approve": ("digest", "quality report", "blocker", "no trust field"),
-    "pending": ("PENDING_REVIEW", "DRAFT"),
-    "promote": ("ORACLE_VERIFIED", "verified_language", "not DRAFT"),
-    "publish": ("PUBLISHED", "ORACLE_VERIFIED", "verified language"),
+    "orchestrate": ("human", "frozen", "Python", "SIGNATURE_WRITTEN",
+                    "--content-dir", "--apply", "closing message"),
+    "contract": ("signature", "before step 5", "GR-105", "v1", "rollback",
+                 "--apply"),
+    "suite": ("--plan", "frozen", "does not check that step 4 ran",
+              "GR-105", "--apply"),
+    "reference": ("DRAFT", "inactive", "--confirm"),
+    "reference_review": ("submit", "approve", "activate", "canonical",
+                         "--confirm"),
+    "oracle": ("Judge0", "--execute", "records nothing",
+               "cannot write expected outputs", "adjudicates",
+               "no question-approval step"),
+    "quality": ("Judge0", "--report-out", "--structural-only", "cannot pass",
+                "GR-102", "not refused"),
+    "review": ("read-only", "digest", "quality report", "blockers",
+               "no record", "GR-104"),
+    "approve": ("digest", "quality report", "content-quarantine",
+                "already on record", "GR-104", "--confirm", "--dry-run"),
+    "pending": ("PENDING_REVIEW", "DRAFT", "--apply"),
+    "promote": ("ORACLE_VERIFIED", "verified_language", "not DRAFT",
+                "--confirm"),
+    "publish": ("PUBLISHED", "ORACLE_VERIFIED", "PENDING_REVIEW",
+                "verified language", "--apply"),
 }
 
+#: The switch that makes each command act, and the source text through which
+#: the command reads it. Verified against the parsers below.
+WRITE_SWITCH = {
+    "preimage_capture": ("--apply", 'options["apply"]'),
+    "reseed_generate": ("--emit", 'options["emit"]'),
+    "reseed_orchestrate": ("--apply", 'options["apply"]'),
+    "reseed_contract": ("--apply", 'options["apply"]'),
+    "expand_hidden_tests": ("--apply", 'options["apply"]'),
+    "reference_create": ("--confirm", 'options["confirm"]'),
+    "reference_review": ("--confirm", 'options["confirm"]'),
+    "oracle_execute": ("--execute", 'options["execute"]'),
+    "quality_gate": ("--report-out", 'options["report_out"]'),
+    "question_approve": ("--confirm", 'options["confirm"]'),
+    "question_status": ("--apply", 'options["apply"]'),
+    "question_promote": ("--confirm", 'options["confirm"]'),
+}
 
-def test_the_route_is_the_complete_source_verified_one():
+REAL_STATEMENT = "<p>A real statement for a witness question.</p>"
+NO_DIGEST = "0" * 64
+#: A well-formed quality report, as a person could type it.
+HAND_WRITTEN_REPORT = {"tier1_kill_rate": 1.0, "tier2_kill_rate": 1.0,
+                       "blockers": [], "mutant_identifiers": []}
+
+
+@pytest.fixture
+def staff(django_user_model):
+    return django_user_model.objects.create_user(
+        username="qpg86b2-operator", password="pw", is_staff=True)
+
+
+@pytest.fixture
+def open_batch(staff):
+    return RemediationBatch.objects.create(
+        batch_key="qpg86b2-open", purpose="witness", created_by=staff)
+
+
+def canonical(question, staff):
+    """An approved, active reference — the one canonical reference."""
+    reference = ReferenceSolution.objects.create(
+        question=question, language="python",
+        source_code=FIVE_STARTERS["python"],
+        origin=ReferenceSolution.ORIGIN_HUMAN)
+    reference.submit_for_review()
+    reference.approve(by=staff)
+    reference.activate()
+    reference.refresh_from_db()
+    return reference
+
+
+def never_run(*_args, **_kwargs):
+    raise AssertionError("no case may be executed here")
+
+
+def _source(relative):
+    return (GROUPS_DIR / relative).read_text(encoding="utf-8")
+
+
+def _printed_block(number, step):
+    """The step's line and its `run:` line, as the notice prints them."""
+    lines = reseed_questions.RETIREMENT_NOTICE.splitlines()
+    prefix = f"{number:>2}. {step.command}"
+    starts = [i for i, line in enumerate(lines) if line.startswith(prefix)]
+    assert len(starts) == 1, prefix
+    block = lines[starts[0]:starts[0] + 2]
+    assert block[1].lstrip().startswith("run: "), block
+    return "\n".join(block)
+
+
+# ── the route's shape ─────────────────────────────────────────────
+
+def test_the_route_order_is_the_one_the_notice_prints():
     route = tuple((s.step, s.command) for s in reseed_questions.P27_ROUTE)
     assert route == EXPECTED_ROUTE
     assert reseed_questions.P27_WORKFLOW == tuple(c for _s, c in route)
-    edges = {(s.step, r) for s in reseed_questions.P27_ROUTE
-             for r in s.requires}
-    assert edges == EXPECTED_PREREQUISITES
 
 
-def test_every_command_exists_and_every_prerequisite_comes_first():
+def test_every_dependency_points_backwards_and_has_a_known_kind():
+    assert reseed_questions.DEPENDENCY_KINDS == (
+        CHECKED, IF_BATCH, FILE, SOFT, ORDER)
     seen = set()
     for step in reseed_questions.P27_ROUTE:
         assert (COMMANDS_DIR / f"{step.command}.py").is_file(), step.command
-        assert set(step.requires) <= seen, (step.step, step.requires)
+        for dependency in step.needs:
+            assert dependency.kind in reseed_questions.DEPENDENCY_KINDS
+            assert dependency.on in seen, (step.step, dependency)
         seen.add(step.step)
+
+
+def test_every_dependency_has_a_witness_of_its_kind():
+    stated = {(step.step, dependency.on): dependency.kind
+              for step in reseed_questions.P27_ROUTE
+              for dependency in step.needs}
+    assert stated == {edge: kind for edge, (kind, _w, _e) in WITNESSES.items()}
+    for _edge, (_kind, witness, evidence) in WITNESSES.items():
+        assert callable(globals().get(witness)), witness
+        assert evidence in (COMMAND, FUNCTION, SOURCE)
+
+
+def test_only_checked_dependencies_are_called_checks():
+    """The notice never says a command checks something it does not: only
+    CHECKED dependencies are printed as `checks N`."""
+    labels = reseed_questions.KIND_LABELS
+    assert labels[reseed_questions.CHECKED] == "checks {}"
+    assert not any(label.startswith("checks") for kind, label in
+                   labels.items() if kind != reseed_questions.CHECKED)
+    numbers = {s.step: n for n, s in enumerate(reseed_questions.P27_ROUTE,
+                                               start=1)}
+    for number, step in enumerate(reseed_questions.P27_ROUTE, start=1):
+        first = _printed_block(number, step).splitlines()[0]
+        parts = []
+        for kind in reseed_questions.DEPENDENCY_KINDS:
+            nums = sorted(numbers[d.on] for d in step.needs if d.kind == kind)
+            if nums:
+                parts.append(labels[kind].format(", ".join(map(str, nums))))
+        head = f"{number:>2}. {step.command:<19} "
+        if parts:
+            assert first.startswith(f"{head}[{'; '.join(parts)}] "), first
+        else:
+            assert first.startswith(head + step.does[:30]), first
 
 
 def test_the_notice_lists_every_step_in_order_with_what_it_does():
     notice = reseed_questions.RETIREMENT_NOTICE
     positions = []
     for number, step in enumerate(reseed_questions.P27_ROUTE, start=1):
-        line = f"{number:>2}. {step.command}"
-        assert line in notice, line
-        assert step.does in notice, step.step
-        positions.append(notice.index(line))
+        block = _printed_block(number, step)
+        assert step.does in block, step.step
+        assert step.run in block, step.step
+        positions.append(notice.index(block))
     assert positions == sorted(positions)
-
-
-def _printed_line(number, step):
-    prefix = f"{number:>2}. {step.command}"
-    lines = [line for line in reseed_questions.RETIREMENT_NOTICE.splitlines()
-             if line.startswith(prefix)]
-    assert len(lines) == 1, prefix
-    return lines[0]
 
 
 def test_each_printed_step_states_its_material_inputs_and_limits():
     assert set(MATERIAL) == {s.step for s in reseed_questions.P27_ROUTE}
     for number, step in enumerate(reseed_questions.P27_ROUTE, start=1):
-        line = _printed_line(number, step)
+        block = _printed_block(number, step)
         for phrase in MATERIAL[step.step]:
-            assert phrase in line, (step.step, phrase)
+            assert phrase in block, (step.step, phrase)
 
 
-def test_the_notice_shows_which_earlier_steps_each_step_needs():
-    numbers = {s.step: n for n, s in enumerate(reseed_questions.P27_ROUTE,
-                                               start=1)}
-    for number, step in enumerate(reseed_questions.P27_ROUTE, start=1):
-        line = _printed_line(number, step)
-        if step.requires:
-            needs = ", ".join(str(n) for n in sorted(numbers[r]
-                                                     for r in step.requires))
-            assert f"[needs {needs}]" in line, (step.step, line[:60])
-        else:
-            assert "[needs" not in line, step.step
+def test_the_notice_explains_the_dependency_kinds_and_dry_runs_first():
+    notice = reseed_questions.RETIREMENT_NOTICE
+    preamble = notice[:notice.index(" 1. preimage_capture")]
+    for kind in reseed_questions.DEPENDENCY_KINDS:
+        assert reseed_questions.KIND_LABELS[kind].format("N") in preamble, kind
+    for phrase in ("a dry run is not a completed step", "--confirm",
+                   "--local", "README", "never been run end to end"):
+        assert phrase in preamble, phrase
 
 
 def test_the_notice_discloses_what_the_route_cannot_do_yet():
     notice = reseed_questions.RETIREMENT_NOTICE
-    # Python only (GR-101): no reviewed starter route for the other four.
     assert "Python only" in notice and "GR-101" in notice
     for label in ("JavaScript", "Java", "C", "C++"):
         assert re.search(rf"(?<![\w+]){re.escape(label)}(?![\w+])", notice)
-    # Unverified practice is served before any Oracle step (GR-28).
     assert "served as practice" in notice and "GR-28" in notice
-    # External providers: an LLM formatter, and Judge0.
     for provider in ("Gemini", "Groq", "Judge0"):
         assert provider in notice
 
@@ -442,17 +662,21 @@ def test_no_step_before_promotion_claims_verification_or_publication():
         assert notice.index(claim) > promote, claim
 
 
-# ── the witnesses: each prerequisite, in the code that enforces it ──────
+# ── flags (R-2): parser introspection plus the source that reads them ──
+
+def _parser(name):
+    command = load_command_class("groups", name)
+    return command.create_parser("manage.py", name)
+
 
 def _required_options(name):
-    command = load_command_class("groups", name)
-    parser = command.create_parser("manage.py", name)
-    return {option for action in parser._actions if action.required
+    return {option for action in _parser(name)._actions if action.required
             for option in action.option_strings}
 
 
-def _source(relative):
-    return (GROUPS_DIR / relative).read_text(encoding="utf-8")
+def _all_options(name):
+    return {option for action in _parser(name)._actions
+            for option in action.option_strings}
 
 
 @pytest.mark.parametrize("name,options", [
@@ -472,31 +696,118 @@ def test_each_step_requires_the_inputs_the_notice_says_it_needs(name,
     assert options <= _required_options(name), name
 
 
-def test_every_step_that_names_the_batch_needs_its_frozen_pre_image():
-    """generate (with --batch), contract, suite and both status steps call
-    `require_pre_image`; orchestration checks the batch state itself."""
-    assert "batch.state != RemediationBatch.STATE_CAPTURED" in _source(
-        "management/commands/reseed_orchestrate.py")
-    assert "batch.state = RemediationBatch.STATE_CAPTURED" in _source(
-        "pre_image.py")
-    for relative in ("reseed_generation.py",
-                     "management/commands/reseed_contract.py",
-                     "management/commands/expand_hidden_tests.py",
-                     "management/commands/question_status.py"):
-        assert "pre_image.require_pre_image(batch, question)" in _source(
-            relative), relative
+@pytest.mark.parametrize("step", reseed_questions.P27_ROUTE,
+                         ids=lambda step: step.step)
+def test_every_flag_in_the_notice_is_a_real_option_of_that_command(step):
+    named = set(re.findall(r"--[a-z][a-z-]*", step.run))
+    assert named, step.step
+    assert named <= _all_options(step.command), (
+        step.step, named - _all_options(step.command))
 
 
-def test_artifacts_generated_without_the_batch_are_only_marked():
-    """GR-103: without --batch the manifest says `applicable: false`, but no
-    step that applies artifacts reads the manifest."""
-    assert '"applicable": bool(accepted and spec.frozen)' in _source(
-        "reseed_generation.py")
+def test_reference_review_actions_are_the_parser_choices():
+    choices = next(action.choices for action in _parser(
+        "reference_review")._actions if action.dest == "action")
+    step = next(s for s in reseed_questions.P27_ROUTE
+                if s.step == "reference_review")
+    for action in ("submit", "approve", "activate"):
+        assert action in choices and action in step.run
+
+
+@pytest.mark.parametrize("command", sorted(WRITE_SWITCH))
+def test_each_step_names_the_switch_that_makes_it_act(command):
+    """Parser + source: the flag exists and the command reads it."""
+    switch, reads = WRITE_SWITCH[command]
+    assert switch in _all_options(command)
+    assert reads in _source(f"management/commands/{command}.py")
+    runs = [s.run for s in reseed_questions.P27_ROUTE if s.command == command]
+    assert runs and all(switch in run for run in runs), command
+
+
+@pytest.mark.django_db
+def test_oracle_without_execute_runs_every_case_and_records_nothing(
+        topic, staff, monkeypatch):
+    """Runtime, with Judge0 replaced: the dry run still executes."""
+    for name in ("JUDGE0_API_HOST", "JUDGE0_API_KEY", "JUDGE0_URL"):
+        monkeypatch.delenv(name, raising=False)
+    executed = []
+
+    def judge0_stand_in(source, language, stdin=""):
+        executed.append(stdin)
+        return {"status_id": 3, "status": "Accepted", "stdout": "x",
+                "stderr": "", "compile_output": ""}
+
+    monkeypatch.setattr(coding_views, "_run_on_judge0", judge0_stand_in)
+    question = make(topic, "origin_unknown", content=REAL_STATEMENT)
+    canonical(question, staff)
+    recorded = OracleExecution.objects.count()
+
+    call_command("oracle_execute", "--question", str(question.pk),
+                 stdout=StringIO())
+
+    assert len(executed) >= len(question.hidden_test_cases)
+    assert OracleExecution.objects.count() == recorded
+
+
+# ── witnesses: each dependency, in the code that does (or does not) check it
+
+def test_generation_checks_the_batch_only_when_one_is_given():
+    """SOURCE. `build_spec` calls require_pre_image only under `if batch`;
+    the runtime path is covered by P2.7's test_reseed_generation."""
+    source = _source("reseed_generation.py")
+    guarded = source.index("if batch is not None:")
+    assert "pre_image.require_pre_image(batch, question)" in source[
+        guarded:guarded + 300]
+    assert '"applicable": bool(accepted and spec.frozen)' in source
+
+
+@pytest.mark.django_db
+def test_orchestration_refuses_a_batch_that_is_not_frozen(topic, staff,
+                                                          open_batch):
+    make(topic, "empty")
+    with pytest.raises(CommandError, match="not CAPTURED"):
+        call_command("reseed_orchestrate", "--batch", open_batch.batch_key,
+                     "--operator", staff.username, "--local",
+                     stdout=StringIO())
+
+
+def test_orchestration_reads_the_files_and_never_the_manifest():
+    """SOURCE (GR-103). Orchestration opens `<id>.statement.html` and
+    `<id>.starter.py` from --content-dir; no applier reads the manifest, its
+    `applicable` mark or its batch key, and the digest it passes on is
+    computed from the live question, not from the artifact."""
+    orchestrate = _source("management/commands/reseed_orchestrate.py")
+    assert 'f"{question.pk}.statement.html"' in orchestrate
+    assert 'f"{question.pk}.starter.py"' in orchestrate
+    assert "expect_digest=pre_image.live_digest(" in orchestrate
     for relative in ("management/commands/reseed_orchestrate.py",
                      "management/commands/reseed_statement.py",
                      "management/commands/declare_signature.py"):
         source = _source(relative)
         assert "applicable" not in source and "manifest" not in source
+
+
+BATCH_SCOPED = {
+    "reseed_contract": ["--expect-digest", NO_DIGEST, "--reason", "w"],
+    "expand_hidden_tests": ["--plan", "unused.json", "--reason", "w"],
+    "question_status --to PENDING_REVIEW": [
+        "--to", "PENDING_REVIEW", "--digest", NO_DIGEST, "--reason", "w"],
+    "question_status --to PUBLISHED": [
+        "--to", "PUBLISHED", "--digest", NO_DIGEST, "--reason", "w"],
+}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("invocation", sorted(BATCH_SCOPED))
+def test_batch_scoped_steps_refuse_an_unfrozen_batch(topic, staff,
+                                                     open_batch, invocation):
+    question = make(topic, "empty")
+    command = invocation.split()[0]
+    with pytest.raises(pre_image.CaptureIncomplete, match="is not frozen"):
+        call_command(command, "--batch", open_batch.batch_key,
+                     "--question", str(question.pk), *BATCH_SCOPED[invocation],
+                     "--operator", staff.username, "--local",
+                     stdout=StringIO())
 
 
 @pytest.mark.django_db
@@ -508,36 +819,29 @@ def test_suite_cases_cannot_bind_before_the_signature_is_declared(topic):
                for c in checks)
 
 
-def test_a_quality_report_is_not_checked_against_the_suite_it_measured():
-    """GR-102: review and approval read only the verdict fields, so a report
-    from an earlier suite or reference reads the same as a current one."""
-    verdict = {"tier1_kill_rate": 1.0, "tier2_kill_rate": 1.0,
-               "blockers": [], "mutant_identifiers": ["m1"]}
-    stale = dict(verdict, question_state_digest="an-earlier-suite",
-                 reference_id=-1, case_identities=["gone"])
-    outcome = question_artifact.QualityOutcome
-    assert outcome.from_mapping(stale) == outcome.from_mapping(verdict)
-    assert '"question_state_digest": pre_image.live_digest(question)' in (
-        _source("management/commands/quality_gate.py"))
-
-
 @pytest.mark.django_db
-def test_a_suite_cannot_be_written_into_an_unfrozen_batch(topic,
-                                                          django_user_model):
-    operator = django_user_model.objects.create_user(
-        username="qpg86b1-operator", password="pw")
-    batch = RemediationBatch.objects.create(batch_key="qpg86b1-open",
-                                            purpose="witness",
-                                            created_by=operator)
-    with pytest.raises(pre_image.CaptureIncomplete):
-        pre_image.require_pre_image(batch, make(topic, "empty"))
+def test_suite_admission_does_not_check_that_the_contract_step_ran(topic):
+    """ORDER (GR-105). A declared signature on the default v1 contract, with
+    no CONTRACT_DECLARATION on record, is admitted; and once a suite exists
+    the contract step refuses."""
+    declared = make(topic, "empty", boilerplate={
+        "python": "class Solution:\n    def solve(self, x: int) -> int:\n"
+                  "        pass\n"})
+    assert declared.execution_contract_version == "v1"
+    assert not RemediationAction.objects.filter(
+        question=declared,
+        action_class=RemediationAction.CLASS_CONTRACT_DECLARATION).exists()
 
+    checks = suite_admission.check_case(
+        declared, {"stdin": "5\n", "expected_output": "5"})
+    python = next(c for c in checks if c.language == "python")
+    assert not python.refused, python.detail
 
-def test_orchestration_reads_exactly_what_generation_writes():
-    for relative in ("reseed_generation.py",
-                     "management/commands/reseed_orchestrate.py"):
-        source = _source(relative)
-        assert ".statement.html" in source and ".starter.py" in source
+    Question.objects.filter(pk=declared.pk).update(
+        hidden_test_cases=[{"stdin": "5\n", "expected_output": "5"}])
+    declared.refresh_from_db()
+    assert any("hidden test case(s) already exist" in blocker for blocker in
+               reseed_authoring.contract_blockers(declared))
 
 
 @pytest.mark.django_db
@@ -565,20 +869,130 @@ def test_a_drafted_reference_is_not_canonical_until_reviewed(topic):
         trust.resolve_reference(question)
 
 
-def test_the_oracle_and_the_quality_gate_both_run_the_stored_suite():
-    assert "cases = question.hidden_test_cases" in _source(
-        "oracle_pipeline.py")
-    assert "question.hidden_test_cases or []" in _source(
-        "management/commands/quality_gate.py")
+@pytest.mark.django_db
+def test_the_oracle_refuses_without_a_suite_or_a_canonical_reference(topic,
+                                                                     staff):
+    drafted = make(topic, "origin_unknown", content=REAL_STATEMENT)
+    ReferenceSolution.objects.create(
+        question=drafted, language="python",
+        source_code=FIVE_STARTERS["python"],
+        origin=ReferenceSolution.ORIGIN_HUMAN)
+    report = oracle_pipeline.run_question(drafted, never_run, record=False)
+    assert "no single canonical reference" in report.blockers
+
+    empty = make(topic, "empty", content=REAL_STATEMENT)
+    canonical(empty, staff)
+    report = oracle_pipeline.run_question(empty, never_run, record=False)
+    assert any("no hidden test cases" in b for b in report.blockers)
 
 
-def test_approval_is_blocked_without_matching_oracle_evidence():
-    # Both blockers are split across two string literals in the source.
-    source = _source("question_artifact.py")
-    assert "has no successful oracle execution for the " in source
-    assert "current reference revision" in source
-    assert "expected_output that is not backed by " in source
-    assert "a matching oracle execution (legacy or conflicting)" in source
+def test_the_quality_gate_fails_an_empty_suite_instead_of_refusing():
+    """SOFT. Nothing is refused; the report simply cannot pass."""
+    report = hidden_test_quality.evaluate_suite(
+        [], [], never_run, hidden_test_quality.InputContract(), plan=None)
+    assert any("floor" in blocker for blocker in report.blockers)
+    assert report.verdict == hidden_test_quality.FAIL
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("command,extra", [
+    ("question_review", []),
+    ("question_approve", ["--digest", NO_DIGEST, "--dry-run"]),
+])
+def test_review_and_approval_refuse_without_a_canonical_reference(
+        topic, staff, tmp_path, command, extra):
+    question = make(topic, "origin_unknown", content=REAL_STATEMENT)
+    report = tmp_path / "quality.json"
+    report.write_text(json.dumps(HAND_WRITTEN_REPORT))
+    with pytest.raises(CommandError, match="no canonical reference"):
+        call_command(command, "--question", str(question.pk),
+                     "--operator", staff.username,
+                     "--quality-report", str(report), *extra,
+                     stdout=StringIO())
+
+
+@pytest.mark.django_db
+def test_a_quality_report_is_read_without_checking_what_it_measured(
+        topic, tmp_path):
+    """FILE (GR-102). The real writer nests its provenance under
+    `provenance`; the reader takes four keys and ignores it, so a report
+    from an earlier suite reads the same, and a hand-typed one passes."""
+    question = make(topic, "origin_unknown", content=REAL_STATEMENT)
+    measured = hidden_test_quality.evaluate_suite(
+        question.hidden_test_cases, [], never_run,
+        hidden_test_quality.InputContract(), plan=None)
+    path = tmp_path / "quality.json"
+    quality_gate_command.Command(stdout=StringIO())._write_report(
+        str(path), measured, question)
+    written = json.loads(path.read_text(encoding="utf-8"))
+    assert set(written) == {"tier1_kill_rate", "tier2_kill_rate", "blockers",
+                            "mutant_identifiers", "provenance"}
+    measured_state = written["provenance"]["question_state_digest"]
+    assert measured_state == pre_image.live_digest(question)
+    before = trust.load_quality_outcome(str(path))
+
+    Question.objects.filter(pk=question.pk).update(
+        hidden_test_cases=stored_suite()[:3])
+    question.refresh_from_db()
+    assert pre_image.live_digest(question) != measured_state
+    assert trust.load_quality_outcome(str(path)) == before
+
+    typed = tmp_path / "typed.json"
+    typed.write_text(json.dumps(HAND_WRITTEN_REPORT))
+    assert trust.load_quality_outcome(str(typed)).passed
+
+
+@pytest.mark.django_db
+def test_the_artifact_blocks_approval_without_oracle_evidence(topic, staff):
+    question = make(topic, "origin_unknown", content=REAL_STATEMENT)
+    reference = canonical(question, staff)
+    passing = question_artifact.QualityOutcome.from_mapping(
+        HAND_WRITTEN_REPORT)
+    artifact = trust.build(question, reference, passing)
+    assert any("has no successful oracle execution" in blocker
+               for blocker in artifact.blockers)
+
+
+@pytest.mark.django_db
+def test_approval_prints_its_own_digest_without_question_review(
+        topic, staff, tmp_path):
+    """ORDER (GR-104). question_review leaves no record, and approval's own
+    dry run prints the digest an approval needs."""
+    question = make(topic, "origin_unknown", content=REAL_STATEMENT)
+    reference = canonical(question, staff)
+    report = tmp_path / "quality.json"
+    report.write_text(json.dumps(HAND_WRITTEN_REPORT))
+    out = StringIO()
+
+    call_command("question_approve", "--question", str(question.pk),
+                 "--operator", staff.username, "--quality-report",
+                 str(report), "--digest", NO_DIGEST, "--dry-run", stdout=out)
+
+    digest = trust.build(question, reference, trust.load_quality_outcome(
+        str(report))).digest()
+    assert f"artifact digest     {digest}" in out.getvalue()
+    assert QuestionApproval.objects.count() == 0
+    review = _module_tree(COMMANDS_DIR / "question_review.py")
+    assert {node.func.attr for node in ast.walk(review)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)} & WRITE_CALLS == set()
+
+
+def test_approval_also_blocks_on_quarantine_and_on_a_repeat():
+    """Runtime for the registry, source for the duplicate refusal."""
+    assert content_quarantine.blocker_for(98) is not None
+    approve = _source("management/commands/question_approve.py")
+    assert "content_quarantine.blocker_for(question.pk)" in approve
+    assert "already records this exact artifact" in approve
+
+
+@pytest.mark.django_db
+def test_promotion_refuses_without_an_approval(topic, staff):
+    question = make(topic, "origin_unknown", content=REAL_STATEMENT)
+    with pytest.raises(CommandError, match="has no approval"):
+        call_command("question_promote", "--question", str(question.pk),
+                     "--operator", staff.username, "--dry-run",
+                     stdout=StringIO())
 
 
 @pytest.mark.django_db
@@ -587,15 +1001,39 @@ def test_promotion_cannot_happen_while_the_question_is_draft(topic):
     with pytest.raises(IntegrityError), transaction.atomic():
         Question.objects.filter(pk=question.pk).update(
             trust_state="ORACLE_VERIFIED", verified_language="python")
-    assert "QuestionApproval.current_for(" in _source(
+    assert "if question.status == Question.STATUS_DRAFT:" in _source(
         "management/commands/question_promote.py")
 
 
-def test_publication_is_the_gated_status_edge():
+def test_promotion_and_publication_rebuild_reference_and_evidence():
+    """SOURCE. Both commands resolve the canonical reference and rebuild the
+    artifact, whose blockers carry the Oracle evidence; those two functions
+    are exercised at runtime by the witnesses above."""
+    for relative in ("management/commands/question_promote.py",
+                     "management/commands/question_status.py"):
+        source = _source(relative)
+        assert "trust.resolve_reference(" in source, relative
+        assert "trust.build(" in source and ".blockers" in source, relative
+
+
+@pytest.mark.django_db
+def test_publication_is_reachable_only_from_pending_review(topic):
+    question = make(topic, "origin_unknown")
+    edges = status_command.Command()
+    assert any("not a legal transition" in blocker for blocker in
+               edges._transition_blockers(question, "DRAFT", "PUBLISHED"))
+    assert edges._transition_blockers(
+        question, "PENDING_REVIEW", "PUBLISHED") == []
     assert status_command.GATED_TARGET == Question.STATUS_PUBLISHED
-    source = _source("management/commands/question_status.py")
-    assert "def _publication_blockers" in source
-    assert "ORACLE_VERIFIED" in source
+
+
+@pytest.mark.django_db
+def test_publication_refuses_without_an_approval_or_promotion(topic):
+    question = make(topic, "origin_unknown")
+    blockers, _evidence = status_command.Command()._publication_blockers(
+        question, "default", Question.STATUS_PUBLISHED)
+    assert any("not ORACLE_VERIFIED" in blocker for blocker in blockers)
+    assert any("has no approval" in blocker for blocker in blockers)
 
 
 @pytest.mark.parametrize("language", ["javascript", "java", "c", "cpp"])
@@ -609,17 +1047,14 @@ def test_the_reviewed_signature_route_is_python_only(language):
 
 @pytest.mark.django_db
 def test_a_question_is_served_as_practice_before_any_oracle_step(topic):
-    question = make(topic, "origin_unknown",
-                    content="<p>A real statement.</p>")
+    question = make(topic, "origin_unknown", content=REAL_STATEMENT)
     assert (question.status, question.trust_state) == ("DRAFT", "UNVERIFIED")
     assert question.pk in set(coding_views._servable_questions()
                               .values_list("pk", flat=True))
 
 
 def test_generation_may_call_an_llm_and_two_steps_use_judge0():
-    command = load_command_class("groups", "reseed_generate")
-    parser = command.create_parser("manage.py", "reseed_generate")
-    provider = next(a for a in parser._actions
+    provider = next(a for a in _parser("reseed_generate")._actions
                     if "--provider" in a.option_strings)
     assert provider.default == "stub"
     generate = _source("management/commands/reseed_generate.py")
@@ -629,6 +1064,65 @@ def test_generation_may_call_an_llm_and_two_steps_use_judge0():
         "management/commands/oracle_execute.py")
     assert "--structural-only" in _source(
         "management/commands/quality_gate.py")
+
+
+# ── stale P2.7 messages (R-6) and the README ────────────────────────
+
+def test_the_notice_corrects_two_stale_p27_messages():
+    """The warnings exist because the stale text still does (SOURCE); if
+    either message is fixed, this test says so and the warning can go."""
+    assert '"Stages 3-8 (hidden tests, contract, oracle' in _source(
+        "management/commands/reseed_orchestrate.py")
+    assert "question-approval step that does not yet exist" in _source(
+        "management/commands/oracle_execute.py")
+    notice = reseed_questions.RETIREMENT_NOTICE
+    assert "closing message lists hidden tests before the contract" in notice
+    assert "no question-approval step exists" in notice
+
+
+README = BACKEND_DIR.parents[1] / "README.md"
+
+
+def _readme_row(command):
+    rows = [line for line in README.read_text(encoding="utf-8").splitlines()
+            if line.startswith(f"| `{command}` |")]
+    assert len(rows) == 1, command
+    return rows[0]
+
+
+def test_the_readme_gives_the_route_with_its_flags_and_warnings():
+    row = _readme_row("reseed_questions")
+    for phrase in ("--apply", "--confirm", "--execute", "--emit",
+                   "--report-out", "--local", "not a completed",
+                   "GR-102", "GR-103", "GR-104", "GR-105",
+                   "never been run end to end"):
+        assert phrase in row, phrase
+
+
+def test_the_readme_names_the_real_role_for_reseed_orchestrate():
+    settings_source = (BACKEND_DIR / "LearnLM" / "settings.py").read_text(
+        encoding="utf-8")
+    assert "DATABASES['reseed']" not in settings_source
+    assert ops.ALLOWED_RESEED_ROLES == frozenset({"learnlm_reseed_rw"})
+    row = _readme_row("reseed_orchestrate")
+    assert "learnlm_reseed_rw" in row
+    assert "no alias" in row and not row.endswith("| `reseed` |")
+
+
+def test_the_readme_lists_every_language_backfill_asks_an_llm_for():
+    assert set(backfill_boilerplate.TARGET_LANGUAGES) == {
+        "java", "cpp", "javascript", "c"}
+    readme = README.read_text(encoding="utf-8")
+    assert ("`backfill_boilerplate` still asks an LLM for missing Java, "
+            "C++, JavaScript and C starters") in readme
+
+
+def test_the_readme_describes_how_each_p27_command_writes():
+    readme = README.read_text(encoding="utf-8")
+    assert "Every one of these is **dry-run by default**" not in readme
+    for phrase in ("`--apply`", "`--confirm`", "`--execute`", "`--emit`",
+                   "`--report-out`", "`--dry-run`"):
+        assert phrase in readme, phrase
 
 
 # ═════════════════════════════════════════════════════════════

@@ -40,6 +40,15 @@ searches source text. A source-text witness shows the code still contains a
 call; it cannot show that the call is reached. None of these tests shows the
 route works end to end: it has never been run in sequence on a real question.
 
+QP-G86b.3 tested the suite step against the placeholder starters the bank's
+creators really store (a variadic Python stub, an argument-free Java stub;
+nothing for JavaScript, C or C++). Python and JavaScript admit cases against
+that stub and C/C++ are not validated; Java refuses every case, so the
+command refuses — the dependency on the signature step is real, but it is
+enforced only through Java. It also showed that a blocked Oracle run returns
+normally (exit status 0), that one Judge0 limit is enough for --execute, and
+that reference_review refuses an unknown reference id.
+
 Suite fixtures carry their origin honestly. None of them unlocks anything:
 
   ORIGIN_UNKNOWN   untagged, as every suite stored before tagging existed is;
@@ -83,6 +92,9 @@ from groups.management.commands import _question_trust as trust
 from groups.management.commands import backfill_boilerplate
 from groups.management.commands import quality_gate as quality_gate_command
 from groups.management.commands import question_status as status_command
+from groups.management.commands import (
+    reseed_orchestrate as orchestrate_command,
+)
 from groups.management.commands import reseed_questions
 from groups.models import (
     CodingPortal, OracleExecution, Question, QuestionApproval,
@@ -381,15 +393,15 @@ WITNESSES = {
         "test_batch_scoped_steps_refuse_an_unfrozen_batch", COMMAND),
     ("suite", "orchestrate"): (
         CHECKED,
-        "test_suite_cases_cannot_bind_before_the_signature_is_declared",
-        FUNCTION),
+        "test_the_suite_step_refuses_the_real_placeholder_until_the_"
+        "signature_is_declared", COMMAND),
     ("suite", "contract"): (
         ORDER,
         "test_suite_admission_does_not_check_that_the_contract_step_ran",
         FUNCTION),
     ("reference_review", "reference"): (
         CHECKED,
-        "test_a_drafted_reference_is_not_canonical_until_reviewed", FUNCTION),
+        "test_reference_review_refuses_a_missing_reference", COMMAND),
     ("oracle", "suite"): (
         CHECKED,
         "test_the_oracle_refuses_without_a_suite_or_a_canonical_reference",
@@ -469,19 +481,21 @@ WITNESSES = {
 MATERIAL = {
     "capture": ("--freeze", "--apply"),
     "generate": ("--batch", "--spec-dir", "--emit", "Python", "inapplicable",
-                 "GR-103", "--provider"),
+                 "GR-103", "--provider", "--limit"),
     "orchestrate": ("human", "frozen", "Python", "SIGNATURE_WRITTEN",
-                    "--content-dir", "--apply", "closing message"),
+                    "--content-dir", "--apply", "closing message", "--limit"),
     "contract": ("signature", "before step 5", "GR-105", "v1", "rollback",
                  "--apply"),
     "suite": ("--plan", "frozen", "does not check that step 4 ran",
-              "GR-105", "--apply"),
+              "GR-105", "--apply", "only through Java",
+              "Python and JavaScript admit", "C and C++ are not validated"),
     "reference": ("DRAFT", "inactive", "--confirm"),
     "reference_review": ("submit", "approve", "activate", "canonical",
                          "--confirm"),
     "oracle": ("Judge0", "--execute", "records nothing",
                "cannot write expected outputs", "adjudicates",
-               "no question-approval step"),
+               "no question-approval step", "JUDGE0_CPU_TIME_LIMIT",
+               "JUDGE0_MEMORY_LIMIT", "still exits 0"),
     "quality": ("Judge0", "--report-out", "--structural-only", "cannot pass",
                 "GR-102", "not refused"),
     "review": ("read-only", "digest", "quality report", "blockers",
@@ -641,7 +655,8 @@ def test_the_notice_explains_the_dependency_kinds_and_dry_runs_first():
     for kind in reseed_questions.DEPENDENCY_KINDS:
         assert reseed_questions.KIND_LABELS[kind].format("N") in preamble, kind
     for phrase in ("a dry run is not a completed step", "--confirm",
-                   "--local", "README", "never been run end to end"):
+                   "--local", "README", "never been run end to end",
+                   "or stops without acting"):
         assert phrase in preamble, phrase
 
 
@@ -810,13 +825,122 @@ def test_batch_scoped_steps_refuse_an_unfrozen_batch(topic, staff,
                      stdout=StringIO())
 
 
+#: The placeholder starters the bank's creators actually store
+#: (bulk_seed.py, restore_questions.py). JavaScript, C and C++ have none.
+REAL_PLACEHOLDER_STARTERS = {
+    "python": "class Solution:\n    def solve(self, *args, **kwargs):\n"
+              "        pass",
+    "java": "class Solution {\n    public void solve() {\n    }\n}",
+}
+#: Step 3's effect: a declared, non-variadic Python signature.
+DECLARED_PYTHON = ("class Solution:\n    def solve(self, x: int) -> int:\n"
+                   "        pass\n")
+
+#: Suite admission on the real placeholder, per language, for a one-argument
+#: case — observed at runtime (QP-G86b.3), not assumed. C and C++ are
+#: self-contained programs: no harness binds their stdin, so nothing is
+#: validated for them.
+PLACEHOLDER_ADMISSION = {
+    "python": (suite_admission.VALIDATED, ""),
+    "javascript": (suite_admission.VALIDATED, ""),
+    "java": (suite_admission.REFUSED, "INPUT_MISBINDS"),
+    "c": (suite_admission.RAW_STDIN, ""),
+    "cpp": (suite_admission.RAW_STDIN, ""),
+}
+
+
+def test_the_real_placeholder_templates_are_the_ones_the_creators_store():
+    """SOURCE. Both creators store exactly a variadic Python stub and an
+    argument-free Java stub, and nothing for JavaScript, C or C++."""
+    for relative in ("management/commands/bulk_seed.py",
+                     "management/commands/restore_questions.py"):
+        source = _source(relative)
+        assert "def solve(self, *args, **kwargs):" in source, relative
+        assert "public void solve()" in source, relative
+        for other in ('"javascript":', '"c":', '"cpp":'):
+            assert other not in source, (relative, other)
+
+
 @pytest.mark.django_db
-def test_suite_cases_cannot_bind_before_the_signature_is_declared(topic):
-    undeclared = make(topic, "empty", boilerplate={"python": ""})
-    checks = suite_admission.check_case(
-        undeclared, {"stdin": "1\n", "expected_output": "1"})
-    assert any("there is no declared signature to bind against" in str(c)
-               for c in checks)
+@pytest.mark.parametrize("language", LANGUAGES)
+def test_each_language_on_the_real_placeholder_before_the_signature(
+        topic, language):
+    question = make(topic, "empty", boilerplate=REAL_PLACEHOLDER_STARTERS)
+    checks = {check.language: check for check in suite_admission.check_case(
+        question, {"stdin": "5\n", "expected_output": "5"})}
+    outcome, cause = PLACEHOLDER_ADMISSION[language]
+    assert checks[language].outcome == outcome, checks[language].detail
+    assert checks[language].cause == cause, checks[language].detail
+
+
+@pytest.mark.django_db
+def test_java_refuses_a_zero_argument_case_on_the_real_placeholder(topic):
+    question = make(topic, "empty", boilerplate=REAL_PLACEHOLDER_STARTERS)
+    checks = {check.language: check for check in suite_admission.check_case(
+        question, {"stdin": "", "expected_output": "42"})}
+    assert checks["java"].outcome == suite_admission.REFUSED
+    assert checks["java"].cause == "OUTPUT_UNPRINTABLE"
+    assert checks["python"].outcome == suite_admission.VALIDATED
+
+
+@pytest.mark.django_db
+def test_java_refuses_the_variadic_stub_even_with_no_java_starter(topic):
+    """Counterfactual — no creator stores a Python-only placeholder. The
+    refusal does not depend on the stored Java stub: Java's v1 binding needs
+    one line per named parameter, and the variadic stub names none."""
+    question = make(topic, "empty", boilerplate={
+        "python": REAL_PLACEHOLDER_STARTERS["python"]})
+    for stdin in ("5\n", ""):
+        checks = {c.language: c for c in suite_admission.check_case(
+            question, {"stdin": stdin, "expected_output": "42"})}
+        assert checks["java"].outcome == suite_admission.REFUSED
+        assert checks["java"].cause == "INPUT_ARITY"
+        assert checks["python"].outcome == suite_admission.VALIDATED
+        assert checks["javascript"].outcome == suite_admission.VALIDATED
+
+
+def _frozen_batch_holding(question, staff, key):
+    batch = RemediationBatch.objects.create(batch_key=key, purpose="witness",
+                                            created_by=staff)
+    pre_image.capture(batch, question, staff)
+    pre_image.freeze(batch, staff)
+    return batch
+
+
+def _expand(batch, question, staff, tmp_path, stdin, expected):
+    """expand_hidden_tests as a dry run (no --apply): it writes nothing."""
+    plan = tmp_path / "plan.json"
+    plan.write_text(json.dumps({
+        "question": question.pk, "labels": {},
+        "additions": [{"stdin": stdin, "expected_output": expected,
+                       "category": "basic"}]}))
+    out = StringIO()
+    call_command("expand_hidden_tests", "--batch", batch.batch_key,
+                 "--question", str(question.pk), "--plan", str(plan),
+                 "--reason", "witness", "--operator", staff.username,
+                 "--local", stdout=out)
+    return out.getvalue()
+
+
+@pytest.mark.django_db
+def test_the_suite_step_refuses_the_real_placeholder_until_the_signature_is_declared(  # noqa: E501
+        topic, staff, tmp_path):
+    """CHECKED, through Java only. On the real placeholder the command
+    refuses because Java's admission refuses; once a signature is declared
+    (step 3's effect, applied directly here) the same case is admitted."""
+    question = make(topic, "empty", boilerplate=REAL_PLACEHOLDER_STARTERS)
+    batch = _frozen_batch_holding(question, staff, "qpg86b3-signature")
+
+    with pytest.raises(CommandError, match=re.escape(
+            "[java] Java passes [] where Python binds [5]")):
+        _expand(batch, question, staff, tmp_path, "5\n", "5")
+
+    Question.objects.filter(pk=question.pk).update(boilerplate_code={
+        **REAL_PLACEHOLDER_STARTERS, "python": DECLARED_PYTHON})
+    question.refresh_from_db()
+    assert "DRY RUN" in _expand(batch, question, staff, tmp_path, "5\n", "5")
+    question.refresh_from_db()
+    assert question.hidden_test_cases == []
 
 
 @pytest.mark.django_db
@@ -1066,6 +1190,113 @@ def test_generation_may_call_an_llm_and_two_steps_use_judge0():
         "management/commands/quality_gate.py")
 
 
+# ── QP-G86b.3: a blocked Oracle, the Judge0 limits, missing references,
+#    and the --limit rules ─────────────────────────────────────────────
+
+def _no_judge0(monkeypatch):
+    """No Judge0 host, key or URL: the runtime lookup returns before any
+    request, and the runner below records instead of executing."""
+    for name in ("JUDGE0_API_HOST", "JUDGE0_API_KEY", "JUDGE0_URL"):
+        monkeypatch.delenv(name, raising=False)
+    executed = []
+
+    def judge0_stand_in(source, language, stdin=""):
+        executed.append(stdin)
+        return {"status_id": 3, "status": "Accepted", "stdout": "x",
+                "stderr": "", "compile_output": ""}
+
+    monkeypatch.setattr(coding_views, "_run_on_judge0", judge0_stand_in)
+    return executed
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("record", [False, True], ids=["dry-run", "execute"])
+def test_a_blocked_oracle_run_executes_nothing_and_still_exits_0(
+        topic, staff, monkeypatch, record):
+    """A question with a suite but no canonical reference: the run is
+    blocked, no case executes, nothing is recorded — and the command
+    returns normally, which `manage.py` reports as exit status 0 (only a
+    CommandError makes it exit 1)."""
+    executed = _no_judge0(monkeypatch)
+    monkeypatch.setenv("JUDGE0_CPU_TIME_LIMIT", "2")
+    question = make(topic, "origin_unknown", content=REAL_STATEMENT)
+    ReferenceSolution.objects.create(
+        question=question, language="python",
+        source_code=FIVE_STARTERS["python"],
+        origin=ReferenceSolution.ORIGIN_HUMAN)
+    argv = ["--question", str(question.pk)]
+    if record:
+        argv += ["--execute", "--operator", staff.username]
+
+    call_command("oracle_execute", *argv, stdout=StringIO())
+
+    assert executed == []
+    assert OracleExecution.objects.count() == 0
+
+
+@pytest.mark.django_db
+def test_oracle_execute_needs_at_least_one_judge0_limit(topic, staff,
+                                                        monkeypatch):
+    """`--execute` refuses only when NEITHER limit is set; either one is
+    enough (`if record and not limits`), although its message asks for
+    both."""
+    _no_judge0(monkeypatch)
+    question = make(topic, "origin_unknown", content=REAL_STATEMENT)
+    argv = ["--question", str(question.pk), "--execute", "--operator",
+            staff.username]
+    for name in ("JUDGE0_CPU_TIME_LIMIT", "JUDGE0_MEMORY_LIMIT"):
+        monkeypatch.delenv(name, raising=False)
+    with pytest.raises(CommandError, match="no Judge0 CPU/memory limits"):
+        call_command("oracle_execute", *argv, stdout=StringIO())
+
+    for name, value in (("JUDGE0_CPU_TIME_LIMIT", "2"),
+                        ("JUDGE0_MEMORY_LIMIT", "128000")):
+        with monkeypatch.context() as only:
+            only.setenv(name, value)
+            call_command("oracle_execute", *argv, stdout=StringIO())
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("action", ["submit", "approve", "activate"])
+def test_reference_review_refuses_a_missing_reference(staff, action):
+    missing = (ReferenceSolution.objects.order_by("-pk")
+               .values_list("pk", flat=True).first() or 0) + 1000
+    argv = [action, str(missing), "--operator", staff.username]
+    if action == "approve":
+        argv.append("--confirm")
+    with pytest.raises(CommandError,
+                       match=f"No reference solution with id {missing}"):
+        call_command("reference_review", *argv, stdout=StringIO())
+
+
+def test_the_notice_states_the_real_limit_rules():
+    """The defaults and bounds printed are read from the parsers and the
+    command, not restated: reseed_generate has no maximum."""
+    route = reseed_questions.P27_ROUTE
+    blocks = {s.step: _printed_block(n, s) for n, s in enumerate(route, 1)}
+    generate = next(a for a in _parser("reseed_generate")._actions
+                    if "--limit" in a.option_strings)
+    orchestrate = next(a for a in _parser("reseed_orchestrate")._actions
+                       if "--limit" in a.option_strings)
+    assert (f"--limit N, default {generate.default}, no maximum"
+            in blocks["generate"])
+    assert (f"--limit N, default {orchestrate.default}, "
+            f"1-{orchestrate_command.MAX_SLICE}" in blocks["orchestrate"])
+    assert "MAX_SLICE" not in _source("management/commands/reseed_generate.py")
+    assert 'options["limit"]' in _source(
+        "management/commands/reseed_generate.py")
+
+
+@pytest.mark.django_db
+def test_orchestration_refuses_a_limit_outside_1_to_50(staff, open_batch):
+    for limit in ("0", "51"):
+        with pytest.raises(CommandError, match="--limit must be between 1 "
+                                               "and 50"):
+            call_command("reseed_orchestrate", "--batch",
+                         open_batch.batch_key, "--operator", staff.username,
+                         "--local", "--limit", limit, stdout=StringIO())
+
+
 # ── stale P2.7 messages (R-6) and the README ────────────────────────
 
 def test_the_notice_corrects_two_stale_p27_messages():
@@ -1095,7 +1326,8 @@ def test_the_readme_gives_the_route_with_its_flags_and_warnings():
     for phrase in ("--apply", "--confirm", "--execute", "--emit",
                    "--report-out", "--local", "not a completed",
                    "GR-102", "GR-103", "GR-104", "GR-105",
-                   "never been run end to end"):
+                   "never been run end to end", "only through Java",
+                   "still exits 0"):
         assert phrase in row, phrase
 
 
@@ -1121,7 +1353,9 @@ def test_the_readme_describes_how_each_p27_command_writes():
     readme = README.read_text(encoding="utf-8")
     assert "Every one of these is **dry-run by default**" not in readme
     for phrase in ("`--apply`", "`--confirm`", "`--execute`", "`--emit`",
-                   "`--report-out`", "`--dry-run`"):
+                   "`--report-out`", "`--dry-run`", "`JUDGE0_CPU_TIME_LIMIT`",
+                   "`JUDGE0_MEMORY_LIMIT`", "default 5", "1-50",
+                   "no maximum", "still exits 0"):
         assert phrase in readme, phrase
 
 

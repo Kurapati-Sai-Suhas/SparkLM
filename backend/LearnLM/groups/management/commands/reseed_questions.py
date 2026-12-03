@@ -133,7 +133,8 @@ KIND_LABELS = {
 
 #: What each kind means, in the order the notice explains them.
 KIND_MEANINGS = {
-    CHECKED: "the command itself refuses unless step N's result is there",
+    CHECKED: "the command itself refuses, or stops without acting, unless "
+             "step N's result is there",
     IF_BATCH: "checked only when the optional --batch is given",
     FILE: "it needs a file step N writes; it checks the file exists and "
           "parses, never where it came from",
@@ -175,7 +176,8 @@ P27_ROUTE = (
     P27Step(
         "generate", "reseed_generate",
         "--spec-dir DIR --out-dir DIR --batch B --operator U --emit "
-        "(without --emit nothing is written)",
+        "(without --emit nothing is written; --limit N, default 5, no "
+        "maximum)",
         "writes <id>.statement.html and a Python <id>.starter.py from "
         "operator specifications: files only, no database write. Pass the "
         "frozen batch: without --batch the manifest marks the files "
@@ -186,7 +188,7 @@ P27_ROUTE = (
     P27Step(
         "orchestrate", "reseed_orchestrate",
         "--batch B --operator U --content-dir DIR --statement-alias A "
-        "--signature-alias A --apply",
+        "--signature-alias A --apply (--limit N, default 5, 1-50)",
         "once a human has reviewed those files, applies them through "
         "reseed_statement and declare_signature (Python signatures only); "
         "refuses a batch that is not frozen; stops at SIGNATURE_WRITTEN. Its "
@@ -209,8 +211,11 @@ P27_ROUTE = (
         "--apply (--expect-digest D optional)",
         "adds hidden test cases from a reviewed plan to a question the "
         "frozen batch holds a pre-image of; each case must bind to the "
-        "declared signature under the question's current contract. It does "
-        "not check that step 4 ran (GR-105)",
+        "declared signature under the question's current contract. Before "
+        "step 3 it refuses every case, but only through Java's v1 check: "
+        "on the variadic placeholder stub Python and JavaScript admit the "
+        "case, and C and C++ are not validated. It does not check that step "
+        "4 ran (GR-105)",
         (Dependency("capture", CHECKED), Dependency("orchestrate", CHECKED),
          Dependency("contract", ORDER))),
     P27Step(
@@ -232,7 +237,11 @@ P27_ROUTE = (
         "runs every stored hidden case twice against the canonical "
         "reference on Judge0 and, with --execute, records each execution. "
         "Without --execute it still runs every case on Judge0, using quota, "
-        "and records nothing. It cannot write expected outputs and does not "
+        "and records nothing. --execute refuses unless JUDGE0_CPU_TIME_LIMIT "
+        "or JUDGE0_MEMORY_LIMIT is set (its message asks for both). A "
+        "blocked run - no canonical reference, or no suite - runs no case "
+        "and records nothing, and still exits 0. It cannot write expected "
+        "outputs and does not "
         "decide who is right when it disagrees with a stored answer: a human "
         "adjudicates, then repairs the answer (remediate_hidden_tests) or "
         "replaces the reference, and the step is re-run. Its help text says "

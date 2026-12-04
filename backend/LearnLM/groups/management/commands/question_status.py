@@ -56,7 +56,7 @@ it requires nothing beyond the gates.
 from django.core.management.base import BaseCommand
 from django.db import transaction
 
-from groups import pre_image, question_artifact
+from groups import authoring_evidence, pre_image, question_artifact
 from groups.management.commands import _preimage_ops as ops
 from groups.management.commands import _question_trust as trust
 from groups.models import (
@@ -300,6 +300,15 @@ class Command(BaseCommand):
 
         artifact = trust.build(question, reference, quality, using=alias)
         blockers.extend(artifact.blockers)
+
+        # The quality run and the review the approval rests on, re-validated
+        # by the SAME function promotion uses (QP-G87, GR-102/GR-104). The
+        # artifact digest does not cover everything the quality run is bound
+        # to — a relabelled case category changes the binding and not the
+        # digest — so this is not redundant with the digest check below.
+        _run, evidence_problems = authoring_evidence.approval_evidence_problems(
+            approval, question, reference, quality, using=alias)
+        blockers.extend(evidence_problems)
 
         evidence.update(reference=reference, artifact=artifact,
                         quality=quality, recomputed=artifact.digest())

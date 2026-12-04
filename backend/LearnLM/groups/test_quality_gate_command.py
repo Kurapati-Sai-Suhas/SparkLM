@@ -98,16 +98,46 @@ def test_it_writes_nothing_to_the_database(question, operator, tmp_path,
     assert not QuestionApproval.objects.exists()
     assert not OracleExecution.objects.exists()
     assert not ReferenceSolution.objects.exists()
+    # Without --record, not even a quality run (QP-G87).
+    from groups.models import QualityRun
+    assert not QualityRun.objects.exists()
 
 
-def test_no_write_call_exists_in_the_command():
-    """Structural: no save, no create, no update anywhere in the module."""
+WRITE_CALLS = ("save", "create", "update", "delete", "bulk_create",
+               "get_or_create", "update_or_create")
+
+
+def test_the_only_write_is_the_recorded_run():
+    """
+    Structural. Until QP-G87 the module held no write call at all. It now
+    holds exactly one — `run.save(using=alias)` — inside `_record`, which
+    `handle` reaches only when `--record` was given (QP-G87, GR-102).
+    """
     tree = ast.parse(inspect.getsource(cmd))
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-            assert node.func.attr not in (
-                "save", "create", "update", "delete", "bulk_create",
-                "get_or_create", "update_or_create"), ast.dump(node)
+    writes = [node for node in ast.walk(tree)
+              if isinstance(node, ast.Call)
+              and isinstance(node.func, ast.Attribute)
+              and node.func.attr in WRITE_CALLS]
+    assert len(writes) == 1, [ast.dump(node) for node in writes]
+    assert writes[0].func.attr == "save"
+    assert any(keyword.arg == "using" for keyword in writes[0].keywords)
+
+    record = next(node for node in ast.walk(tree)
+                  if isinstance(node, ast.FunctionDef)
+                  and node.name == "_record")
+    assert writes[0] in list(ast.walk(record))
+
+    handle = next(node for node in ast.walk(tree)
+                  if isinstance(node, ast.FunctionDef)
+                  and node.name == "handle")
+    calls = [node for node in ast.walk(handle)
+             if isinstance(node, ast.If)
+             and isinstance(node.test, ast.Name)
+             and node.test.id == "recording"
+             and any(isinstance(inner, ast.Call)
+                     and getattr(inner.func, "attr", "") == "_record"
+                     for inner in ast.walk(node))]
+    assert calls, "_record is not guarded by `if recording`"
 
 
 # ═════════════════════════════════════════════════════════════
@@ -115,8 +145,12 @@ def test_no_write_call_exists_in_the_command():
 # ═════════════════════════════════════════════════════════════
 
 @pytest.mark.django_db
-def test_the_report_round_trips_into_the_approval_path(question, operator,
-                                                       tmp_path, monkeypatch):
+def test_the_report_file_is_for_reading_only(question, operator, tmp_path,
+                                             monkeypatch, capsys):
+    """
+    The human-readable report keeps its shape, and says plainly that it is
+    not evidence (QP-G87, GR-102): approval takes a recorded run.
+    """
     monkeypatch.setattr(
         "groups.coding_views._run_on_judge0",
         lambda source, language, stdin="": {"stdout": "ba", "status_id": 3})
@@ -125,13 +159,9 @@ def test_the_report_round_trips_into_the_approval_path(question, operator,
     run(tmp_path, operator, extra=("--report-out", str(report)))
 
     written = json.loads(report.read_text(encoding="utf-8"))
-    # The four keys the approval path reads, plus a provenance block it
-    # ignores — see `_write_report`.
     assert set(cmd.REPORT_KEYS) <= set(written)
     assert set(written) - set(cmd.REPORT_KEYS) == {"provenance"}
-    outcome = trust.load_quality_outcome(str(report))
-    assert outcome.mutant_identifiers == ("t1-reverses",)
-    assert outcome.mutant_digest
+    assert "never a report file" in capsys.readouterr().out
 
 
 @pytest.mark.django_db
@@ -412,16 +442,52 @@ def test_the_report_binds_the_question_digest_and_reference(question, operator,
     assert len(provenance["case_identities"]) == provenance["case_count"]
 
 
+def test_no_command_reads_a_report_file_as_evidence():
+    """
+    QP-G87 (GR-102): the file reader is gone. A report is whatever its author
+    typed, so nothing on the approval path may read one.
+    """
+    assert not hasattr(trust, "load_quality_outcome")
+    from groups.management.commands import (
+        question_approve, question_promote, question_review,
+        question_review_record,
+    )
+    for module in (question_review, question_review_record, question_approve,
+                   question_promote, trust):
+        source = inspect.getsource(module)
+        assert "read_text(" not in source, module.__name__
+        assert "json.loads(" not in source, module.__name__
+
+
 @pytest.mark.django_db
-def test_the_provenance_block_does_not_disturb_the_approval_path(
-        question, operator, tmp_path, monkeypatch):
-    """`QualityOutcome` reads four keys and ignores the rest."""
+def test_record_writes_one_bound_quality_run(question, operator, tmp_path,
+                                             monkeypatch):
+    """`--record` writes ONE QualityRun, bound to what was measured."""
+    from groups import authoring_evidence
+    from groups.models import QualityRun
+
+    reference = ReferenceSolution.objects.create(
+        question=question, language="python", source_code=STARTER)
+    reference.submit_for_review()
+    reference.approve(by=operator)
+    reference.activate()
     monkeypatch.setattr(
         "groups.coding_views._run_on_judge0",
         lambda source, language, stdin="": {"stdout": "ba", "status_id": 3})
-    report = tmp_path / "report.json"
-    run(tmp_path, operator, extra=("--report-out", str(report)))
 
-    outcome = trust.load_quality_outcome(str(report))
-    assert outcome.tier1_kill_rate == 1.0
-    assert outcome.mutant_identifiers == ("t1-reverses",)
+    run(tmp_path, operator, extra=("--record",))
+
+    recorded = QualityRun.objects.get()
+    assert recorded.question_id == question.pk
+    assert recorded.reference_id == reference.pk
+    assert recorded.binding_digest == authoring_evidence.binding_digest(
+        question, reference)
+    assert recorded.recorded_by_id == operator.pk
+    assert [row["identifier"] for row in recorded.mutant_results] == [
+        "t1-reverses"]
+    assert recorded.spec_digest == authoring_evidence.spec_digest(
+        (tmp_path / "spec.json").read_bytes())
+    # One question, one suite, one case floor: this run did not pass, and is
+    # recorded anyway — a failure measured is still evidence.
+    assert recorded.verdict == QualityRun.VERDICT_FAIL
+    assert not QuestionApproval.objects.exists()

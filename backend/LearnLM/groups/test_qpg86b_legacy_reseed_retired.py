@@ -87,10 +87,10 @@ from groups import (
     oracle, oracle_pipeline, pre_image, question_artifact, reseed_authoring,
     reseed_generation, suite_admission,
 )
+from groups import provenance as provenance_module
 from groups.management.commands import _preimage_ops as ops
 from groups.management.commands import _question_trust as trust
 from groups.management.commands import backfill_boilerplate
-from groups.management.commands import quality_gate as quality_gate_command
 from groups.management.commands import question_status as status_command
 from groups.management.commands import (
     reseed_orchestrate as orchestrate_command,
@@ -98,8 +98,8 @@ from groups.management.commands import (
 from groups.management.commands import reseed_questions
 from groups.models import (
     CodingPortal, OracleExecution, Question, QuestionApproval,
-    QuestionPreImage, ReferenceSolution, RemediationAction, RemediationBatch,
-    ReseedLedger, Topic,
+    QuestionPreImage, QuestionReview, ReferenceSolution, RemediationAction,
+    RemediationBatch, ReseedLedger, Topic,
 )
 
 GROUPS_DIR = pathlib.Path(reseed_questions.__file__).parents[2]
@@ -344,7 +344,7 @@ def test_every_legacy_invocation_raises_exactly_the_notice(topic, tmp_path,
 # ═════════════════════════════════════════════════════════════
 #
 # These are DOCUMENTATION tests. They check that what the retirement notice
-# tells an operator matches the code. They do not show that the 14 steps work
+# tells an operator matches the code. They do not show that the 15 steps work
 # end to end — the route has never been run in sequence on a real question.
 
 #: The step order (a change detector: it pins the order the notice prints;
@@ -355,158 +355,188 @@ EXPECTED_ROUTE = (
     ("suite", "expand_hidden_tests"), ("reference", "reference_create"),
     ("reference_review", "reference_review"), ("oracle", "oracle_execute"),
     ("quality", "quality_gate"), ("review", "question_review"),
-    ("approve", "question_approve"), ("pending", "question_status"),
-    ("promote", "question_promote"), ("publish", "question_status"),
+    ("record", "question_review_record"), ("approve", "question_approve"),
+    ("pending", "question_status"), ("promote", "question_promote"),
+    ("publish", "question_status"),
 )
 
-#: The dependency kinds, spelled as the command spells them.
-CHECKED, IF_BATCH, FILE, SOFT, ORDER = (
-    "checked", "checked if --batch", "file", "soft", "order")
+#: The dependency kinds, spelled as the command spells them. QP-G87 removed
+#: FILE: no step reads an earlier step's file without checking it any more.
+CHECKED, IF_BATCH, SOFT, ORDER = (
+    "checked", "checked if --batch", "soft", "order")
 
-#: How each witness gets its evidence.
+#: How a witness gets its evidence (E4: counted separately, never merged).
 COMMAND = "runs the real command"
 FUNCTION = "calls the real check the command calls"
+DB_CONSTRAINT = "a database constraint, hit by a raw write"
 SOURCE = "source text only"
+EVIDENCE_KINDS = (COMMAND, FUNCTION, DB_CONSTRAINT, SOURCE)
 
-#: Every dependency the notice states, its kind, and the test that witnesses
-#: it. A SOURCE witness only shows the code still contains a call or a string;
-#: it cannot show the call is reached at runtime.
+#: Every dependency the notice states, its kind, and the tests that witness
+#: it, each labelled by its evidence. A SOURCE witness only shows the code
+#: still contains a call or a string; it cannot show the call is reached. A
+#: DB_CONSTRAINT witness shows the database refuses a raw write, which is not
+#: the same as the command refusing — so it never stands alone for a step the
+#: command is said to check.
 WITNESSES = {
-    ("generate", "capture"): (
-        IF_BATCH,
-        "test_generation_checks_the_batch_only_when_one_is_given", SOURCE),
-    ("orchestrate", "capture"): (
-        CHECKED,
-        "test_orchestration_refuses_a_batch_that_is_not_frozen", COMMAND),
-    ("orchestrate", "generate"): (
-        FILE,
-        "test_orchestration_reads_the_files_and_never_the_manifest", SOURCE),
-    ("contract", "capture"): (
-        CHECKED,
-        "test_batch_scoped_steps_refuse_an_unfrozen_batch", COMMAND),
-    ("contract", "orchestrate"): (
-        CHECKED,
-        "test_the_contract_needs_a_declared_signature_and_an_empty_suite",
-        FUNCTION),
-    ("suite", "capture"): (
-        CHECKED,
-        "test_batch_scoped_steps_refuse_an_unfrozen_batch", COMMAND),
-    ("suite", "orchestrate"): (
-        CHECKED,
-        "test_the_suite_step_refuses_the_real_placeholder_until_the_"
-        "signature_is_declared", COMMAND),
-    ("suite", "contract"): (
-        ORDER,
-        "test_suite_admission_does_not_check_that_the_contract_step_ran",
-        FUNCTION),
-    ("reference_review", "reference"): (
-        CHECKED,
-        "test_reference_review_refuses_a_missing_reference", COMMAND),
-    ("oracle", "suite"): (
-        CHECKED,
-        "test_the_oracle_refuses_without_a_suite_or_a_canonical_reference",
-        FUNCTION),
-    ("oracle", "reference_review"): (
-        CHECKED,
-        "test_the_oracle_refuses_without_a_suite_or_a_canonical_reference",
-        FUNCTION),
-    ("quality", "suite"): (
-        SOFT,
-        "test_the_quality_gate_fails_an_empty_suite_instead_of_refusing",
-        FUNCTION),
-    ("review", "reference_review"): (
-        CHECKED,
-        "test_review_and_approval_refuse_without_a_canonical_reference",
-        COMMAND),
-    ("review", "quality"): (
-        FILE,
-        "test_a_quality_report_is_read_without_checking_what_it_measured",
-        FUNCTION),
-    ("approve", "reference_review"): (
-        CHECKED,
-        "test_review_and_approval_refuse_without_a_canonical_reference",
-        COMMAND),
-    ("approve", "oracle"): (
-        CHECKED,
-        "test_the_artifact_blocks_approval_without_oracle_evidence", FUNCTION),
-    ("approve", "quality"): (
-        FILE,
-        "test_a_quality_report_is_read_without_checking_what_it_measured",
-        FUNCTION),
-    ("approve", "review"): (
-        ORDER,
-        "test_approval_prints_its_own_digest_without_question_review",
-        COMMAND),
-    ("pending", "capture"): (
-        CHECKED,
-        "test_batch_scoped_steps_refuse_an_unfrozen_batch", COMMAND),
-    ("promote", "approve"): (
-        CHECKED,
-        "test_promotion_refuses_without_an_approval", COMMAND),
-    ("promote", "pending"): (
-        CHECKED,
-        "test_promotion_cannot_happen_while_the_question_is_draft", FUNCTION),
-    ("promote", "reference_review"): (
-        CHECKED,
-        "test_promotion_and_publication_rebuild_reference_and_evidence",
-        SOURCE),
-    ("promote", "oracle"): (
-        CHECKED,
-        "test_promotion_and_publication_rebuild_reference_and_evidence",
-        SOURCE),
-    ("publish", "capture"): (
-        CHECKED,
-        "test_batch_scoped_steps_refuse_an_unfrozen_batch", COMMAND),
-    ("publish", "pending"): (
-        CHECKED,
-        "test_publication_is_reachable_only_from_pending_review", FUNCTION),
-    ("publish", "approve"): (
-        CHECKED,
-        "test_publication_refuses_without_an_approval_or_promotion", FUNCTION),
-    ("publish", "promote"): (
-        CHECKED,
-        "test_publication_refuses_without_an_approval_or_promotion", FUNCTION),
-    ("publish", "reference_review"): (
-        CHECKED,
-        "test_promotion_and_publication_rebuild_reference_and_evidence",
-        SOURCE),
-    ("publish", "oracle"): (
-        CHECKED,
-        "test_promotion_and_publication_rebuild_reference_and_evidence",
-        SOURCE),
+    ("generate", "capture"): (IF_BATCH, (
+        ("test_generation_checks_the_batch_only_when_one_is_given", SOURCE),)),
+    ("orchestrate", "capture"): (CHECKED, (
+        ("test_orchestration_refuses_a_batch_that_is_not_frozen", COMMAND),)),
+    ("orchestrate", "generate"): (CHECKED, (
+        ("test_orchestration_refuses_files_without_a_bound_manifest",
+         COMMAND),)),
+    ("contract", "capture"): (CHECKED, (
+        ("test_batch_scoped_steps_refuse_an_unfrozen_batch", COMMAND),)),
+    ("contract", "orchestrate"): (CHECKED, (
+        ("test_the_contract_needs_a_declared_signature_and_an_empty_suite",
+         FUNCTION),)),
+    ("suite", "capture"): (CHECKED, (
+        ("test_batch_scoped_steps_refuse_an_unfrozen_batch", COMMAND),)),
+    ("suite", "orchestrate"): (CHECKED, (
+        ("test_the_suite_step_refuses_the_real_placeholder_until_the_"
+         "signature_is_declared", COMMAND),)),
+    ("suite", "contract"): (CHECKED, (
+        ("test_the_suite_step_refuses_the_real_placeholder_until_the_"
+         "signature_is_declared", COMMAND),)),
+    ("reference_review", "reference"): (CHECKED, (
+        ("test_reference_review_refuses_a_missing_reference", COMMAND),)),
+    ("oracle", "suite"): (CHECKED, (
+        ("test_the_oracle_refuses_without_a_suite_or_a_canonical_reference",
+         FUNCTION),)),
+    ("oracle", "reference_review"): (CHECKED, (
+        ("test_the_oracle_refuses_without_a_suite_or_a_canonical_reference",
+         FUNCTION),)),
+    ("quality", "suite"): (SOFT, (
+        ("test_the_quality_gate_fails_an_empty_suite_instead_of_refusing",
+         FUNCTION),)),
+    ("quality", "reference_review"): (CHECKED, (
+        ("test_recording_quality_needs_a_canonical_reference", COMMAND),)),
+    ("review", "reference_review"): (CHECKED, (
+        ("test_review_and_approval_refuse_without_a_canonical_reference",
+         COMMAND),)),
+    ("review", "quality"): (SOFT, (
+        ("test_review_reports_a_missing_or_stale_run_without_refusing",
+         COMMAND),)),
+    ("record", "reference_review"): (CHECKED, (
+        ("test_review_and_approval_refuse_without_a_canonical_reference",
+         COMMAND),)),
+    ("record", "oracle"): (CHECKED, (
+        ("test_recording_a_review_refuses_without_evidence_or_a_bound_run",
+         COMMAND),)),
+    ("record", "quality"): (CHECKED, (
+        ("test_recording_a_review_refuses_without_evidence_or_a_bound_run",
+         COMMAND),)),
+    ("record", "review"): (ORDER, (
+        ("test_recording_a_review_does_not_check_that_question_review_ran",
+         COMMAND),)),
+    ("approve", "reference_review"): (CHECKED, (
+        ("test_review_and_approval_refuse_without_a_canonical_reference",
+         COMMAND),)),
+    ("approve", "oracle"): (CHECKED, (
+        ("test_the_artifact_blocks_approval_without_oracle_evidence",
+         FUNCTION),)),
+    ("approve", "quality"): (CHECKED, (
+        ("test_approval_refuses_a_typed_or_stale_quality_run", COMMAND),)),
+    ("approve", "record"): (CHECKED, (
+        ("test_approval_refuses_without_an_independent_recorded_review",
+         COMMAND),)),
+    ("pending", "capture"): (CHECKED, (
+        ("test_batch_scoped_steps_refuse_an_unfrozen_batch", COMMAND),)),
+    ("promote", "approve"): (CHECKED, (
+        ("test_promotion_refuses_without_an_approval", COMMAND),)),
+    ("promote", "pending"): (CHECKED, (
+        ("test_e3_promotion_refuses_a_draft_at_runtime_then_promotes_once_"
+         "pending", COMMAND),
+        ("test_e3_the_status_guard_under_the_lock_refuses_at_runtime",
+         COMMAND),
+        ("test_the_database_refuses_a_verified_draft", DB_CONSTRAINT))),
+    ("promote", "reference_review"): (CHECKED, (
+        ("test_promotion_refuses_when_reference_or_evidence_moves", COMMAND),
+        ("test_promotion_and_publication_rebuild_reference_and_evidence",
+         SOURCE))),
+    ("promote", "oracle"): (CHECKED, (
+        ("test_promotion_refuses_when_reference_or_evidence_moves", COMMAND),
+        ("test_promotion_and_publication_rebuild_reference_and_evidence",
+         SOURCE))),
+    ("promote", "quality"): (CHECKED, (
+        ("test_promotion_refuses_without_bound_quality_or_review",
+         COMMAND),)),
+    ("promote", "record"): (CHECKED, (
+        ("test_promotion_refuses_without_bound_quality_or_review",
+         COMMAND),)),
+    ("publish", "capture"): (CHECKED, (
+        ("test_batch_scoped_steps_refuse_an_unfrozen_batch", COMMAND),)),
+    ("publish", "pending"): (CHECKED, (
+        ("test_publication_is_reachable_only_from_pending_review",
+         FUNCTION),)),
+    ("publish", "approve"): (CHECKED, (
+        ("test_publication_refuses_without_an_approval_or_promotion",
+         FUNCTION),)),
+    ("publish", "promote"): (CHECKED, (
+        ("test_publication_refuses_without_an_approval_or_promotion",
+         FUNCTION),)),
+    ("publish", "reference_review"): (CHECKED, (
+        ("test_publication_re_checks_the_reference_the_evidence_and_the_"
+         "bound_evidence", FUNCTION),
+        ("test_promotion_and_publication_rebuild_reference_and_evidence",
+         SOURCE))),
+    ("publish", "oracle"): (CHECKED, (
+        ("test_publication_re_checks_the_reference_the_evidence_and_the_"
+         "bound_evidence", FUNCTION),
+        ("test_promotion_and_publication_rebuild_reference_and_evidence",
+         SOURCE))),
+    ("publish", "quality"): (CHECKED, (
+        ("test_publication_re_checks_the_reference_the_evidence_and_the_"
+         "bound_evidence", FUNCTION),)),
+    ("publish", "record"): (CHECKED, (
+        ("test_publication_re_checks_the_reference_the_evidence_and_the_"
+         "bound_evidence", FUNCTION),)),
 }
+
+#: E4/E5: the counts, pinned so a change to the map is a visible change to
+#: the report. `edges` counts dependencies; the other four count witness
+#: ENTRIES by evidence (an edge may have several); `runtime_edges` counts
+#: CHECKED edges with at least one COMMAND or FUNCTION witness.
+WITNESS_COUNTS = {"edges": 38, "checked_edges": 34, COMMAND: 26,
+                  FUNCTION: 12, DB_CONSTRAINT: 1, SOURCE: 5,
+                  "runtime_edges": 34}
 
 #: What each printed step must say, beyond its command name: the inputs and
 #: flags an operator must supply and the limits they must know.
 MATERIAL = {
     "capture": ("--freeze", "--apply"),
     "generate": ("--batch", "--spec-dir", "--emit", "Python", "inapplicable",
-                 "GR-103", "--provider", "--limit"),
+                 "GR-103", "--provider", "--limit", "manifest", "sha256"),
     "orchestrate": ("human", "frozen", "Python", "SIGNATURE_WRITTEN",
-                    "--content-dir", "--apply", "closing message", "--limit"),
+                    "--content-dir", "--apply", "closing message", "--limit",
+                    "manifest", "GR-103"),
     "contract": ("signature", "before step 5", "GR-105", "v1", "rollback",
                  "--apply"),
-    "suite": ("--plan", "frozen", "does not check that step 4 ran",
-              "GR-105", "--apply", "only through Java",
-              "Python and JavaScript admit", "C and C++ are not validated"),
+    "suite": ("--plan", "frozen", "GR-105", "--apply",
+              "Before any language check", "C and C++ read raw stdin",
+              "contract"),
     "reference": ("DRAFT", "inactive", "--confirm"),
     "reference_review": ("submit", "approve", "activate", "canonical",
                          "--confirm"),
     "oracle": ("Judge0", "--execute", "records nothing",
                "cannot write expected outputs", "adjudicates",
                "no question-approval step", "JUDGE0_CPU_TIME_LIMIT",
-               "JUDGE0_MEMORY_LIMIT", "still exits 0"),
-    "quality": ("Judge0", "--report-out", "--structural-only", "cannot pass",
-                "GR-102", "not refused"),
-    "review": ("read-only", "digest", "quality report", "blockers",
-               "no record", "GR-104"),
-    "approve": ("digest", "quality report", "content-quarantine",
-                "already on record", "GR-104", "--confirm", "--dry-run"),
+               "JUDGE0_MEMORY_LIMIT", "still exits 0", "steps 10-12"),
+    "quality": ("Judge0", "--record", "--structural-only", "--report-out",
+                "GR-102", "not refused", "canonical reference"),
+    "review": ("read-only", "digest", "quality run", "blockers",
+               "records nothing", "step 11"),
+    "record": ("--decision", "--findings", "ACCEPT", "digest", "quality run",
+               "GR-104", "--confirm"),
+    "approve": ("digest", "quality run", "ACCEPT review", "second staff "
+                "account", "content-quarantine", "already on record",
+                "GR-104", "--confirm", "--dry-run", "--review"),
     "pending": ("PENDING_REVIEW", "DRAFT", "--apply"),
     "promote": ("ORACLE_VERIFIED", "verified_language", "not DRAFT",
-                "--confirm"),
+                "--confirm", "quality run", "review", "before QP-G87"),
     "publish": ("PUBLISHED", "ORACLE_VERIFIED", "PENDING_REVIEW",
-                "verified language", "--apply"),
+                "verified language", "--apply", "quality run", "review"),
 }
 
 #: The switch that makes each command act, and the source text through which
@@ -520,7 +550,8 @@ WRITE_SWITCH = {
     "reference_create": ("--confirm", 'options["confirm"]'),
     "reference_review": ("--confirm", 'options["confirm"]'),
     "oracle_execute": ("--execute", 'options["execute"]'),
-    "quality_gate": ("--report-out", 'options["report_out"]'),
+    "quality_gate": ("--record", 'options["record"]'),
+    "question_review_record": ("--confirm", 'options["confirm"]'),
     "question_approve": ("--confirm", 'options["confirm"]'),
     "question_status": ("--apply", 'options["apply"]'),
     "question_promote": ("--confirm", 'options["confirm"]'),
@@ -587,7 +618,8 @@ def test_the_route_order_is_the_one_the_notice_prints():
 
 def test_every_dependency_points_backwards_and_has_a_known_kind():
     assert reseed_questions.DEPENDENCY_KINDS == (
-        CHECKED, IF_BATCH, FILE, SOFT, ORDER)
+        CHECKED, IF_BATCH, SOFT, ORDER)
+    assert not hasattr(reseed_questions, "FILE")
     seen = set()
     for step in reseed_questions.P27_ROUTE:
         assert (COMMANDS_DIR / f"{step.command}.py").is_file(), step.command
@@ -601,10 +633,44 @@ def test_every_dependency_has_a_witness_of_its_kind():
     stated = {(step.step, dependency.on): dependency.kind
               for step in reseed_questions.P27_ROUTE
               for dependency in step.needs}
-    assert stated == {edge: kind for edge, (kind, _w, _e) in WITNESSES.items()}
-    for _edge, (_kind, witness, evidence) in WITNESSES.items():
-        assert callable(globals().get(witness)), witness
-        assert evidence in (COMMAND, FUNCTION, SOURCE)
+    assert stated == {edge: kind for edge, (kind, _w) in WITNESSES.items()}
+    for edge, (kind, witnesses) in WITNESSES.items():
+        assert witnesses, edge
+        for witness, evidence in witnesses:
+            assert callable(globals().get(witness)), witness
+            assert witness.startswith("test_"), witness
+            assert evidence in EVIDENCE_KINDS, (edge, evidence)
+        evidences = {evidence for _w, evidence in witnesses}
+        # A step said to CHECK something must be shown checking it at
+        # runtime; a source match or a database constraint alone is not the
+        # command refusing.
+        if kind == CHECKED:
+            assert evidences & {COMMAND, FUNCTION}, edge
+
+
+def _witness_counts():
+    counts = {"edges": len(WITNESSES),
+              "checked_edges": sum(1 for kind, _w in WITNESSES.values()
+                                   if kind == CHECKED),
+              "runtime_edges": sum(
+                  1 for kind, witnesses in WITNESSES.values()
+                  if kind == CHECKED and {e for _t, e in witnesses}
+                  & {COMMAND, FUNCTION})}
+    for evidence in EVIDENCE_KINDS:
+        counts[evidence] = sum(1 for _kind, witnesses in WITNESSES.values()
+                               for _t, e in witnesses if e == evidence)
+    return counts
+
+
+def test_the_witness_counts_are_the_ones_the_report_cites():
+    """E4/E5: real-command, real-check, DB-constraint and source-only
+    witnesses, counted separately; a change here is a change to the
+    report's numbers."""
+    assert _witness_counts() == WITNESS_COUNTS
+    kinds = [dependency.kind for step in reseed_questions.P27_ROUTE
+             for dependency in step.needs]
+    assert (kinds.count(CHECKED), kinds.count(IF_BATCH), kinds.count(SOFT),
+            kinds.count(ORDER)) == (34, 1, 2, 1)
 
 
 def test_only_checked_dependencies_are_called_checks():
@@ -702,8 +768,9 @@ def _all_options(name):
     ("expand_hidden_tests", {"--batch", "--plan"}),
     ("reference_create", {"--language", "--source-file", "--origin"}),
     ("quality_gate", {"--spec"}),
-    ("question_review", {"--quality-report"}),
-    ("question_approve", {"--quality-report", "--digest"}),
+    ("question_review", {"--quality-run"}),
+    ("question_review_record", {"--quality-run", "--digest", "--decision"}),
+    ("question_approve", {"--quality-run", "--review", "--digest"}),
     ("question_status", {"--batch", "--to", "--digest"}),
 ])
 def test_each_step_requires_the_inputs_the_notice_says_it_needs(name,
@@ -786,20 +853,38 @@ def test_orchestration_refuses_a_batch_that_is_not_frozen(topic, staff,
                      stdout=StringIO())
 
 
-def test_orchestration_reads_the_files_and_never_the_manifest():
-    """SOURCE (GR-103). Orchestration opens `<id>.statement.html` and
-    `<id>.starter.py` from --content-dir; no applier reads the manifest, its
-    `applicable` mark or its batch key, and the digest it passes on is
-    computed from the live question, not from the artifact."""
-    orchestrate = _source("management/commands/reseed_orchestrate.py")
-    assert 'f"{question.pk}.statement.html"' in orchestrate
-    assert 'f"{question.pk}.starter.py"' in orchestrate
-    assert "expect_digest=pre_image.live_digest(" in orchestrate
-    for relative in ("management/commands/reseed_orchestrate.py",
-                     "management/commands/reseed_statement.py",
-                     "management/commands/declare_signature.py"):
-        source = _source(relative)
-        assert "applicable" not in source and "manifest" not in source
+@pytest.mark.django_db
+def test_orchestration_refuses_files_without_a_bound_manifest(topic, staff,
+                                                              tmp_path):
+    """COMMAND (GR-103, closed in QP-G87). The same two files are refused
+    with no manifest and with a manifest from another batch, and applied
+    once the manifest names this batch, question and pre-image."""
+    from groups.conftest import write_slice
+
+    question = make(topic, "empty", boilerplate=REAL_PLACEHOLDER_STARTERS)
+    batch = _frozen_batch_holding(question, staff, "qpg87-manifest")
+    apply = ("--batch", batch.batch_key, "--operator", staff.username,
+             "--local", "--apply", "--confirm", "--statement-alias",
+             "default", "--signature-alias", "default")
+
+    for label, extra in (("none", {"manifest": False}),
+                         ("foreign", {"batch_key": "another-batch"})):
+        directory = write_slice(tmp_path / label, question, REAL_STATEMENT,
+                                DECLARED_PYTHON, **extra)
+        call_command("reseed_orchestrate", "--content-dir", directory,
+                     *apply, stdout=StringIO())
+        question.refresh_from_db()
+        assert question.content == PLACEHOLDER, label
+        assert "not bound to this question" in ReseedLedger.objects.get(
+            question=question).last_error, label
+
+    directory = write_slice(tmp_path / "bound", question, REAL_STATEMENT,
+                            DECLARED_PYTHON)
+    call_command("reseed_orchestrate", "--content-dir", directory, *apply,
+                 stdout=StringIO())
+    question.refresh_from_db()
+    assert question.content == REAL_STATEMENT
+    assert question.boilerplate_code["python"] == DECLARED_PYTHON
 
 
 BATCH_SCOPED = {
@@ -925,18 +1010,43 @@ def _expand(batch, question, staff, tmp_path, stdin, expected):
 @pytest.mark.django_db
 def test_the_suite_step_refuses_the_real_placeholder_until_the_signature_is_declared(  # noqa: E501
         topic, staff, tmp_path):
-    """CHECKED, through Java only. On the real placeholder the command
-    refuses because Java's admission refuses; once a signature is declared
-    (step 3's effect, applied directly here) the same case is admitted."""
+    """
+    CHECKED, through the authoring guard (QP-G87 E1, GR-105). No
+    QuerySet.update: the REAL reseed_statement and declare_signature declare
+    the signature (step 3's two writers), and the suite step still refuses
+    until the REAL reseed_contract (step 4) has run. The refusal comes before
+    any language check — QP-G86b.3 recorded it coming only from Java's.
+    """
     question = make(topic, "empty", boilerplate=REAL_PLACEHOLDER_STARTERS)
     batch = _frozen_batch_holding(question, staff, "qpg86b3-signature")
+    common = ("--batch", batch.batch_key, "--question", str(question.pk),
+              "--reason", "e1", "--operator", staff.username, "--local",
+              "--apply")
 
-    with pytest.raises(CommandError, match=re.escape(
-            "[java] Java passes [] where Python binds [5]")):
+    with pytest.raises(CommandError, match="no signature is declared") as \
+            before:
+        _expand(batch, question, staff, tmp_path, "5\n", "5")
+    assert "[java]" not in str(before.value)
+
+    statement = tmp_path / "statement.html"
+    statement.write_text(REAL_STATEMENT, encoding="utf-8")
+    call_command("reseed_statement", "--content-file", str(statement),
+                 "--expect-digest", pre_image.live_digest(question), *common,
+                 stdout=StringIO())
+    question.refresh_from_db()
+    starter = tmp_path / "starter.py"
+    starter.write_text(DECLARED_PYTHON, encoding="utf-8")
+    call_command("declare_signature", "--source-file", str(starter),
+                 "--expect-digest", pre_image.live_digest(question), *common,
+                 stdout=StringIO())
+    question.refresh_from_db()
+    assert question.boilerplate_code["python"] == DECLARED_PYTHON
+
+    with pytest.raises(CommandError, match=ReseedLedger.STAGE_SIGNATURE):
         _expand(batch, question, staff, tmp_path, "5\n", "5")
 
-    Question.objects.filter(pk=question.pk).update(boilerplate_code={
-        **REAL_PLACEHOLDER_STARTERS, "python": DECLARED_PYTHON})
+    call_command("reseed_contract", "--expect-digest",
+                 pre_image.live_digest(question), *common, stdout=StringIO())
     question.refresh_from_db()
     assert "DRY RUN" in _expand(batch, question, staff, tmp_path, "5\n", "5")
     question.refresh_from_db()
@@ -945,9 +1055,11 @@ def test_the_suite_step_refuses_the_real_placeholder_until_the_signature_is_decl
 
 @pytest.mark.django_db
 def test_suite_admission_does_not_check_that_the_contract_step_ran(topic):
-    """ORDER (GR-105). A declared signature on the default v1 contract, with
-    no CONTRACT_DECLARATION on record, is admitted; and once a suite exists
-    the contract step refuses."""
+    """A fact about the LANGUAGE layer, kept after QP-G87: suite admission
+    alone admits a declared signature on the default v1 contract with no
+    CONTRACT_DECLARATION on record. The suite step now checks the contract
+    step itself, before admission (see the witness above); and once a suite
+    exists the contract step refuses."""
     declared = make(topic, "empty", boilerplate={
         "python": "class Solution:\n    def solve(self, x: int) -> int:\n"
                   "        pass\n"})
@@ -1018,52 +1130,208 @@ def test_the_quality_gate_fails_an_empty_suite_instead_of_refusing():
     assert report.verdict == hidden_test_quality.FAIL
 
 
+def _reviewer():
+    from groups.conftest import staff_account
+    return staff_account("qpg87-reviewer")
+
+
+def _bound_run(question, reference, staff, **overrides):
+    from groups.conftest import recorded_quality_run
+    return recorded_quality_run(question, reference, recorded_by=staff,
+                                **overrides)
+
+
+def _recorded_review(question, reference, run, reviewer):
+    from groups.conftest import recorded_review
+    return recorded_review(question, reference, run, reviewer=reviewer)
+
+
+def _evidence(question, reference, staff):
+    for case in question.hidden_test_cases:
+        for _ in range(question_artifact.REQUIRED_AGREEING_RUNS):
+            provenance_module.record_execution(
+                question=question, reference=reference, stdin=case["stdin"],
+                produced_output=case["expected_output"],
+                status=OracleExecution.STATUS_SUCCESS,
+                execution_contract_version=question.execution_contract_version
+                or "v1", executor={"operator": staff.username})
+
+
+def _digest(question, reference, run):
+    from groups import authoring_evidence
+    return trust.build(question, reference,
+                       authoring_evidence.outcome_of(run)).digest()
+
+
 @pytest.mark.django_db
-@pytest.mark.parametrize("command,extra", [
-    ("question_review", []),
-    ("question_approve", ["--digest", NO_DIGEST, "--dry-run"]),
-])
+@pytest.mark.parametrize("command", ["question_review",
+                                     "question_review_record",
+                                     "question_approve"])
 def test_review_and_approval_refuse_without_a_canonical_reference(
-        topic, staff, tmp_path, command, extra):
+        topic, staff, command):
+    """COMMAND: each of steps 10-12 resolves the canonical reference first."""
     question = make(topic, "origin_unknown", content=REAL_STATEMENT)
-    report = tmp_path / "quality.json"
-    report.write_text(json.dumps(HAND_WRITTEN_REPORT))
+    reference = canonical(question, staff)
+    run = _bound_run(question, reference, staff)
+    review = _recorded_review(question, reference, run, _reviewer())
+    reference.deactivate()
+    extra = {"question_review": [],
+             "question_review_record": ["--digest", NO_DIGEST, "--decision",
+                                        "accept", "--confirm"],
+             "question_approve": ["--digest", NO_DIGEST, "--review",
+                                  str(review.pk), "--dry-run"]}[command]
     with pytest.raises(CommandError, match="no canonical reference"):
         call_command(command, "--question", str(question.pk),
                      "--operator", staff.username,
-                     "--quality-report", str(report), *extra,
+                     "--quality-run", str(run.pk), *extra,
                      stdout=StringIO())
 
 
 @pytest.mark.django_db
-def test_a_quality_report_is_read_without_checking_what_it_measured(
-        topic, tmp_path):
-    """FILE (GR-102). The real writer nests its provenance under
-    `provenance`; the reader takes four keys and ignores it, so a report
-    from an earlier suite reads the same, and a hand-typed one passes."""
+def test_recording_quality_needs_a_canonical_reference(topic, staff,
+                                                       tmp_path,
+                                                       monkeypatch):
+    """COMMAND (9 checks 7): --record refuses before running anything."""
+    executed = _no_judge0(monkeypatch)
     question = make(topic, "origin_unknown", content=REAL_STATEMENT)
-    measured = hidden_test_quality.evaluate_suite(
-        question.hidden_test_cases, [], never_run,
-        hidden_test_quality.InputContract(), plan=None)
-    path = tmp_path / "quality.json"
-    quality_gate_command.Command(stdout=StringIO())._write_report(
-        str(path), measured, question)
-    written = json.loads(path.read_text(encoding="utf-8"))
-    assert set(written) == {"tier1_kill_rate", "tier2_kill_rate", "blockers",
-                            "mutant_identifiers", "provenance"}
-    measured_state = written["provenance"]["question_state_digest"]
-    assert measured_state == pre_image.live_digest(question)
-    before = trust.load_quality_outcome(str(path))
+    spec = tmp_path / "spec.json"
+    spec.write_text(json.dumps({
+        "question": question.pk, "input_contract": {"description": "x"},
+        "mutants": [{"identifier": "t1", "tier": 1, "description": "x",
+                     "source": "print(0)"}]}), encoding="utf-8")
+    with pytest.raises(CommandError, match="no canonical reference"):
+        call_command("quality_gate", "--question", str(question.pk),
+                     "--operator", staff.username, "--spec", str(spec),
+                     "--record", stdout=StringIO())
+    assert executed == []
 
+
+@pytest.mark.django_db
+def test_review_reports_a_missing_or_stale_run_without_refusing(topic,
+                                                                staff):
+    """SOFT (10 on 9): question_review never refuses for a bad run; it shows
+    the run as NOT FOUND or STALE and the artifact as not approvable."""
+    question = make(topic, "origin_unknown", content=REAL_STATEMENT)
+    reference = canonical(question, staff)
+    for run_id, expected in (("987654", "NOT FOUND"), (None, "STALE")):
+        if run_id is None:
+            run = _bound_run(question, reference, staff)
+            Question.objects.filter(pk=question.pk).update(
+                content=REAL_STATEMENT + " edited")
+            run_id = str(run.pk)
+        out = StringIO()
+        call_command("question_review", "--question", str(question.pk),
+                     "--operator", staff.username, "--quality-run", run_id,
+                     stdout=out)
+        assert expected in out.getvalue()
+        assert "NOT approvable" in out.getvalue()
+
+
+@pytest.mark.django_db
+def test_recording_a_review_refuses_without_evidence_or_a_bound_run(
+        topic, staff):
+    """COMMAND (11 checks 8 and 9): an ACCEPT needs Oracle evidence and a
+    bound, passing run of this question."""
+    question = make(topic, "origin_unknown", content=REAL_STATEMENT)
+    reference = canonical(question, staff)
+    run = _bound_run(question, reference, staff)
+    reviewer = _reviewer()
+
+    def record(run_id, digest):
+        call_command("question_review_record", "--question",
+                     str(question.pk), "--operator", reviewer.username,
+                     "--quality-run", str(run_id), "--digest", digest,
+                     "--decision", "accept", "--confirm", stdout=StringIO())
+
+    with pytest.raises(CommandError, match="no successful oracle execution"):
+        record(run.pk, _digest(question, reference, run))
+    _evidence(question, reference, staff)
+    with pytest.raises(CommandError, match="is not a recorded run"):
+        record(987654, NO_DIGEST)
+    failing = _bound_run(question, reference, staff, verdict="FAIL")
+    with pytest.raises(CommandError, match="did not pass"):
+        record(failing.pk, _digest(question, reference, failing))
+    assert not QuestionReview.objects.exists()
+    record(run.pk, _digest(question, reference, run))
+    assert QuestionReview.objects.count() == 1
+
+
+@pytest.mark.django_db
+def test_recording_a_review_does_not_check_that_question_review_ran(
+        topic, staff):
+    """ORDER (11 after 10): the digest can be computed without ever running
+    question_review, and nothing records that it ran."""
+    question = make(topic, "origin_unknown", content=REAL_STATEMENT)
+    reference = canonical(question, staff)
+    _evidence(question, reference, staff)
+    run = _bound_run(question, reference, staff)
+    reviewer = _reviewer()
+    call_command("question_review_record", "--question", str(question.pk),
+                 "--operator", reviewer.username, "--quality-run",
+                 str(run.pk), "--digest", _digest(question, reference, run),
+                 "--decision", "accept", "--confirm", stdout=StringIO())
+    assert QuestionReview.objects.filter(decision="ACCEPT").count() == 1
+    review = _module_tree(COMMANDS_DIR / "question_review.py")
+    assert {node.func.attr for node in ast.walk(review)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)} & WRITE_CALLS == set()
+
+
+@pytest.mark.django_db
+def test_approval_refuses_a_typed_or_stale_quality_run(topic, staff):
+    """COMMAND (12 checks 9, GR-102): a run with no campaign — the typed
+    `[]` report as a row — and a run whose suite moved are both refused."""
+    question = make(topic, "origin_unknown", content=REAL_STATEMENT)
+    reference = canonical(question, staff)
+    _evidence(question, reference, staff)
+    reviewer = _reviewer()
+    typed = _bound_run(question, reference, staff, mutant_results=[])
+    review = _recorded_review(question, reference, typed, reviewer)
+    with pytest.raises(CommandError, match="missing mutation campaign"):
+        call_command("question_approve", "--question", str(question.pk),
+                     "--operator", staff.username, "--quality-run",
+                     str(typed.pk), "--review", str(review.pk), "--digest",
+                     _digest(question, reference, typed), "--confirm",
+                     stdout=StringIO())
+
+    run = _bound_run(question, reference, staff)
     Question.objects.filter(pk=question.pk).update(
-        hidden_test_cases=stored_suite()[:3])
+        hidden_test_cases=question.hidden_test_cases[:-1])
     question.refresh_from_db()
-    assert pre_image.live_digest(question) != measured_state
-    assert trust.load_quality_outcome(str(path)) == before
+    review = _recorded_review(question, reference, run, reviewer)
+    with pytest.raises(CommandError, match="STALE QUALITY RUN"):
+        call_command("question_approve", "--question", str(question.pk),
+                     "--operator", staff.username, "--quality-run",
+                     str(run.pk), "--review", str(review.pk), "--digest",
+                     _digest(question, reference, run), "--confirm",
+                     stdout=StringIO())
+    assert not QuestionApproval.objects.exists()
 
-    typed = tmp_path / "typed.json"
-    typed.write_text(json.dumps(HAND_WRITTEN_REPORT))
-    assert trust.load_quality_outcome(str(typed)).passed
+
+@pytest.mark.django_db
+def test_approval_refuses_without_an_independent_recorded_review(topic,
+                                                                 staff):
+    """COMMAND (12 checks 11, GR-104): no review, and a self-review."""
+    question = make(topic, "origin_unknown", content=REAL_STATEMENT)
+    reference = canonical(question, staff)
+    _evidence(question, reference, staff)
+    run = _bound_run(question, reference, staff)
+    digest = _digest(question, reference, run)
+
+    def approve(review_id):
+        call_command("question_approve", "--question", str(question.pk),
+                     "--operator", staff.username, "--quality-run",
+                     str(run.pk), "--review", str(review_id), "--digest",
+                     digest, "--confirm", stdout=StringIO())
+
+    with pytest.raises(CommandError, match="no recorded review"):
+        approve(987654)
+    own = _recorded_review(question, reference, run, staff)
+    with pytest.raises(CommandError, match="recorded by the approving"):
+        approve(own.pk)
+    assert not QuestionApproval.objects.exists()
+    approve(_recorded_review(question, reference, run, _reviewer()).pk)
+    assert QuestionApproval.objects.count() == 1
 
 
 @pytest.mark.django_db
@@ -1075,31 +1343,6 @@ def test_the_artifact_blocks_approval_without_oracle_evidence(topic, staff):
     artifact = trust.build(question, reference, passing)
     assert any("has no successful oracle execution" in blocker
                for blocker in artifact.blockers)
-
-
-@pytest.mark.django_db
-def test_approval_prints_its_own_digest_without_question_review(
-        topic, staff, tmp_path):
-    """ORDER (GR-104). question_review leaves no record, and approval's own
-    dry run prints the digest an approval needs."""
-    question = make(topic, "origin_unknown", content=REAL_STATEMENT)
-    reference = canonical(question, staff)
-    report = tmp_path / "quality.json"
-    report.write_text(json.dumps(HAND_WRITTEN_REPORT))
-    out = StringIO()
-
-    call_command("question_approve", "--question", str(question.pk),
-                 "--operator", staff.username, "--quality-report",
-                 str(report), "--digest", NO_DIGEST, "--dry-run", stdout=out)
-
-    digest = trust.build(question, reference, trust.load_quality_outcome(
-        str(report))).digest()
-    assert f"artifact digest     {digest}" in out.getvalue()
-    assert QuestionApproval.objects.count() == 0
-    review = _module_tree(COMMANDS_DIR / "question_review.py")
-    assert {node.func.attr for node in ast.walk(review)
-            if isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)} & WRITE_CALLS == set()
 
 
 def test_approval_also_blocks_on_quarantine_and_on_a_repeat():
@@ -1119,14 +1362,241 @@ def test_promotion_refuses_without_an_approval(topic, staff):
                      stdout=StringIO())
 
 
+def _approved(topic, staff):
+    """A PENDING_REVIEW question with a bound, independent approval."""
+    from groups.conftest import bound_approval
+    question = make(topic, "origin_unknown", content=REAL_STATEMENT)
+    Question.objects.filter(pk=question.pk).update(status="PENDING_REVIEW")
+    question.refresh_from_db()
+    reference = canonical(question, staff)
+    _evidence(question, reference, staff)
+    approval = bound_approval(question, reference, approver=staff,
+                              reviewer=_reviewer())
+    return question, reference, approval
+
+
+def _promote(question, staff):
+    out = StringIO()
+    call_command("question_promote", "--question", str(question.pk),
+                 "--operator", staff.username, "--confirm", stdout=out)
+    return out.getvalue()
+
+
 @pytest.mark.django_db
-def test_promotion_cannot_happen_while_the_question_is_draft(topic):
+def test_promotion_refuses_when_reference_or_evidence_moves(topic, staff):
+    """COMMAND (14 checks 7 and 8): a retired reference, then deleted Oracle
+    evidence, each refuse promotion of an otherwise valid approval."""
+    question, reference, _approval = _approved(topic, staff)
+    reference.deactivate()
+    with pytest.raises(CommandError, match="no canonical reference"):
+        _promote(question, staff)
+    reference.activate()
+    OracleExecution.objects.filter(question=question).delete()
+    with pytest.raises(CommandError, match="no successful oracle execution"):
+        _promote(question, staff)
+    question.refresh_from_db()
+    assert question.trust_state == Question.TRUST_UNVERIFIED
+
+
+@pytest.mark.django_db
+def test_promotion_refuses_without_bound_quality_or_review(topic, staff):
+    """COMMAND (14 checks 9 and 11): an approval recorded the pre-QP-G87
+    way names neither, and is refused; the same artifact with both
+    promotes."""
+    question, reference, approval = _approved(topic, staff)
+    QuestionApproval.objects.create(
+        question=question, reference=reference,
+        reference_source_hash=reference.source_hash,
+        artifact_digest=approval.artifact_digest,
+        quality_outcome=approval.quality_outcome,
+        approved_by_id=staff.pk, approved_at=approval.approved_at
+        + __import__("datetime").timedelta(seconds=1))
+    message = None
+    try:
+        _promote(question, staff)
+    except CommandError as exc:
+        message = str(exc)
+    assert message and "names no recorded quality run" in message
+    assert "names no recorded review" in message
+    question.refresh_from_db()
+    assert question.trust_state == Question.TRUST_UNVERIFIED
+
+
+@pytest.mark.django_db
+def test_the_database_refuses_a_verified_draft(topic):
+    """DB_CONSTRAINT (14 on 13): a raw write the command never makes. It is
+    NOT the command's refusal; that is witnessed at runtime by the E3 tests
+    below."""
     question = make(topic, "empty")
     with pytest.raises(IntegrityError), transaction.atomic():
         Question.objects.filter(pk=question.pk).update(
             trust_state="ORACLE_VERIFIED", verified_language="python")
-    assert "if question.status == Question.STATUS_DRAFT:" in _source(
-        "management/commands/question_promote.py")
+
+
+# ── E3: the whole chain through REAL commands, Judge0 replaced ─────
+
+CHAIN_REFERENCE = ("class Solution:  # REFERENCE-QPG87\n"
+                   "    def solve(self, n: int) -> int:\n"
+                   "        return n * 2\n")
+CHAIN_MUTANT = ("class Solution:  # MUTANT-QPG87\n"
+                "    def solve(self, n: int) -> int:\n"
+                "        return n\n")
+
+
+def _chain_judge0(monkeypatch):
+    """Runs the reference by its meaning and fails every mutant."""
+    for name in ("JUDGE0_API_HOST", "JUDGE0_API_KEY", "JUDGE0_URL"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("JUDGE0_CPU_TIME_LIMIT", "2")
+
+    def stand_in(source, language, stdin=""):
+        if "REFERENCE-QPG87" in source:
+            value = int(re.findall(r"-?\d+", stdin)[0])
+            stdout = str(value * 2)
+        else:
+            stdout = "WRONG"
+        return {"status_id": 3, "status": "Accepted", "stdout": stdout,
+                "stderr": "", "compile_output": ""}
+
+    monkeypatch.setattr(coding_views, "_run_on_judge0", stand_in)
+
+
+def _walk_the_chain(tmp_path, topic, staff, monkeypatch):
+    """Steps 1, 7-12 as REAL commands on a DRAFT question with twelve cases:
+    capture, reference, Oracle, quality --record, review record, approval."""
+    from groups.models import QualityRun
+    _chain_judge0(monkeypatch)
+    question = Question.objects.create(
+        title="Double it", content="<p>Return twice n.</p>", topic=topic,
+        base_difficulty=1200.0,
+        boilerplate_code={"python": "class Solution:\n"
+                                    "    def solve(self, n: int) -> int:\n"
+                                    "        pass\n"},
+        hidden_test_cases=[{"stdin": f"{n}\n", "expected_output": str(n * 2),
+                            "category": "typical"} for n in range(1, 13)],
+        hidden_wrapper_code={}, execution_contract_version="v1",
+        status=Question.STATUS_DRAFT)
+    batch = _frozen_batch_holding(question, staff, "qpg87-e3")
+    reference = ReferenceSolution.objects.create(
+        question=question, language="python", source_code=CHAIN_REFERENCE,
+        origin=ReferenceSolution.ORIGIN_HUMAN)
+    for action, extra in (("submit", []), ("approve", ["--confirm"]),
+                          ("activate", [])):
+        call_command("reference_review", action, str(reference.pk),
+                     "--operator", staff.username, *extra, stdout=StringIO())
+    reference.refresh_from_db()
+
+    call_command("oracle_execute", "--question", str(question.pk),
+                 "--execute", "--operator", staff.username,
+                 stdout=StringIO())
+    spec = tmp_path / "chain-spec.json"
+    spec.write_text(json.dumps({
+        "question": question.pk, "input_contract": {"description": "n"},
+        "mutants": [{"identifier": "t1-identity", "tier": 1,
+                     "description": "returns n", "source": CHAIN_MUTANT},
+                    {"identifier": "t2-identity", "tier": 2,
+                     "description": "returns n", "source": CHAIN_MUTANT}]}),
+        encoding="utf-8")
+    call_command("quality_gate", "--question", str(question.pk),
+                 "--operator", staff.username, "--spec", str(spec),
+                 "--record", stdout=StringIO())
+    run = QualityRun.objects.get(question=question)
+    assert run.verdict == "PASS", run.blockers
+
+    digest = _digest(question, reference, run)
+    reviewer = _reviewer()
+    call_command("question_review_record", "--question", str(question.pk),
+                 "--operator", reviewer.username, "--quality-run",
+                 str(run.pk), "--digest", digest, "--decision", "accept",
+                 "--confirm", stdout=StringIO())
+    review = QuestionReview.objects.get(question=question)
+    call_command("question_approve", "--question", str(question.pk),
+                 "--operator", staff.username, "--quality-run", str(run.pk),
+                 "--review", str(review.pk), "--digest", digest,
+                 "--confirm", stdout=StringIO())
+    return question, batch
+
+
+@pytest.mark.django_db
+def test_e3_promotion_refuses_a_draft_at_runtime_then_promotes_once_pending(
+        tmp_path, topic, staff, monkeypatch):
+    """
+    E3 (QP-G86b.3 closeout): question_promote's status guard at RUNTIME, on
+    a chain built entirely by real commands. The command refuses first, with
+    a sentence; the DB CHECK is a separate witness and is never reached.
+    Then the real step 13 moves it out of DRAFT and step 14 promotes it —
+    so the guard, not something else, was what refused.
+    """
+    question, batch = _walk_the_chain(tmp_path, topic, staff, monkeypatch)
+    with pytest.raises(CommandError) as refused:
+        _promote(question, staff)
+    assert f"question {question.pk} is DRAFT" in str(refused.value)
+    question.refresh_from_db()
+    assert question.trust_state == Question.TRUST_UNVERIFIED
+    assert QuestionApproval.objects.get().promoted_at is None
+
+    call_command("question_status", "--batch", batch.batch_key,
+                 "--question", str(question.pk), "--to", "PENDING_REVIEW",
+                 "--digest", pre_image.live_digest(question),
+                 "--reason", "E3", "--operator", staff.username, "--local",
+                 "--apply", stdout=StringIO())
+    _promote(question, staff)
+    question.refresh_from_db()
+    assert question.trust_state == Question.TRUST_ORACLE_VERIFIED
+    assert question.verified_language == "python"
+
+
+@pytest.mark.django_db
+def test_e3_the_status_guard_under_the_lock_refuses_at_runtime(
+        tmp_path, topic, staff, monkeypatch):
+    """The SECOND status guard — re-read under the row lock — reached by
+    letting the preflight read see PENDING_REVIEW while the row stays
+    DRAFT: the race it exists for."""
+    question, _batch = _walk_the_chain(tmp_path, topic, staff, monkeypatch)
+    real = trust.resolve_question
+
+    def preflight_sees_pending(question_id, alias="default"):
+        row = real(question_id, alias)
+        row.status = Question.STATUS_PENDING_REVIEW
+        return row
+
+    monkeypatch.setattr(trust, "resolve_question", preflight_sees_pending)
+    with pytest.raises(CommandError, match="is DRAFT under lock; nothing "
+                                           "written"):
+        _promote(question, staff)
+    question.refresh_from_db()
+    assert question.trust_state == Question.TRUST_UNVERIFIED
+
+
+@pytest.mark.django_db
+def test_publication_re_checks_the_reference_the_evidence_and_the_bound_evidence(  # noqa: E501
+        topic, staff):
+    """FUNCTION (15 checks 7, 8, 9 and 11): `_publication_blockers`, the
+    check the publication edge calls, on a promoted question."""
+    question, reference, approval = _approved(topic, staff)
+    _promote(question, staff)
+    question.refresh_from_db()
+
+    def blockers():
+        found, _evidence_shown = status_command.Command()._publication_blockers(
+            question, "default", Question.STATUS_PUBLISHED)
+        return found
+
+    assert blockers() == []
+    OracleExecution.objects.filter(question=question).delete()
+    assert any("no successful oracle execution" in b for b in blockers())
+
+    _evidence(question, reference, staff)
+    QuestionApproval.objects.filter(pk=approval.pk).update(review=None)
+    assert any("names no recorded review" in b for b in blockers())
+
+    QuestionApproval.objects.filter(pk=approval.pk).update(
+        review=approval.review, quality_run=None)
+    assert any("names no recorded quality run" in b for b in blockers())
+
+    reference.deactivate()
+    with pytest.raises(CommandError, match="no canonical reference"):
+        blockers()
 
 
 def test_promotion_and_publication_rebuild_reference_and_evidence():

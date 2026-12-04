@@ -31,6 +31,7 @@ from django.db.utils import ProgrammingError, load_backend
 from django.utils import timezone
 
 from groups import provenance, question_artifact
+from groups.conftest import bound_approval, staff_account
 from groups.management.commands import _preimage_ops as ops
 from groups.management.commands import _question_trust as trust
 from groups.management.commands import question_promote as promote_cmd
@@ -110,12 +111,16 @@ def current_digest(question, reference, quality=None):
 
 @pytest.fixture
 def approval(question, reference, evidence, operator):
-    return QuestionApproval.objects.create(
-        question=question, reference=reference,
-        reference_source_hash=reference.source_hash,
-        artifact_digest=current_digest(question, reference),
-        quality_outcome=dict(PASSING_QUALITY),
-        approved_by_id=operator.pk, approved_at=timezone.now())
+    """
+    An approval resting on a bound quality run and an independent review
+    (QP-G87) — the only kind promotion accepts. Its frozen verdict is the
+    run's, which `PASSING_QUALITY` mirrors.
+    """
+    row = bound_approval(question, reference, approver=operator,
+                         reviewer=staff_account("pr-reviewer"))
+    assert row.quality_outcome == PASSING_QUALITY
+    assert row.artifact_digest == current_digest(question, reference)
+    return row
 
 
 # ═════════════════════════════════════════════════════════════
@@ -220,7 +225,16 @@ def test_the_promoter_cannot_author_an_approval(question, reference, evidence,
                 ("UPDATE groups_question SET execution_contract_version = 'v1'",
                  []),
                 ("UPDATE groups_referencesolution SET source_code = 'x'", []),
-                ("UPDATE groups_oracleexecution SET produced_output = 'x'", [])):
+                ("UPDATE groups_oracleexecution SET produced_output = 'x'", []),
+                # QP-G87: the evidence an approval rests on is as untouchable
+                # to the promoter as the approval itself.
+                ("UPDATE groups_questionapproval SET quality_run_id = NULL",
+                 []),
+                ("UPDATE groups_questionapproval SET review_id = NULL", []),
+                ("UPDATE groups_qualityrun SET verdict = 'PASS'", []),
+                ("DELETE FROM groups_qualityrun", []),
+                ("UPDATE groups_questionreview SET decision = 'ACCEPT'", []),
+                ("DELETE FROM groups_questionreview", [])):
             with pytest.raises(ProgrammingError):
                 with transaction.atomic(using=alias):
                     with connections[alias].cursor() as cursor:

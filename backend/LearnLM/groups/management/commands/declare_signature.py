@@ -67,6 +67,11 @@ class Command(BaseCommand):
             help="The question's current state digest. REQUIRED: an "
                  "orchestrated write must prove it is acting on the state it "
                  "was planned against.")
+        parser.add_argument(
+            "--source-sha256", metavar="SHA256",
+            help="sha256 of the starter text this write was validated "
+                 "against (the generation manifest's starter_sha256). Given, "
+                 "the text actually READ must match it (QP-G87, GR-103).")
         parser.add_argument("--reason", required=True)
         parser.add_argument("--operator", required=True, metavar="USERNAME")
         parser.add_argument("--alias", default="default")
@@ -125,6 +130,17 @@ class Command(BaseCommand):
         starters = dict(before_state[DECLARED_FIELD] or {})
         current = starters.get(language) or ""
         proposed = self._read_source(options["source_file"])
+        expected_sha = options.get("source_sha256")
+        if expected_sha and reseed_authoring.text_sha256(proposed) \
+                != expected_sha.strip().lower():
+            # What is held in memory from here on is what is written, so the
+            # check on it is atomic with the write (QP-G87, GR-103).
+            raise ops.GateFailure(
+                f"{options['source_file']} is not the starter that was "
+                f"validated: its sha256 is "
+                f"{reseed_authoring.text_sha256(proposed)}, not "
+                f"{expected_sha}. Refusing: the file changed after it was "
+                f"checked.")
         if current == proposed:
             raise ops.GateFailure(
                 "the file is byte-identical to the current starter; refusing "

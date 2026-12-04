@@ -1808,6 +1808,24 @@ class QuestionApproval(models.Model):
     reviewed_at = models.DateTimeField(null=True, blank=True)
     approved_at = models.DateTimeField()
 
+    #: The recorded quality-gate run this approval rests on (QP-G87, GR-102).
+    #:
+    #: Replaces "the operator supplied a JSON file". A file is whatever its
+    #: author typed; this row was written by `quality_gate --record`, through
+    #: a role an approver does not hold, and it names the exact suite,
+    #: reference and contract the gate measured. NULL only on approvals
+    #: recorded before QP-G87, and promotion refuses those — an approval whose
+    #: quality evidence cannot be traced is not evidence of quality.
+    quality_run = models.ForeignKey(
+        "QualityRun", on_delete=models.PROTECT, null=True, blank=True,
+        related_name="approvals")
+
+    #: The recorded, independent review this approval rests on (QP-G87,
+    #: GR-104). NULL only on pre-QP-G87 approvals; promotion refuses those.
+    review = models.ForeignKey(
+        "QuestionReview", on_delete=models.PROTECT, null=True, blank=True,
+        related_name="approvals")
+
     #: Set by `question_promote`, never by approval. Records that this specific
     #: approval is the one trust was granted on.
     promoted_at = models.DateTimeField(null=True, blank=True)
@@ -1828,6 +1846,21 @@ class QuestionApproval(models.Model):
                          name="approval_source_hash_idx"),
             models.Index(fields=["artifact_digest"],
                          name="approval_digest_idx"),
+        ]
+        constraints = [
+            # Four-eyes, in the database (QP-G87, GR-104). An approval that
+            # rests on a recorded review must name that reviewer, and the
+            # reviewer may not be the approver. Pre-QP-G87 rows carry no
+            # review and are left as they are: promotion refuses them anyway.
+            #
+            # What this proves is narrower than "two people looked": operator
+            # identity is the `--operator` username, which the commands do not
+            # authenticate (GR-106). It proves two DIFFERENT recorded accounts.
+            models.CheckConstraint(
+                condition=(models.Q(review__isnull=True)
+                           | (models.Q(reviewed_by__isnull=False)
+                              & ~models.Q(reviewed_by=models.F("approved_by")))),
+                name="approval_review_is_independent"),
         ]
 
     def __str__(self):
@@ -1872,6 +1905,196 @@ class QuestionApproval(models.Model):
         alias = using or question._state.db or DEFAULT_DB_ALIAS
         return (cls.objects.using(alias).filter(question=question)
                 .order_by("-approved_at", "-pk").first())
+
+
+#: Version of the quality-run binding encoding (QP-G87, GR-102). Emitted FIRST
+#: in the binding digest, as the artifact schema version is in the artifact
+#: digest, so a binding computed under one field set can never be mistaken
+#: for one computed under another. The encoding itself lives in
+#: `groups.authoring_evidence`; the number lives here so the model default
+#: and the encoder cannot drift apart.
+QUALITY_BINDING_VERSION = 1
+
+
+class _AppendOnly(models.Model):
+    """A row that records what happened once, and is never edited."""
+
+    class Meta:
+        abstract = True
+
+    def save(self, *args, **kwargs):
+        if self.pk is not None:
+            raise ValidationError(
+                f"{type(self).__name__} is append-only: it records a past "
+                f"event. Record a new row instead of editing this one.")
+        super().save(*args, **kwargs)
+
+
+class QualityRun(_AppendOnly):
+    """
+    One execution of the hidden-test quality gate, recorded by the command
+    that ran it (QP-G87, GR-102).
+
+    ── The defect this closes ──────────────────────────────────────────────
+
+    Approval used to take the gate's verdict as an operator-supplied JSON file
+    and read four keys from it. Nothing tied those numbers to the suite they
+    were measured on: a hand-typed `{"tier1_kill_rate": 1.0, ...}` passed, so
+    did a real PASS measured on ANOTHER question, and so did one measured on
+    an earlier version of this question's suite.
+
+    ── What makes this row evidence rather than a claim ────────────────────
+
+    1. It is written by `quality_gate --record` in the same process that ran
+       the mutants, through the oracle role. The approval and promotion roles
+       cannot INSERT it, so an approver cannot manufacture the evidence they
+       then vouch for. This is a PRIVILEGE boundary, not cryptography: anyone
+       holding the oracle role's credentials could insert a fabricated row.
+    2. `binding_digest` names exactly what was measured — statement, starters,
+       wrappers, contract, every case's input and expected output, the
+       reference revision, and the gate's own thresholds. Approval and
+       promotion recompute it from live state; any difference refuses.
+    3. The verdict is re-derived from `mutant_results`, not read from
+       `verdict`, so a row whose numbers disagree with its own results is
+       refused rather than believed.
+
+    It is NOT Oracle evidence. Oracle executions say what the reference
+    produced; this says how hard the suite is to fool. They are separate rows,
+    written by separate commands, and an approval needs both.
+    """
+
+    VERDICT_PASS = "PASS"
+    VERDICT_FAIL = "FAIL"
+    VERDICTS = [(VERDICT_PASS, VERDICT_PASS), (VERDICT_FAIL, VERDICT_FAIL)]
+
+    question = models.ForeignKey(Question, on_delete=models.PROTECT,
+                                 related_name="quality_runs")
+    reference = models.ForeignKey(ReferenceSolution, on_delete=models.PROTECT,
+                                  related_name="quality_runs")
+    reference_source_hash = models.CharField(max_length=64)
+    reference_language = models.CharField(max_length=20)
+    execution_contract_version = models.CharField(max_length=16)
+
+    binding_version = models.PositiveSmallIntegerField(
+        default=QUALITY_BINDING_VERSION)
+    binding_digest = models.CharField(max_length=64)
+    statement_digest = models.CharField(max_length=64)
+    suite_digest = models.CharField(max_length=64)
+    case_count = models.PositiveIntegerField()
+    case_identities = models.JSONField(default=list, blank=True)
+
+    #: `pre_image.live_digest` when the gate ran. Recorded for the audit
+    #: trail, NOT compared: it includes status and trust, which legitimately
+    #: move after measurement without changing what was measured.
+    question_state_digest = models.CharField(max_length=64)
+
+    #: sha256 of the spec the gate ran (input contract + mutants). Names the
+    #: mutation campaign without storing mutant sources, which are wrong
+    #: answers to a graded problem.
+    spec_digest = models.CharField(max_length=64)
+    policy_version = models.CharField(max_length=32)
+
+    #: Deliberately NOT blank=True: `full_clean` then refuses a run with no
+    #: mutant results at all, a second line behind `quality_gate` refusing a
+    #: spec with no mutants. A run that measured nothing is not recordable.
+    mutant_results = models.JSONField(default=list)
+    tier1_kill_rate = models.FloatField(null=True, blank=True)
+    tier2_kill_rate = models.FloatField(null=True, blank=True)
+    #: blank=True: an empty list is the normal state of a PASSING run.
+    blockers = models.JSONField(default=list, blank=True)
+    verdict = models.CharField(max_length=8, choices=VERDICTS)
+
+    recorded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
+        related_name="quality_runs_recorded")
+    recorded_at = models.DateTimeField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["question", "-recorded_at"],
+                         name="qualityrun_question_ts_idx"),
+            models.Index(fields=["binding_digest"],
+                         name="qualityrun_binding_idx"),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(verdict__in=["PASS", "FAIL"]),
+                name="qualityrun_verdict_is_known"),
+        ]
+
+    def __str__(self):
+        return (f"quality run {self.pk} q{self.question_id} {self.verdict} "
+                f"binding={self.binding_digest[:12]}")
+
+
+class QuestionReview(_AppendOnly):
+    """
+    A human's recorded review of one exact artifact (QP-G87, GR-104).
+
+    `question_review` shows an artifact and writes nothing, so until QP-G87
+    the only evidence anyone had read an artifact was that the approver could
+    paste its digest — and the approver's own dry run printed it. This row is
+    the review as a fact: who, which artifact, which quality run, which
+    reference, what they decided and what they found.
+
+    A review is stale the moment its artifact changes: approval and promotion
+    recompute the artifact digest from live state and refuse when it differs
+    from `artifact_digest`. The identity columns beside it are denormalised
+    so a reviewer's view can be audited without decoding a digest; the digest
+    is what is enforced.
+    """
+
+    DECISION_ACCEPT = "ACCEPT"
+    DECISION_REJECT = "REJECT"
+    DECISIONS = [(DECISION_ACCEPT, DECISION_ACCEPT),
+                 (DECISION_REJECT, DECISION_REJECT)]
+
+    question = models.ForeignKey(Question, on_delete=models.PROTECT,
+                                 related_name="recorded_reviews")
+    artifact_digest = models.CharField(max_length=64)
+    artifact_schema_version = models.PositiveSmallIntegerField(
+        default=_ARTIFACT_SCHEMA_VERSION)
+    quality_run = models.ForeignKey(QualityRun, on_delete=models.PROTECT,
+                                    related_name="reviews")
+    reference = models.ForeignKey(ReferenceSolution, on_delete=models.PROTECT,
+                                  related_name="question_reviews")
+    reference_source_hash = models.CharField(max_length=64)
+
+    statement_digest = models.CharField(max_length=64)
+    starter_digest = models.CharField(max_length=64)
+    execution_contract_version = models.CharField(max_length=16)
+    suite_digest = models.CharField(max_length=64)
+    oracle_evidence_digest = models.CharField(max_length=64)
+
+    reviewer = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
+        related_name="question_reviews_recorded")
+    decision = models.CharField(max_length=8, choices=DECISIONS)
+    findings = models.TextField(blank=True, default="")
+    reviewed_at = models.DateTimeField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["question", "-reviewed_at"],
+                         name="review_question_ts_idx"),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(decision__in=["ACCEPT", "REJECT"]),
+                name="review_decision_is_known"),
+            # A rejection with no reason is not a review a later reader can
+            # act on.
+            models.CheckConstraint(
+                condition=~(models.Q(decision="REJECT")
+                            & models.Q(findings="")),
+                name="review_rejection_has_findings"),
+        ]
+
+    def __str__(self):
+        return (f"review {self.pk} q{self.question_id} {self.decision} "
+                f"by={self.reviewer_id} digest={self.artifact_digest[:12]}")
 
 
 # ═════════════════════════════════════════════════════════════

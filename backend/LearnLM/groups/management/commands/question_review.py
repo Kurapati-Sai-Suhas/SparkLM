@@ -6,17 +6,24 @@ writes anything; the command has no import that can reach a write path, and a
 structural test asserts that rather than trusting this sentence.
 
 Its whole job is to show a human everything they are about to vouch for, and
-to print the artifact digest they will supply to `question_approve`. The
-digest is the link between "what I read" and "what I signed": approving
-requires pasting it back, so approving something other than what was displayed
-is not expressible.
+to print the artifact digest they will supply when they RECORD their review
+(`question_review_record`, QP-G87). Showing is not recording: this command
+leaves no trace, so on its own it is not evidence that anyone looked.
 
-    python manage.py question_review --question 42 \\
-        --quality-report reports/q42-quality.json --operator alice
+    python manage.py question_review --question 42 --quality-run 7 \\
+        --operator alice
+
+── Quality evidence (QP-G87, GR-102) ───────────────────────────────────────
+
+`--quality-run` names a row `quality_gate --record` wrote. It replaced
+`--quality-report`, which read four numbers from a file anyone could type.
+The run's binding to this question's statement, starters, contract, suite
+and reference is re-checked here, and any drift is shown as a blocker.
 """
 
 from django.core.management.base import BaseCommand
 
+from groups import authoring_evidence as evidence
 from groups.management.commands import _question_trust as trust
 
 
@@ -27,8 +34,9 @@ class Command(BaseCommand):
     def add_arguments(self, parser):
         parser.add_argument("--question", type=int, required=True, metavar="ID")
         parser.add_argument("--operator", required=True, metavar="USERNAME")
-        parser.add_argument("--quality-report", required=True, metavar="PATH",
-                            help="JSON report from the P2.7h-1 quality gate.")
+        parser.add_argument(
+            "--quality-run", type=int, required=True, metavar="ID",
+            help="The QualityRun recorded by `quality_gate --record`.")
         parser.add_argument(
             "--alias", default="default",
             help="Database connection for the READ. This command writes "
@@ -47,22 +55,50 @@ class Command(BaseCommand):
         alias = options["alias"]
         question = trust.resolve_question(options["question"], alias)
         reference = trust.resolve_reference(question)
-        quality = trust.load_quality_outcome(options["quality_report"])
+        run = trust.load_quality_run(options["quality_run"], alias)
+        run_problems = evidence.quality_run_problems(run, question, reference)
+        quality = evidence.outcome_of(
+            run if run is not None and run.question_id == question.pk
+            else None)
         artifact = trust.build(question, reference, quality, using=alias)
 
         trust.render_artifact(self, question, reference, artifact,
                               show_source=options["show_source"])
 
-        self.stdout.write("")
-        if artifact.blockers:
-            self.stdout.write(self.style.ERROR(
+        write = self.stdout.write
+        write(self.style.MIGRATE_HEADING("Quality run binding (GR-102)"))
+        write(f"  quality run         "
+              f"{('#' + str(run.pk)) if run else 'NOT FOUND'}")
+        if run is not None:
+            write(f"  recorded            {run.recorded_at} by user "
+                  f"{run.recorded_by_id}")
+            write(f"  binding digest      {run.binding_digest}")
+            write(f"  measured            {run.case_count} case(s), "
+                  f"contract {run.execution_contract_version!r}, "
+                  f"reference #{run.reference_id}")
+        for problem in run_problems:
+            write(self.style.ERROR(f"  • {problem}"))
+        if not run_problems:
+            write(self.style.SUCCESS("  bound to the live artifact"))
+        write("")
+
+        if artifact.blockers or run_problems:
+            write(self.style.ERROR(
                 "This artifact is NOT approvable. Resolve the blockers above; "
                 "the digest will change when you do."))
-        else:
-            self.stdout.write(
-                "To approve, supply this digest back — it is checked against a "
-                "freshly recomputed one:\n\n"
-                f"  python manage.py question_approve --question {question.pk} "
-                f"\\\n      --digest {artifact.digest()} \\\n"
-                f"      --quality-report <same report> "
-                f"--operator <you> --confirm\n")
+            return
+
+        digest = artifact.digest()
+        write(
+            "To record your review, supply this digest back — it is checked "
+            "against a freshly recomputed one:\n\n"
+            f"  python manage.py question_review_record --question "
+            f"{question.pk} --quality-run {run.pk} \\\n"
+            f"      --digest {digest} --decision accept "
+            f"--operator <you> --confirm\n\n"
+            "Approval is then recorded by a DIFFERENT operator, naming your "
+            "review:\n\n"
+            f"  python manage.py question_approve --question {question.pk} "
+            f"--quality-run {run.pk} \\\n"
+            f"      --review <review id> --digest {digest} "
+            f"--operator <approver> --confirm\n")

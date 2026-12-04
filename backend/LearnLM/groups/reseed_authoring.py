@@ -25,6 +25,7 @@ several independent grounds rather than one.
 """
 
 import ast
+import hashlib
 
 from groups import execution_adapter
 from groups.models import (
@@ -35,6 +36,18 @@ from groups.models import (
 #: the "starter" is carrying logic — which is how a reference solution ends up
 #: shipped to the learner who was asked to write it.
 _TRIVIAL_BODY = (ast.Pass, ast.Expr)
+
+
+def text_sha256(text):
+    """
+    sha256 of TEXT exactly as it is written to the database (UTF-8).
+
+    The identity a generation manifest records for each file, and the one the
+    two authoring writers re-verify on the text they actually hold before
+    writing it (QP-G87, GR-103). Text, not file bytes: both sides read with
+    universal newlines, so the digest names what reaches the database.
+    """
+    return hashlib.sha256((text or "").encode("utf-8")).hexdigest()
 
 
 def stub_blockers(question, *, using=None):
@@ -309,6 +322,147 @@ def validate_signature(current_source, proposed_source, *, language="python"):
                     break
 
     return refusals
+
+
+def declared_python_signature(source):
+    """
+    (name, ((parameter, annotation), ...)) for a DECLARED Python signature,
+    or None when there is none to bind a suite against: no starter, nothing
+    callable, a variadic placeholder, or no parameters at all.
+    """
+    if not (source or "").strip():
+        return None
+    declared = execution_adapter.declared_signature(source)
+    if declared is None or not declared[1]:
+        return None
+    if execution_adapter.accepts_variable_arity(source):
+        return None
+    return declared[0], tuple(tuple(parameter) for parameter in declared[1])
+
+
+def suite_authoring_blockers(question, batch, record, *, using=None):
+    """
+    Whether a hidden-test suite may be authored or extended NOW — [] means
+    it may (QP-G87, GR-105).
+
+    ── The defect this closes ──────────────────────────────────────────────
+
+    Until QP-G87 nothing in `expand_hidden_tests` asked whether the question
+    had a declared signature. A case added to the real reseed placeholder
+    (`solve(self, *args, **kwargs)`) was refused only because JAVA's
+    admission check happened to refuse it — remove three Java refusals and
+    the case was admitted (QP-G87 E2/E2b). Python and JavaScript admit the
+    placeholder; C and C++ are not checked at all. A safety property that
+    holds by accident of one language is not a safety property.
+
+    This is the deliberate check, and it is LANGUAGE-INDEPENDENT: it reads
+    the pre-image, the append-only action trail and the declared Python
+    signature — the one declaration this harness has — and it never consults
+    a language's admission verdict. Suite admission still runs afterwards,
+    per language, as a second and separate line.
+
+    ── What is required ────────────────────────────────────────────────────
+
+    1. a pre-image captured in a frozen batch (re-asserted, not assumed);
+    2. an execution contract that is declared and supported;
+    3. a declared, non-variadic Python signature. C and C++ read raw stdin
+       and have no function signature to declare, so no C/C++ signature is
+       invented here (GR-90); their cases stay RAW_STDIN;
+    4. for a reseed candidate (a placeholder when the batch froze): the
+       statement, the signature and the contract were each authored AND
+       audited in THIS batch (stage CONTRACT_SET, no discrepancy), and the
+       live contract is the one the declared signature implies;
+    5. for any other question: the declared signature is the one the batch
+       froze — a signature that moved under a live suite would silently
+       change what every stored case means;
+    6. and the contract under a live suite is the frozen one, unless this
+       batch recorded a CONTRACT_MIGRATION, which carries its own
+       reconciliation.
+    """
+    from groups import execution_contract
+    from groups.models import ReseedLedger
+
+    using = using or question._state.db
+    blockers = []
+
+    # 1. Re-asserted: the caller's write-ahead check is not this guard's proof.
+    if batch.frozen_at is None:
+        blockers.append(f"batch {batch.batch_key} is not frozen")
+    if record is None or record.question_id != question.pk \
+            or record.batch_id != batch.pk:
+        blockers.append(f"question {question.pk} has no pre-image in batch "
+                        f"{batch.batch_key}")
+        return blockers
+    captured = record.captured_state()
+
+    # 2. A declared, supported contract.
+    try:
+        contract = execution_contract.contract_version(question)
+    except execution_contract.UnknownExecutionContract as exc:
+        contract = None
+        blockers.append(f"the execution contract is not supported: {exc}")
+
+    # 3. A declared signature.
+    live_python = (question.boilerplate_code or {}).get("python") or ""
+    signature = declared_python_signature(live_python)
+    if signature is None:
+        blockers.append(
+            "no signature is declared: the Python starter is missing, "
+            "variadic (*args/**kwargs) or takes no parameters. A suite is "
+            "bound to a declared signature (declare_signature); C and C++ "
+            "read raw stdin and declare none (GR-90).")
+
+    captured_python = (captured["boilerplate_code"] or {}).get("python") or ""
+    frozen_signature = declared_python_signature(captured_python)
+    captured_suite = captured["hidden_test_cases"] or []
+
+    if Question.PLACEHOLDER_MARKER in (captured["content"] or ""):
+        # 4. A reseed candidate: the whole declaration chain, in this batch.
+        stage, discrepancies = derive_stage(question, batch, using=using)
+        blockers.extend(f"live state and the audit trail disagree: {item}"
+                        for item in discrepancies)
+        if stage != ReseedLedger.STAGE_CONTRACT:
+            blockers.append(
+                f"this reseed candidate is at stage {stage}; a suite may be "
+                f"authored only once the statement, the signature AND the "
+                f"contract have been declared and audited in batch "
+                f"{batch.batch_key} ({ReseedLedger.STAGE_CONTRACT})")
+        # A live contract that differs from what the signature implies is
+        # already a `derive_stage` discrepancy once CONTRACT_DECLARATION is
+        # recorded, and the stage check refuses it before that; restating it
+        # here would be a guard no mutation could reach. What `derive_stage`
+        # does NOT flag is a signature that implies no contract at all.
+        if contract is not None and signature is not None:
+            intended, _verdict = contract_target(question)
+            if intended is None:
+                blockers.append(
+                    "the declared signature implies no supported contract")
+        return blockers
+
+    # 5. Any other question: the declaration the batch froze.
+    if signature != frozen_signature:
+        blockers.append(
+            f"the Python signature changed since batch {batch.batch_key} "
+            f"froze ({frozen_signature} -> {signature}). "
+            + ("Every stored case was authored against the frozen one; "
+               "extending the suite now would bind new cases to a different "
+               "signature than the old ones." if captured_suite else
+               "Only a reseed candidate may acquire a signature through "
+               "declare_signature."))
+
+    # 6. The contract under a live suite.
+    frozen_contract = (captured["execution_contract_version"] or "").strip() \
+        or execution_contract.DEFAULT_CONTRACT
+    if captured_suite and contract is not None and contract != frozen_contract:
+        migrated = RemediationAction.objects.using(using).filter(
+            batch=batch, question=question,
+            action_class=RemediationAction.CLASS_CONTRACT_MIGRATION).exists()
+        if not migrated:
+            blockers.append(
+                f"the execution contract moved from {frozen_contract} to "
+                f"{contract} under the live suite with no CONTRACT_MIGRATION "
+                f"recorded in batch {batch.batch_key}")
+    return blockers
 
 
 def binding_blockers(source, cases):

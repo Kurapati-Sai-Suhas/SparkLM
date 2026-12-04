@@ -1,20 +1,30 @@
 """
 Run the P2.7h-1 hidden-test quality gate against one question (M2 P2.7h-2).
 
-READ-ONLY. It executes mutants on Judge0 and writes a JSON report to a file;
-it touches no row in the database, and a structural test asserts that rather
-than trusting this sentence.
+READ-ONLY unless `--record`. It executes mutants on Judge0 and can write a
+JSON report to a file for a human to read; without `--record` it touches no
+row in the database, and a test asserts that rather than trusting this
+sentence.
 
     python manage.py quality_gate --question 3309 --alias oracle \\
-        --spec quality/q3309.json --report-out reports/q3309-quality.json
+        --spec quality/q3309.json --operator alice --record --confirm
+
+── `--record`: the only evidence approval accepts (QP-G87, GR-102) ─────────
+
+With `--record`, the run is written as ONE `QualityRun` row, in the same
+process that measured it, through the oracle role. That row binds the verdict
+to the exact statement, starters, contract, suite and reference that were
+measured, and it is the ONLY form of quality evidence `question_review`,
+`question_approve` and `question_promote` accept. A report file is no longer
+evidence of anything: it is whatever its author typed, and before QP-G87 a
+hand-typed one was approved.
 
 ── The gap this fills ──────────────────────────────────────────────────────
 
-`hidden_test_quality.evaluate_suite` has existed since P2.7h-1 and
-`question_review` / `question_approve` both require a `--quality-report` in
-`QualityOutcome` shape — but NOTHING in the repository produced one. The gate
-was a library with no runner, so the approval path could not be walked even
-with perfect oracle evidence. This command is that runner and nothing more.
+`hidden_test_quality.evaluate_suite` has existed since P2.7h-1, but nothing
+ran it: the gate was a library with no runner, so the approval path could not
+be walked even with perfect oracle evidence. This command is that runner and,
+with `--record`, the writer of the only quality evidence approval accepts.
 
 ── Why a spec file, and why a human writes it ──────────────────────────────
 
@@ -36,15 +46,19 @@ history). The command reads it, runs the gate, and reports.
 ── What the report is, and is not ──────────────────────────────────────────
 
 A PASS here is `QUALITY_GATE_PASS` and nothing else. It is not oracle evidence,
-not approval, and not ORACLE_VERIFIED — those are separate states with separate
-commands, and this report is one input to the first of them.
+not a review, not approval, and not ORACLE_VERIFIED — those are separate
+states with separate commands, and a recorded run is one input to the first
+of them.
 """
 
 import json
 import pathlib
 
 from django.core.management.base import BaseCommand, CommandError
+from django.db import transaction
+from django.utils import timezone
 
+from groups import authoring_evidence as evidence
 from groups import execution_contract
 from groups import hidden_test_quality as quality
 from groups import oracle as oracle_module
@@ -53,7 +67,8 @@ from groups.management.commands import _question_trust as trust
 from groups.models import Question
 from groups.services import GradingService
 
-#: Report shape consumed by `_question_trust.load_quality_outcome`.
+#: Shape of the human-readable report file. Nothing in the approval path reads
+#: it any more (QP-G87, GR-102); approval consumes a recorded `QualityRun`.
 REPORT_KEYS = ("tier1_kill_rate", "tier2_kill_rate", "blockers",
                "mutant_identifiers")
 
@@ -76,27 +91,61 @@ class Command(BaseCommand):
                  "verdict without saving a report.")
         parser.add_argument(
             "--alias", default="default",
-            help="Database connection for the READ. This command never "
-                 "writes; the alias only decides where the question is read "
-                 "from.")
+            help="Database connection. Without --record it is only read; "
+                 "with --record the QualityRun row is written through it, "
+                 "with no fallback (`oracle` on production).")
         parser.add_argument(
             "--structural-only", action="store_true",
             help="Skip mutant execution and report only the checks that need "
                  "no runner: contract, structure, duplicates, categories, "
                  "floor. Never produces a PASS.")
+        parser.add_argument(
+            "--record", action="store_true",
+            help="Record this run as ONE QualityRun row bound to what was "
+                 "measured — the only quality evidence approval accepts. "
+                 "Writes nothing else.")
+        parser.add_argument(
+            "--confirm", action="store_true",
+            help="Required with --record on production.")
 
     def handle(self, *args, **options):
         alias = options["alias"]
+        recording = options["record"]
         operator = trust.resolve_operator(options["operator"])
         identity = ops.describe_target(alias)
+
+        if recording:
+            if options["structural_only"]:
+                raise CommandError(
+                    "refusing to --record a structural-only run: it executes "
+                    "no mutant, so it measures nothing an approval could "
+                    "rest on")
+            # Every gate BEFORE any mutant runs: a refusal must not cost
+            # Judge0 executions, and must leave nothing half-done.
+            if identity["is_production"]:
+                ops.gate_writing_role(alias, allowed=ops.ALLOWED_ORACLE_ROLES)
+                ops.gate_write_privilege(alias, required=ops.QUALITY_RUN_PROBE,
+                                         forbidden=ops.QUALITY_RUN_FORBIDDEN)
+            else:
+                ops.gate_write_privilege(alias, required=ops.QUALITY_RUN_PROBE)
+            ops.require_confirmation(options["confirm"],
+                                     "record a quality-gate run", identity)
 
         question = Question.objects.using(alias).filter(
             pk=options["question"]).first()
         if question is None:
             raise CommandError(f"no such question: {options['question']}")
 
+        reference = oracle_module.canonical_reference(question)
+        if recording and reference is None:
+            raise CommandError(
+                f"question {question.pk} has no canonical reference; a "
+                f"recorded run is bound to the reference revision an approval "
+                f"will rest on, so there is nothing to bind it to")
+
+        spec_bytes = self._spec_bytes(options["spec"])
         contract, mutants, substitutions = self._read_spec(
-            options["spec"], question.pk)
+            options["spec"], question.pk, spec_bytes)
 
         self.stdout.write(self.style.MIGRATE_HEADING(
             "QUALITY GATE" + ("  (STRUCTURAL ONLY)"
@@ -123,15 +172,51 @@ class Command(BaseCommand):
         if options["report_out"]:
             self._write_report(options["report_out"], report, question)
 
+        if recording:
+            self._record(alias, question, reference, report, spec_bytes,
+                         operator)
+
+    # ── the one write ─────────────────────────────────────────────────
+
+    def _record(self, alias, question, reference, report, spec_bytes,
+                operator):
+        """
+        ONE row, bound to the state that was just measured.
+
+        The binding is computed from the question as it was READ for the
+        measurement, not re-read afterwards: a suite edited while the mutants
+        ran must not be credited with a verdict measured on its predecessor.
+        If the row moved in between, approval recomputes the binding from
+        live state and refuses — which is the point of binding it.
+        """
+        run = evidence.build_quality_run(
+            question, reference, report, spec_bytes=spec_bytes,
+            # FK by ID: the operator is resolved on `default`, the row is
+            # written through `alias`.
+            recorded_by_id=operator.pk, recorded_at=timezone.now())
+        with transaction.atomic(using=alias):
+            run.full_clean()
+            run.save(using=alias)
+        self.stdout.write(self.style.SUCCESS(
+            f"  quality run {run.pk} recorded ({run.verdict})"))
+        self.stdout.write(f"  binding digest      {run.binding_digest}")
+        self.stdout.write(
+            f"  Supply --quality-run {run.pk} to question_review, "
+            f"question_review_record and question_approve.")
+
     # ── inputs ────────────────────────────────────────────────────────
 
-    def _read_spec(self, path, question_id):
+    def _spec_bytes(self, path):
         location = pathlib.Path(path)
         if not location.is_file():
             raise CommandError(f"no such spec: {path}")
+        return location.read_bytes()
+
+    def _read_spec(self, path, question_id, raw):
+        """Parse the bytes ALREADY read, so the digest names what ran."""
         try:
-            parsed = json.loads(location.read_text(encoding="utf-8"))
-        except json.JSONDecodeError as exc:
+            parsed = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise CommandError(f"{path} is not valid JSON: {exc}")
         if not isinstance(parsed, dict):
             raise CommandError(f"{path} must hold an object")
@@ -252,11 +337,10 @@ class Command(BaseCommand):
         """
         The report, plus the provenance that says WHAT it was measured against.
 
-        `QualityOutcome.from_mapping` reads four keys and ignores the rest, so
-        the extra block travels with the evidence without changing what the
-        approval path consumes. Without it a report is four numbers with no
-        statement of which suite, which reference or which revision produced
-        them — and a report that cannot be tied to a state is not evidence.
+        For a human to read. Since QP-G87 no command accepts this file as
+        evidence: a file is whatever its author typed, and binding a hash
+        beside an editable report proves nothing about the report. The
+        evidence is the `QualityRun` row `--record` writes.
         """
         outcome = {
             "tier1_kill_rate": report.tier1_kill_rate,
@@ -276,5 +360,5 @@ class Command(BaseCommand):
                             encoding="utf-8")
         self.stdout.write(f"  report written      {location}")
         self.stdout.write(
-            "  Supply it to question_review / question_approve with "
-            "--quality-report.")
+            "  This file is for reading only. Approval accepts a recorded "
+            "run (--record), never a report file.")

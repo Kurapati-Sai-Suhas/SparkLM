@@ -55,7 +55,7 @@ import pathlib
 from django.core.management.base import BaseCommand
 from django.db import transaction
 
-from groups import hidden_tests, suite_admission
+from groups import hidden_tests, reseed_authoring, suite_admission
 from groups import hidden_test_quality as quality
 from groups import pre_image, provenance
 from groups.management.commands import _preimage_ops as ops
@@ -124,6 +124,12 @@ class Command(BaseCommand):
 
         record = pre_image.require_pre_image(batch, question)
 
+        # The declaration this suite is bound to (QP-G87, GR-105). Before the
+        # plan is even read, and independent of every language's admission
+        # check: until QP-G87 only Java's refusal stood between the variadic
+        # placeholder and an admitted case.
+        self._require_declared(question, batch, record, alias)
+
         before_state = pre_image.question_state(question)
         before_digest = pre_image.live_digest(question)
         expected = options.get("expect_digest")
@@ -171,6 +177,11 @@ class Command(BaseCommand):
         with transaction.atomic(using=alias):
             locked = (Question.objects.using(alias)
                       .select_for_update().get(pk=question.pk))
+            # Re-proved under the lock: a signature or contract that moved
+            # between the plan and the write must not receive these cases.
+            self._require_declared(
+                locked, batch, pre_image.require_pre_image(batch, locked),
+                alias)
             setattr(locked, REPAIRABLE_FIELD, proposed)
             locked.save(using=alias, update_fields=[REPAIRABLE_FIELD])
 
@@ -194,6 +205,15 @@ class Command(BaseCommand):
                 batch, locked, RemediationAction.CLASS_SUITE_EXPANSION,
                 operator, detail=reason)
         return after_digest
+
+    def _require_declared(self, question, batch, record, alias):
+        blockers = reseed_authoring.suite_authoring_blockers(
+            question, batch, record, using=alias)
+        if blockers:
+            raise ops.GateFailure(
+                f"question {question.pk} has no declared signature and "
+                f"contract this suite can be bound to:\n  - "
+                + "\n  - ".join(blockers))
 
     # ── the plan ──────────────────────────────────────────────────────
 

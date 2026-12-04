@@ -31,7 +31,10 @@ from django.db.utils import ProgrammingError, load_backend
 
 from django.utils import timezone
 
-from groups import pre_image, provenance, question_artifact
+from groups import authoring_evidence, pre_image, provenance, question_artifact
+from groups.conftest import (
+    gate_report, recorded_quality_run, recorded_review, staff_account,
+)
 from groups.management.commands import _preimage_ops as ops
 from groups.management.commands import _question_trust as trust
 from groups.management.commands import question_approve as approve_cmd
@@ -39,7 +42,7 @@ from groups.management.commands import question_promote as promote_cmd
 from groups.management.commands import question_review as review_cmd
 from groups.models import (
     CodingPortal, OracleExecution, Question, QuestionApproval,
-    ReferenceSolution, Topic,
+    QuestionReview, ReferenceSolution, Topic,
 )
 
 User = get_user_model()
@@ -97,12 +100,43 @@ def evidence(question, reference, operator):
 
 
 @pytest.fixture
-def quality_report(tmp_path):
-    path = tmp_path / "quality.json"
-    path.write_text(json.dumps({
-        "tier1_kill_rate": 1.0, "tier2_kill_rate": 1.0, "blockers": [],
-        "mutant_identifiers": ["t1-a", "t2-b"]}), encoding="utf-8")
-    return str(path)
+def reviewer(db):
+    """A second staff account: approval needs an independent reviewer."""
+    return staff_account("ap-reviewer")
+
+
+@pytest.fixture
+def quality_run(question, reference, operator):
+    """A recorded, bound, passing quality-gate run (QP-G87, GR-102)."""
+    return recorded_quality_run(question, reference, recorded_by=operator)
+
+
+@pytest.fixture
+def review(request, question, reference, quality_run, reviewer):
+    """
+    An ACCEPT review of the artifact as it stands once the test's other
+    fixtures exist. Oracle evidence is part of the artifact, so when the test
+    asks for it, it is recorded first — otherwise the review would cover an
+    artifact the test then changes.
+    """
+    if "evidence" in request.fixturenames:
+        request.getfixturevalue("evidence")
+    return recorded_review(question, reference, quality_run,
+                           reviewer=reviewer)
+
+
+@pytest.fixture
+def bound_evidence(quality_run, review):
+    """The two arguments that replaced `--quality-report` (QP-G87)."""
+    return ["--quality-run", str(quality_run.pk), "--review", str(review.pk)]
+
+
+def failing_run(question, reference, operator):
+    """A recorded run in which a Tier-1 mutant SURVIVED."""
+    return recorded_quality_run(
+        question, reference, recorded_by=operator,
+        report=gate_report(tier1=("t1-a",), tier2=("t2-b",),
+                           outcome="SURVIVED"))
 
 
 def make_role(name, grants):
@@ -151,7 +185,7 @@ def test_all_three_commands_accept_an_alias():
 
 @pytest.mark.django_db
 def test_the_question_read_is_routed(question, reference, evidence,
-                                     quality_report, operator, monkeypatch):
+                                     quality_run, operator, monkeypatch):
     routed = []
     real = trust.resolve_question
 
@@ -162,7 +196,7 @@ def test_the_question_read_is_routed(question, reference, evidence,
     monkeypatch.setattr(trust, "resolve_question", recording)
     call_command("question_review", "--question", str(question.pk),
                  "--operator", operator.username,
-                 "--quality-report", quality_report, "--alias", "default")
+                 "--quality-run", str(quality_run.pk), "--alias", "default")
     assert routed == ["default"]
 
 
@@ -351,7 +385,7 @@ def test_each_writer_names_its_own_role_list_and_probes():
 
 @pytest.mark.django_db
 def test_a_production_target_triggers_the_approval_role_gate(
-        question, reference, evidence, quality_report, operator, monkeypatch):
+        question, reference, evidence, bound_evidence, operator, monkeypatch):
     monkeypatch.setattr(
         ops, "describe_target",
         lambda alias: {"database": "neondb", "role": "learnlm_census_ro",
@@ -359,7 +393,7 @@ def test_a_production_target_triggers_the_approval_role_gate(
     with pytest.raises(CommandError, match="not an authorized role"):
         call_command("question_approve", "--question", str(question.pk),
                      "--operator", operator.username,
-                     "--quality-report", quality_report,
+                     *bound_evidence,
                      "--digest", "0" * 64, "--confirm")
     assert not QuestionApproval.objects.exists()
 
@@ -383,15 +417,18 @@ def test_a_production_target_triggers_the_promotion_role_gate(
 # ═════════════════════════════════════════════════════════════
 
 @pytest.mark.django_db
-def test_review_writes_nothing(question, reference, evidence, quality_report,
+def test_review_writes_nothing(question, reference, evidence, quality_run,
                                operator):
     before = pre_image.live_digest(question)
     call_command("question_review", "--question", str(question.pk),
                  "--operator", operator.username,
-                 "--quality-report", quality_report)
+                 "--quality-run", str(quality_run.pk))
     question.refresh_from_db()
     assert pre_image.live_digest(question) == before
     assert not QuestionApproval.objects.exists()
+    # Showing is not recording (QP-G87): only question_review_record writes
+    # a review row.
+    assert not QuestionReview.objects.exists()
 
 
 def test_review_has_no_write_call_at_all():
@@ -403,11 +440,11 @@ def test_review_has_no_write_call_at_all():
 
 
 @pytest.mark.django_db
-def test_review_refuses_an_unknown_question(operator, quality_report):
+def test_review_refuses_an_unknown_question(operator, quality_run):
     with pytest.raises(CommandError, match="no such question"):
         call_command("question_review", "--question", "999999",
                      "--operator", operator.username,
-                     "--quality-report", quality_report)
+                     "--quality-run", str(quality_run.pk))
 
 
 # ═════════════════════════════════════════════════════════════
@@ -416,53 +453,50 @@ def test_review_refuses_an_unknown_question(operator, quality_report):
 
 @pytest.mark.django_db
 def test_approval_refuses_without_complete_oracle_evidence(
-        question, reference, quality_report, operator):
+        question, reference, bound_evidence, operator):
     """No executions recorded: the artifact is not approvable."""
     with pytest.raises(CommandError,
                        match="no successful oracle execution"):
         call_command("question_approve", "--question", str(question.pk),
                      "--operator", operator.username,
-                     "--quality-report", quality_report,
+                     *bound_evidence,
                      "--digest", "0" * 64, "--confirm")
     assert not QuestionApproval.objects.exists()
 
 
 @pytest.mark.django_db
-def test_approval_refuses_a_failing_quality_report(question, reference,
-                                                   evidence, operator,
-                                                   tmp_path):
-    failing = tmp_path / "failing.json"
-    failing.write_text(json.dumps({
-        "tier1_kill_rate": 0.5, "tier2_kill_rate": 1.0,
-        "blockers": ["a Tier-1 mutant survived"],
-        "mutant_identifiers": ["t1-a"]}), encoding="utf-8")
+def test_approval_refuses_a_failing_quality_run(question, reference,
+                                                evidence, operator, reviewer):
+    failing = failing_run(question, reference, operator)
+    review = recorded_review(question, reference, failing, reviewer=reviewer)
 
     with pytest.raises(CommandError, match="quality gate did not pass"):
         call_command("question_approve", "--question", str(question.pk),
                      "--operator", operator.username,
-                     "--quality-report", str(failing),
+                     "--quality-run", str(failing.pk),
+                     "--review", str(review.pk),
                      "--digest", "0" * 64, "--confirm")
     assert not QuestionApproval.objects.exists()
 
 
 @pytest.mark.django_db
 def test_approval_refuses_a_digest_that_was_not_reviewed(
-        question, reference, evidence, quality_report, operator):
+        question, reference, evidence, bound_evidence, operator):
     with pytest.raises(CommandError, match="digest mismatch"):
         call_command("question_approve", "--question", str(question.pk),
                      "--operator", operator.username,
-                     "--quality-report", quality_report,
+                     *bound_evidence,
                      "--digest", "a" * 64, "--confirm")
     assert not QuestionApproval.objects.exists()
 
 
 @pytest.mark.django_db
 def test_approval_requires_confirmation(question, reference, evidence,
-                                        quality_report, operator):
+                                        bound_evidence, operator):
     with pytest.raises(CommandError, match="without --confirm"):
         call_command("question_approve", "--question", str(question.pk),
                      "--operator", operator.username,
-                     "--quality-report", quality_report,
+                     *bound_evidence,
                      "--digest", "0" * 64)
 
 
@@ -574,26 +608,26 @@ def approval_connection(grants, name="learnlm_approve_rw"):
             cursor.execute(f"DROP ROLE {name}")
 
 
-def approve_through(alias, question, operator, quality_report, digest, *extra):
+def approve_through(alias, question, operator, bound_evidence, digest, *extra):
     call_command("question_approve", "--question", str(question.pk),
                  "--operator", operator.username,
-                 "--quality-report", quality_report, "--digest", digest,
+                 *bound_evidence, "--digest", digest,
                  "--alias", alias, "--confirm", *extra)
 
 
-def reviewed_digest(question, reference, quality_report):
-    quality = trust.load_quality_outcome(quality_report)
+def reviewed_digest(question, reference, quality_run):
+    quality = authoring_evidence.outcome_of(quality_run)
     return trust.build(question, reference, quality,
                        using=question._state.db).digest()
 
 
 @pytest.mark.django_db(transaction=True)
 def test_the_documented_grant_list_is_sufficient(question, reference, evidence,
-                                                 quality_report, operator):
+                                                 bound_evidence, operator, quality_run):
     """The role built from APPROVAL_ROLE_GRANTS can complete an approval."""
-    digest = reviewed_digest(question, reference, quality_report)
+    digest = reviewed_digest(question, reference, quality_run)
     with approval_connection(ops.APPROVAL_ROLE_GRANTS) as alias:
-        approve_through(alias, question, operator, quality_report, digest)
+        approve_through(alias, question, operator, bound_evidence, digest)
 
     approval = QuestionApproval.objects.get(question=question)
     assert approval.artifact_digest == digest
@@ -608,8 +642,8 @@ def test_the_documented_grant_list_is_sufficient(question, reference, evidence,
     grant for grant in ops.APPROVAL_ROLE_GRANTS
     if not grant.startswith(UNTESTABLE_GRANTS)])
 def test_every_documented_grant_is_necessary(dropped, question, reference,
-                                             evidence, quality_report,
-                                             operator):
+                                             evidence, bound_evidence,
+                                             operator, quality_run):
     """
     Minimality, the other half of least privilege.
 
@@ -618,23 +652,23 @@ def test_every_documented_grant_is_necessary(dropped, question, reference,
     these ever stops failing, that grant should come out of the list rather
     than stay in it "to be safe".
     """
-    digest = reviewed_digest(question, reference, quality_report)
+    digest = reviewed_digest(question, reference, quality_run)
     remaining = [g for g in ops.APPROVAL_ROLE_GRANTS if g != dropped]
 
     with approval_connection(remaining) as alias:
         with pytest.raises(Exception):
-            approve_through(alias, question, operator, quality_report, digest)
+            approve_through(alias, question, operator, bound_evidence, digest)
 
     assert not QuestionApproval.objects.exists()
 
 
 @pytest.mark.django_db(transaction=True)
 def test_the_approval_role_cannot_promote_what_it_approved(
-        question, reference, evidence, quality_report, operator):
+        question, reference, evidence, bound_evidence, operator, quality_run):
     """The point of the split, end to end: it approves, then it cannot act."""
-    digest = reviewed_digest(question, reference, quality_report)
+    digest = reviewed_digest(question, reference, quality_run)
     with approval_connection(ops.APPROVAL_ROLE_GRANTS) as alias:
-        approve_through(alias, question, operator, quality_report, digest)
+        approve_through(alias, question, operator, bound_evidence, digest)
 
         with connections[alias].cursor() as cursor:
             for statement in (
@@ -729,11 +763,11 @@ def test_the_evidence_alias_argument_selects_the_read(question, reference,
 
 @pytest.mark.django_db
 def test_the_dry_run_writes_nothing(question, reference, evidence,
-                                    quality_report, operator, capsys):
-    digest = reviewed_digest(question, reference, quality_report)
+                                    bound_evidence, operator, capsys, quality_run):
+    digest = reviewed_digest(question, reference, quality_run)
     call_command("question_approve", "--question", str(question.pk),
                  "--operator", operator.username,
-                 "--quality-report", quality_report,
+                 *bound_evidence,
                  "--digest", digest, "--dry-run")
 
     assert not QuestionApproval.objects.exists()
@@ -743,31 +777,28 @@ def test_the_dry_run_writes_nothing(question, reference, evidence,
 
 @pytest.mark.django_db
 def test_the_dry_run_does_not_need_confirmation(question, reference, evidence,
-                                                quality_report, operator):
+                                                bound_evidence, operator):
     """A plan is not an act; requiring --confirm to read one teaches nothing."""
     call_command("question_approve", "--question", str(question.pk),
                  "--operator", operator.username,
-                 "--quality-report", quality_report,
+                 *bound_evidence,
                  "--digest", "0" * 64, "--dry-run")
     assert not QuestionApproval.objects.exists()
 
 
 @pytest.mark.django_db
 def test_the_dry_run_reports_every_refusal_at_once(question, reference,
-                                                   operator, tmp_path, capsys):
+                                                   operator, capsys):
     """
-    No oracle evidence AND a failing gate AND a wrong digest: all three are
-    reported, so the operator is not led through them one run at a time.
+    No oracle evidence AND a failing gate AND a wrong digest AND no review:
+    all four are reported, so the operator is not led through them one run
+    at a time.
     """
-    failing = tmp_path / "failing.json"
-    failing.write_text(json.dumps({
-        "tier1_kill_rate": 0.5, "tier2_kill_rate": 1.0,
-        "blockers": ["a Tier-1 mutant survived"],
-        "mutant_identifiers": ["t1-a"]}), encoding="utf-8")
+    failing = failing_run(question, reference, operator)
 
     call_command("question_approve", "--question", str(question.pk),
                  "--operator", operator.username,
-                 "--quality-report", str(failing),
+                 "--quality-run", str(failing.pk), "--review", "999999",
                  "--digest", "b" * 64, "--dry-run")
 
     out = capsys.readouterr().out
@@ -775,6 +806,7 @@ def test_the_dry_run_reports_every_refusal_at_once(question, reference,
     assert "no successful oracle execution" in out
     assert "quality gate" in out
     assert "digest mismatch" in out
+    assert "no recorded review" in out
     assert not QuestionApproval.objects.exists()
 
 
@@ -799,21 +831,21 @@ def test_the_dry_run_opens_no_transaction():
 
 @pytest.mark.django_db
 def test_the_dry_run_and_the_apply_refuse_for_the_same_reasons(
-        question, reference, quality_report, operator, capsys):
+        question, reference, bound_evidence, operator, capsys):
     """
     The failure mode a separate planner develops: a dry run that says yes and
     a write that says no. Both paths consume one list.
     """
     call_command("question_approve", "--question", str(question.pk),
                  "--operator", operator.username,
-                 "--quality-report", quality_report,
+                 *bound_evidence,
                  "--digest", "0" * 64, "--dry-run")
     planned = capsys.readouterr().out
 
     with pytest.raises(CommandError) as refusal:
         call_command("question_approve", "--question", str(question.pk),
                      "--operator", operator.username,
-                     "--quality-report", quality_report,
+                     *bound_evidence,
                      "--digest", "0" * 64, "--confirm")
 
     reasons = [line.strip().lstrip("• ")
@@ -831,26 +863,26 @@ def test_the_dry_run_and_the_apply_refuse_for_the_same_reasons(
 
 @pytest.mark.django_db
 def test_the_same_artifact_cannot_be_approved_twice(question, reference,
-                                                    evidence, quality_report,
-                                                    operator):
-    digest = reviewed_digest(question, reference, quality_report)
+                                                    evidence, bound_evidence,
+                                                    operator, quality_run):
+    digest = reviewed_digest(question, reference, quality_run)
     call_command("question_approve", "--question", str(question.pk),
                  "--operator", operator.username,
-                 "--quality-report", quality_report,
+                 *bound_evidence,
                  "--digest", digest, "--confirm")
     assert QuestionApproval.objects.count() == 1
 
     with pytest.raises(CommandError, match="already records this exact"):
         call_command("question_approve", "--question", str(question.pk),
                      "--operator", operator.username,
-                     "--quality-report", quality_report,
+                     *bound_evidence,
                      "--digest", digest, "--confirm")
     assert QuestionApproval.objects.count() == 1
 
 
 @pytest.mark.django_db
 def test_a_changed_artifact_may_still_supersede(question, reference, evidence,
-                                                quality_report, operator):
+                                                bound_evidence, operator, quality_run):
     """
     The duplicate check is scoped to the digest, not the question: the model
     is append-only and supersession is how a re-approval is expressed.
@@ -861,10 +893,10 @@ def test_a_changed_artifact_may_still_supersede(question, reference, evidence,
         artifact_digest="c" * 64, approved_by_id=operator.pk,
         approved_at=timezone.now())
 
-    digest = reviewed_digest(question, reference, quality_report)
+    digest = reviewed_digest(question, reference, quality_run)
     call_command("question_approve", "--question", str(question.pk),
                  "--operator", operator.username,
-                 "--quality-report", quality_report,
+                 *bound_evidence,
                  "--digest", digest, "--confirm")
 
     assert QuestionApproval.objects.count() == 2
@@ -958,7 +990,7 @@ def test_conflicting_successful_outputs_block_the_artifact(question, reference,
 
 @pytest.mark.django_db
 def test_an_unknown_operator_cannot_approve(question, reference, evidence,
-                                            quality_report):
+                                            bound_evidence):
     """
     An approval is an attributed statement. A username nobody holds attributes
     it to nobody, which is worse than refusing.
@@ -966,19 +998,19 @@ def test_an_unknown_operator_cannot_approve(question, reference, evidence,
     with pytest.raises(CommandError, match="no such user"):
         call_command("question_approve", "--question", str(question.pk),
                      "--operator", "nobody-at-all",
-                     "--quality-report", quality_report,
+                     *bound_evidence,
                      "--digest", "0" * 64, "--confirm")
     assert not QuestionApproval.objects.exists()
 
 
 @pytest.mark.django_db
 def test_an_inactive_operator_cannot_approve(question, reference, evidence,
-                                             quality_report, operator):
+                                             bound_evidence, operator):
     operator.is_active = False
     operator.save(update_fields=["is_active"])
     with pytest.raises(CommandError, match="not an active account"):
         call_command("question_approve", "--question", str(question.pk),
                      "--operator", operator.username,
-                     "--quality-report", quality_report,
+                     *bound_evidence,
                      "--digest", "0" * 64, "--confirm")
     assert not QuestionApproval.objects.exists()

@@ -33,6 +33,22 @@ problem, deliberately: a coordinator that could also invent content would be
 the single component able to decide both what a question asks and that it was
 asked correctly.
 
+── It applies only what was generated for THIS question (QP-G87, GR-103) ───
+
+Until QP-G87 it applied whatever two files sat in the directory: no manifest
+was read, so an artifact from another batch, one generated against an
+earlier pre-image, or a statement edited after generation was written as if
+it had been reviewed. Each question now needs `<id>.manifest.json` naming
+this batch, this question, the pre-image this batch froze, the Python
+starter language, the frozen contract, an identified generator, and the
+sha256 of both files — see `reseed_generation.application_problems`.
+
+The check is re-run immediately before each stage, and its file digests are
+handed to the writer, which verifies the text it actually holds before
+writing it. A file swapped between the check and the write is therefore
+refused by the writer itself: there is no window in which unchecked text
+reaches the database.
+
 **It writes no question.** Its own alias is the ledger role, which holds no
 UPDATE on any question column. Each stage is performed by the command that
 owns that column, under that command's own alias and gates.
@@ -53,7 +69,7 @@ from django.core.management import call_command
 from django.core.management.base import BaseCommand
 from django.db import transaction
 
-from groups import pre_image, reseed_authoring
+from groups import pre_image, reseed_authoring, reseed_generation
 from groups.management.commands import _preimage_ops as ops
 from groups.models import (
     Question, QuestionPreImage, RemediationBatch, ReseedLedger,
@@ -196,9 +212,12 @@ class Command(BaseCommand):
             question, batch, using=alias)
 
         statement_file = signature_file = None
+        manifest_problems = []
         if content_dir is not None:
             statement_file = content_dir / f"{question.pk}.statement.html"
             signature_file = content_dir / f"{question.pk}.starter.py"
+            manifest_problems = self._manifest_check(
+                content_dir, question, batch, record)[0]
 
         ledger = ReseedLedger.objects.using(alias).filter(
             batch=batch, question=question).first()
@@ -209,6 +228,11 @@ class Command(BaseCommand):
             "digest": pre_image.live_digest(question),
             "blockers": blockers,
             "discrepancies": discrepancies,
+            # Reported here, ENFORCED in `_run` immediately before each stage:
+            # like a missing file, a bad artifact is a FAILED question with
+            # its reason on the ledger, not a silently skipped one.
+            "manifest_problems": manifest_problems,
+            "manifest_checked": content_dir is not None,
             "eligible": not blockers and not discrepancies and record is not None,
             "pre_image": record,
             "derived_stage": stage,
@@ -255,6 +279,17 @@ class Command(BaseCommand):
                     "    live state and the audit trail disagree:"))
                 for item in plan["discrepancies"]:
                     write(self.style.ERROR(f"      - {item}"))
+            if not plan["manifest_checked"]:
+                write("    manifest        not checked (no --content-dir)")
+            elif plan["manifest_problems"]:
+                write(self.style.ERROR(
+                    "    the generated artifact is not bound to this "
+                    "question:"))
+                for item in plan["manifest_problems"]:
+                    write(self.style.ERROR(f"      - {item}"))
+            else:
+                write("    manifest        bound (batch, question, pre-image, "
+                      "contract, files)")
             if plan["pre_image"] is None:
                 write(self.style.ERROR(
                     "      - no pre-image in this batch; nothing here is "
@@ -283,12 +318,19 @@ class Command(BaseCommand):
                 if not plan["statement_file_present"]:
                     raise ops.GateFailure(
                         f"no statement file for {question.pk}")
+                manifest = self._require_bound(alias, batch, question,
+                                               plan["statement_file"].parent)
                 call_command(
                     "reseed_statement", batch=batch.batch_key,
                     question=question.pk,
                     content_file=str(plan["statement_file"]),
-                    expect_digest=pre_image.live_digest(
-                        Question.objects.using(alias).get(pk=question.pk)),
+                    content_sha256=manifest["statement_sha256"],
+                    # The state the artifact was GENERATED against, which the
+                    # manifest check has just proved is the frozen pre-image.
+                    # Reading live state here instead would let a question
+                    # that moved after generation receive an artifact written
+                    # for its earlier self.
+                    expect_digest=manifest["input_digest"],
                     reason=f"reseed slice {batch.batch_key}",
                     operator=options["operator"], alias=statement_alias,
                     apply=True, confirm=True, local=options["local"],
@@ -309,10 +351,23 @@ class Command(BaseCommand):
                 if not plan["signature_file_present"]:
                     raise ops.GateFailure(
                         f"no starter file for {question.pk}")
+                current = Question.objects.using(alias).get(pk=question.pk)
+                manifest = self._require_bound(alias, batch, current,
+                                               plan["signature_file"].parent)
+                # The statement that landed must be the one this manifest
+                # generated alongside the starter: a starter is declared for
+                # a problem statement, not on its own.
+                if reseed_authoring.text_sha256(current.content) \
+                        != manifest["statement_sha256"]:
+                    raise ops.GateFailure(
+                        "the live statement is not the one this manifest "
+                        "generated; the starter belongs to another statement")
                 call_command(
                     "declare_signature", batch=batch.batch_key,
                     question=question.pk,
                     source_file=str(plan["signature_file"]),
+                    source_sha256=manifest["starter_sha256"],
+                    language=reseed_generation.GENERATED_LANGUAGE,
                     expect_digest=pre_image.live_digest(
                         Question.objects.using(alias).get(pk=question.pk)),
                     reason=f"reseed slice {batch.batch_key}",
@@ -342,6 +397,29 @@ class Command(BaseCommand):
             self.stdout.write(self.style.ERROR(
                 f"  question {question.pk} FAILED — {exc}"))
             return False
+
+    def _manifest_check(self, content_dir, question, batch, record):
+        """(problems, manifest) for the artifact in `content_dir`."""
+        manifest, problems = reseed_generation.load_manifest(content_dir,
+                                                             question.pk)
+        if problems:
+            return problems, None
+        problems, _texts = reseed_generation.application_problems(
+            manifest, question=question, batch=batch, record=record,
+            content_dir=content_dir)
+        return problems, (manifest if not problems else None)
+
+    def _require_bound(self, alias, batch, question, content_dir):
+        """The manifest, re-checked NOW against live state, or a refusal."""
+        record = QuestionPreImage.objects.using(alias).filter(
+            batch=batch, question=question).first()
+        problems, manifest = self._manifest_check(content_dir, question,
+                                                  batch, record)
+        if problems:
+            raise ops.GateFailure(
+                "the generated artifact is not bound to this question: "
+                + "; ".join(problems))
+        return manifest
 
     def _ledger_row(self, alias, batch, question):
         with transaction.atomic(using=alias):

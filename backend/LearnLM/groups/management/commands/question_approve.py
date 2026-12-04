@@ -16,14 +16,26 @@ immediately becomes trusted grading truth. Kept apart, the worst outcome of a
 mistaken approval is a row that `question_promote` will refuse to act on.
 
     python manage.py question_approve --question 42 \\
-        --digest <64 hex> --quality-report reports/q42.json \\
-        --operator alice --confirm
+        --digest <64 hex> --quality-run 7 --review 3 \\
+        --operator bob --confirm
+
+── What an approval now rests on (QP-G87) ──────────────────────────────────
+
+  * a RECORDED quality run (`quality_gate --record`) still bound to the live
+    statement, starters, contract, suite and reference — not a report file
+    (GR-102);
+  * a RECORDED, ACCEPTING review (`question_review_record`) of exactly this
+    artifact digest and this quality run, by a DIFFERENT account from the
+    approver (GR-104).
+
+The approval row names both, so promotion can re-validate them.
 """
 
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 from django.utils import timezone
 
+from groups import authoring_evidence as evidence
 from groups import content_quarantine, pre_image
 from groups.management.commands import _preimage_ops as ops
 from groups.management.commands import _question_trust as trust
@@ -36,8 +48,14 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument("--question", type=int, required=True, metavar="ID")
-        parser.add_argument("--operator", required=True, metavar="USERNAME")
-        parser.add_argument("--quality-report", required=True, metavar="PATH")
+        parser.add_argument("--operator", required=True, metavar="USERNAME",
+                            help="The APPROVER. Must not be the reviewer.")
+        parser.add_argument(
+            "--quality-run", type=int, required=True, metavar="ID",
+            help="The QualityRun recorded by `quality_gate --record`.")
+        parser.add_argument(
+            "--review", type=int, required=True, metavar="ID",
+            help="The ACCEPT review recorded by `question_review_record`.")
         parser.add_argument(
             "--digest", required=True, metavar="SHA256",
             help="The digest shown by question_review. Checked against a "
@@ -97,7 +115,16 @@ class Command(BaseCommand):
 
         question = trust.resolve_question(options["question"], alias)
         reference = trust.resolve_reference(question)
-        quality = trust.load_quality_outcome(options["quality_report"])
+
+        # The quality evidence: a recorded run, re-bound to live state
+        # (GR-102). Its outcome is taken from the RUN — never from a file —
+        # so the numbers digested below are the numbers that were measured.
+        run = trust.load_quality_run(options["quality_run"], alias)
+        problems.extend(evidence.quality_run_problems(run, question,
+                                                      reference))
+        quality = evidence.outcome_of(
+            run if run is not None and run.question_id == question.pk
+            else None)
         artifact = trust.build(question, reference, quality, using=alias)
 
         # Every blocker the artifact knows about: missing oracle evidence,
@@ -130,6 +157,14 @@ class Command(BaseCommand):
                 f"changed since it was reviewed, or this is not the artifact "
                 f"you reviewed. Re-run question_review.")
 
+        # The recorded, independent review (GR-104). Checked against the
+        # RECOMPUTED digest, not the supplied one: a review of what the
+        # operator typed is not a review of what is in the database.
+        review = trust.load_review(options["review"], alias)
+        problems.extend(evidence.review_problems(
+            review, question=question, reference=reference,
+            artifact_digest=recomputed, run=run, approver_id=operator.pk))
+
         # ── Already approved ────────────────────────────────────────────
         #
         # Scoped to THIS digest, not to the question. The model is append-only
@@ -156,7 +191,7 @@ class Command(BaseCommand):
         if dry_run:
             self._render_plan(question, reference, artifact, recomputed,
                               operator, executed_by, executed_at, identity,
-                              alias, problems)
+                              alias, problems, run, review)
             return
 
         if problems:
@@ -177,15 +212,17 @@ class Command(BaseCommand):
                 # databases.
                 executed_by_id=executed_by.pk if executed_by else None,
                 executed_at=executed_at,
-                # Reviewer and approver are the same actor in this workflow:
-                # `question_review` is read-only and leaves no row, so the only
-                # evidence anyone read the artifact is that they could supply
-                # its digest. Recorded separately anyway (decision B5) so a
-                # future four-eyes rule is a constraint, not a migration.
-                reviewed_by_id=operator.pk,
-                reviewed_at=timezone.now(),
+                # The reviewer is the RECORDED reviewer (QP-G87, GR-104), not
+                # the approver. Until QP-G87 both columns were the operator,
+                # because `question_review` left no row; decision B5 kept the
+                # columns apart so this rule could become a constraint, and it
+                # now is one (`approval_review_is_independent`).
+                reviewed_by_id=review.reviewer_id,
+                reviewed_at=review.reviewed_at,
                 approved_by_id=operator.pk,
                 approved_at=timezone.now(),
+                quality_run_id=run.pk,
+                review_id=review.pk,
             )
             approval.full_clean(exclude=["quality_outcome"])
             approval.save(using=alias)
@@ -205,7 +242,7 @@ class Command(BaseCommand):
 
     def _render_plan(self, question, reference, artifact, recomputed,
                      operator, executed_by, executed_at, identity, alias,
-                     problems):
+                     problems, run, review):
         """
         The read-only approval plan.
 
@@ -252,6 +289,17 @@ class Command(BaseCommand):
         write(f"  tier 1 / tier 2     {quality.tier1_kill_rate} / "
               f"{quality.tier2_kill_rate}")
         write(f"  verdict             {'PASS' if quality.passed else 'FAIL'}")
+        write(f"  quality run         "
+              f"{('#' + str(run.pk)) if run else '(none found)'}")
+        write("")
+
+        write(style.MIGRATE_HEADING("Recorded review"))
+        if review is None:
+            write("  review              (none found)")
+        else:
+            write(f"  review              #{review.pk} {review.decision}")
+            write(f"  reviewer            user {review.reviewer_id}")
+            write(f"  reviewed digest     {review.artifact_digest}")
         write("")
 
         write(style.MIGRATE_HEADING("Proposed QuestionApproval row"))
@@ -266,7 +314,9 @@ class Command(BaseCommand):
                     f"{len(quality.blockers)} blocker(s))"),
                 ("executed_by_id", executed_by.pk if executed_by else None),
                 ("executed_at", executed_at),
-                ("reviewed_by_id", operator.pk),
+                ("quality_run_id", run.pk if run else None),
+                ("review_id", review.pk if review else None),
+                ("reviewed_by_id", review.reviewer_id if review else None),
                 ("approved_by_id", operator.pk),
                 ("promoted_at", "NULL — set only by question_promote"),
                 ("promoted_by_id", "NULL — set only by question_promote")):

@@ -367,6 +367,12 @@ STATUS_TRANSITION_FORBIDDEN = (
     ("groups_questionpreimage", None, "DELETE"),
     ("groups_remediationbatch", None, "INSERT"),
     ("groups_remediationbatch", None, "UPDATE"),
+    # QP-G87: publication reads the evidence an approval rests on, and may
+    # never manufacture or rewrite it.
+    ("groups_qualityrun", None, "INSERT"),
+    ("groups_qualityrun", None, "UPDATE"),
+    ("groups_questionreview", None, "INSERT"),
+    ("groups_questionreview", None, "UPDATE"),
 )
 
 #: The COMPLETE production grant list for `learnlm_status_rw` (M2 P2.7h-8).
@@ -390,6 +396,10 @@ STATUS_ROLE_GRANTS = (
     "GRANT SELECT ON groups_questionapproval TO {role}",
     "GRANT SELECT ON groups_referencesolution TO {role}",
     "GRANT SELECT ON groups_oracleexecution TO {role}",
+    # QP-G87: and on the quality run and review that approval rests on,
+    # re-validated exactly as promotion re-validates them. Read, never written.
+    "GRANT SELECT ON groups_qualityrun TO {role}",
+    "GRANT SELECT ON groups_questionreview TO {role}",
 )
 
 
@@ -475,6 +485,56 @@ APPROVAL_ROLE_GRANTS = (
     "GRANT SELECT ON groups_oracleexecution TO {role}",
     "GRANT SELECT (id) ON groups_user TO {role}",
     "GRANT SELECT, INSERT ON groups_questionapproval TO {role}",
+    # QP-G87: the quality evidence and the review an approval rests on are
+    # READ here, never written — the approver must not be able to
+    # manufacture either (GR-102, GR-104).
+    "GRANT SELECT ON groups_qualityrun TO {role}",
+    "GRANT SELECT ON groups_questionreview TO {role}",
+)
+
+#: Recording a quality-gate run writes ONE table (QP-G87, GR-102).
+QUALITY_RUN_PROBE = (("groups_qualityrun", None, "INSERT"),)
+
+#: The complete grant list for `quality_gate --record` (QP-G87, GR-102).
+#:
+#: Held by the ORACLE role in production: the gate is execution evidence, run
+#: by the same operator alias that runs the reference, and keeping it off the
+#: approval role is the point — an approver who could insert a quality run
+#: could vouch for a verdict nobody measured. Proved sufficient and minimal by
+#: `test_qpg87_authoring_integrity`, the same way as the lists above.
+#:
+#:   groups_question SELECT          the question the gate measures
+#:   groups_referencesolution SELECT the canonical reference the run binds to
+#:   groups_user SELECT (id)         `full_clean` validates `recorded_by`
+#:   groups_qualityrun SELECT+INSERT the row; SELECT for `RETURNING id`
+QUALITY_RUN_ROLE_GRANTS = (
+    "GRANT CONNECT ON DATABASE {database} TO {role}",
+    "GRANT USAGE ON SCHEMA public TO {role}",
+    "GRANT SELECT ON groups_question TO {role}",
+    "GRANT SELECT ON groups_referencesolution TO {role}",
+    "GRANT SELECT (id) ON groups_user TO {role}",
+    "GRANT SELECT, INSERT ON groups_qualityrun TO {role}",
+)
+
+#: Recording a review writes ONE table (QP-G87, GR-104).
+REVIEW_RECORD_PROBE = (("groups_questionreview", None, "INSERT"),)
+
+#: The complete grant list for `question_review_record` (QP-G87, GR-104).
+#:
+#: Held by the APPROVAL role in production, beside `APPROVAL_ROLE_GRANTS`; no
+#: new role is invented. Four-eyes is therefore NOT a database role boundary:
+#: it is enforced on the recorded ACCOUNTS (reviewer != approver, in code and
+#: by the `approval_review_is_independent` CHECK), and operator accounts are
+#: named by `--operator`, which is not authenticated (GR-106).
+REVIEW_RECORD_ROLE_GRANTS = (
+    "GRANT CONNECT ON DATABASE {database} TO {role}",
+    "GRANT USAGE ON SCHEMA public TO {role}",
+    "GRANT SELECT ON groups_question TO {role}",
+    "GRANT SELECT ON groups_referencesolution TO {role}",
+    "GRANT SELECT ON groups_oracleexecution TO {role}",
+    "GRANT SELECT ON groups_qualityrun TO {role}",
+    "GRANT SELECT (id) ON groups_user TO {role}",
+    "GRANT SELECT, INSERT ON groups_questionreview TO {role}",
 )
 
 #: Promotion writes ONE column of the question and TWO of the approval.
@@ -568,7 +628,29 @@ APPROVAL_FORBIDDEN = (
     ("groups_referencesolution", None, "UPDATE"),
     ("groups_oracleexecution", None, "INSERT"),
     ("groups_oracleexecution", None, "UPDATE"),
+    # QP-G87: the approver reads quality evidence and may never write it, and
+    # may append reviews (same production role) but never rewrite one.
+    ("groups_qualityrun", None, "INSERT"),
+    ("groups_qualityrun", None, "UPDATE"),
+    ("groups_qualityrun", None, "DELETE"),
+    ("groups_questionreview", None, "UPDATE"),
+    ("groups_questionreview", None, "DELETE"),
 )
+
+#: What `quality_gate --record` must NOT be able to do: everything the oracle
+#: role may not, plus rewriting a recorded run or authoring a review.
+QUALITY_RUN_FORBIDDEN = ORACLE_FORBIDDEN + (
+    ("groups_qualityrun", None, "UPDATE"),
+    ("groups_qualityrun", None, "DELETE"),
+    ("groups_qualityrun", None, "TRUNCATE"),
+    ("groups_questionreview", None, "INSERT"),
+    ("groups_questionreview", None, "UPDATE"),
+    ("groups_questionreview", None, "DELETE"),
+)
+
+#: What `question_review_record` must NOT be able to do. The same production
+#: role as approval, so approval's own deny-list applies unchanged.
+REVIEW_RECORD_FORBIDDEN = APPROVAL_FORBIDDEN
 
 #: A promoter enacts a judgement; it must not be able to author one, nor to
 #: reach any of the grading truth the approved artifact pins down.
@@ -608,10 +690,19 @@ PROMOTION_FORBIDDEN = (
     ("groups_questionapproval", "executed_by_id", "UPDATE"),
     ("groups_questionapproval", "executed_at", "UPDATE"),
     ("groups_questionapproval", "created_at", "UPDATE"),
+    # QP-G87: the evidence an approval rests on is part of the judgement.
+    ("groups_questionapproval", "quality_run_id", "UPDATE"),
+    ("groups_questionapproval", "review_id", "UPDATE"),
     ("groups_referencesolution", None, "INSERT"),
     ("groups_referencesolution", None, "UPDATE"),
     ("groups_oracleexecution", None, "INSERT"),
     ("groups_oracleexecution", None, "UPDATE"),
+    ("groups_qualityrun", None, "INSERT"),
+    ("groups_qualityrun", None, "UPDATE"),
+    ("groups_qualityrun", None, "DELETE"),
+    ("groups_questionreview", None, "INSERT"),
+    ("groups_questionreview", None, "UPDATE"),
+    ("groups_questionreview", None, "DELETE"),
 )
 
 #: The COMPLETE production grant list for `learnlm_promote_rw` (M2 P2.7h-7).
@@ -660,6 +751,10 @@ PROMOTION_ROLE_GRANTS = (
     "GRANT SELECT ON groups_questionapproval TO {role}",
     "GRANT UPDATE (promoted_at, promoted_by_id) ON groups_questionapproval "
     "TO {role}",
+    # QP-G87: promotion re-validates the bound quality run and the recorded
+    # review against live state, so it reads both — and writes neither.
+    "GRANT SELECT ON groups_qualityrun TO {role}",
+    "GRANT SELECT ON groups_questionreview TO {role}",
 )
 
 # ═══════════════════════════════════════════════════════════════════════

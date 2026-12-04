@@ -35,7 +35,7 @@ whole write path rather than add more label checks.
 
 ── What to use instead ─────────────────────────────────────────────────────
 
-The P2.7 route, `P27_ROUTE` below: fourteen steps over thirteen commands
+The P2.7 route, `P27_ROUTE` below: fifteen steps over fourteen commands
 (`question_status` runs twice), each command with its own role and gates.
 The order was read from the commands' own code (QP-G86b.1, after the first
 version of this notice omitted five required commands). QP-G86b.2, after an
@@ -44,21 +44,28 @@ has a kind, and only the first is a check the command itself makes:
 
   checked            the command refuses unless the earlier result is there
   checked if --batch only when the optional --batch is given
-  file               it reads a file the earlier step writes; it checks the
-                     file exists and parses, never where it came from
   soft               nothing refuses; the result is a failure instead
   order              it must come later, but nothing checks that it does
 
+QP-G87 removed a fifth kind, `file` (a file read without checking where it
+came from): the quality report and the generated content directory are now
+bound to what produced them, so every former `file` edge is `checked`. It
+also added step 11, `question_review_record`.
+
 Each step also carries `run`: the flags, read from its parser, that make it
 act. Without them most steps print only a plan. `test_qpg86b_legacy_reseed_
-retired` pins every dependency with a witness labelled by its evidence: it
-runs the real command, calls the real check, or only searches source text.
-None of that shows the route works end to end; it has never been run on a
-real question. The refusal prints the route, with three disclosures:
+retired` pins every dependency with witnesses labelled by their evidence:
+the real command, the real check function, a database constraint, or source
+text only. The step-to-step dependencies are witnessed one at a time; the
+route has still never been run in sequence on a real question, though
+`test_qpg87_authoring_integrity` runs steps 7-14 in sequence on a synthetic
+one with Judge0 replaced. The refusal prints the route, with disclosures:
 
   * Python only (GR-101): the reviewed route generates and declares Python
     starters only; JavaScript, Java, C and C++ have no reviewed
     starter-authoring route yet;
+  * two accounts (GR-104, GR-106): steps 11 and 12 need two different staff
+    accounts, named by an unauthenticated `--operator`;
   * served before verified (GR-28): once a question has a real statement and
     hidden tests it is served as practice, whatever its status or trust;
   * external services: `reseed_generate` may call Gemini or Groq as a
@@ -114,19 +121,22 @@ def tag_unverified(cases):
 
 #: How one step depends on an earlier one (QP-G86b.2). Only CHECKED means
 #: the dependent command itself refuses when the earlier result is missing.
+#:
+#: QP-G87 removed the FILE kind ("reads a file from N, never checks where it
+#: came from"). Its three uses were the two quality-report reads (GR-102) and
+#: the content directory read by orchestration (GR-103); each now verifies
+#: what step N recorded, so each became CHECKED and no FILE edge remains.
 CHECKED = "checked"
 IF_BATCH = "checked if --batch"
-FILE = "file"
 SOFT = "soft"
 ORDER = "order"
-DEPENDENCY_KINDS = (CHECKED, IF_BATCH, FILE, SOFT, ORDER)
+DEPENDENCY_KINDS = (CHECKED, IF_BATCH, SOFT, ORDER)
 
 #: How each kind is printed, with the earlier step numbers in place of {}.
 #: Only CHECKED is printed as "checks".
 KIND_LABELS = {
     CHECKED: "checks {}",
     IF_BATCH: "with --batch, checks {}",
-    FILE: "reads a file from {}",
     SOFT: "does not refuse without {}",
     ORDER: "must follow {}, unchecked",
 }
@@ -136,8 +146,6 @@ KIND_MEANINGS = {
     CHECKED: "the command itself refuses, or stops without acting, unless "
              "step N's result is there",
     IF_BATCH: "checked only when the optional --batch is given",
-    FILE: "it needs a file step N writes; it checks the file exists and "
-          "parses, never where it came from",
     SOFT: "nothing refuses; without step N the result is a failure instead",
     ORDER: "it must come after step N, but nothing checks that it did",
 }
@@ -159,12 +167,14 @@ class P27Step(NamedTuple):
     needs: tuple
 
 
-#: The P2.7 route, in order. Read from the commands' code (QP-G86b.1) and
-#: classified (QP-G86b.2): every dependency is pinned, with its kind and the
-#: kind of evidence behind it, in `test_qpg86b_legacy_reseed_retired`. The
-#: `run` flags were read from each command's argument parser. `reference`
-#: may run at any point before `reference_review`; nothing in the code orders
-#: it against the authoring steps. The route has never been run end to end.
+#: The P2.7 route, in order. Read from the commands' code (QP-G86b.1),
+#: classified (QP-G86b.2) and re-read after QP-G87 changed what steps 3, 5,
+#: 9, 10, 12 and 14 check and added step 11. Every dependency is pinned, with
+#: its kind and the kind of evidence behind it, in
+#: `test_qpg86b_legacy_reseed_retired`. The `run` flags were read from each
+#: command's argument parser. `reference` may run at any point before
+#: `reference_review`; nothing in the code orders it against the authoring
+#: steps. The route has never been run end to end on a real question.
 P27_ROUTE = (
     P27Step(
         "capture", "preimage_capture",
@@ -179,11 +189,12 @@ P27_ROUTE = (
         "(without --emit nothing is written; --limit N, default 5, no "
         "maximum)",
         "writes <id>.statement.html and a Python <id>.starter.py from "
-        "operator specifications: files only, no database write. Pass the "
-        "frozen batch: without --batch the manifest marks the files "
-        "inapplicable, but no later step reads that mark, and files are "
-        "applied by question id alone, from any batch or none (GR-103). The "
-        "formatter is a stub by default, or Gemini/Groq via --provider",
+        "operator specifications, and a manifest naming the batch, the "
+        "question, the pre-image, the contract, the generator and each "
+        "file's sha256: files only, no database write. Pass the frozen "
+        "batch: without --batch the manifest marks the files inapplicable "
+        "and step 3 refuses them (GR-103). The formatter is a stub by "
+        "default, or Gemini/Groq via --provider",
         (Dependency("capture", IF_BATCH),)),
     P27Step(
         "orchestrate", "reseed_orchestrate",
@@ -191,33 +202,36 @@ P27_ROUTE = (
         "--signature-alias A --apply (--limit N, default 5, 1-50)",
         "once a human has reviewed those files, applies them through "
         "reseed_statement and declare_signature (Python signatures only); "
-        "refuses a batch that is not frozen; stops at SIGNATURE_WRITTEN. Its "
-        "closing message lists hidden tests before the contract: follow "
-        "this route instead",
-        (Dependency("capture", CHECKED), Dependency("generate", FILE))),
+        "refuses a batch that is not frozen, and fails any question whose "
+        "manifest is missing, names another batch, question or pre-image, "
+        "or whose files differ by a byte from what was generated (GR-103); "
+        "stops at SIGNATURE_WRITTEN. Its closing message lists hidden tests "
+        "before the contract: follow this route instead",
+        (Dependency("capture", CHECKED), Dependency("generate", CHECKED))),
     P27Step(
         "contract", "reseed_contract",
         "--batch B --question Q --expect-digest D --reason TEXT --operator U "
         "--apply",
         "chooses the execution contract for a question the frozen batch "
-        "holds; refuses until the Python signature is declared. Do it "
-        "before step 5: step 5 does not check it, and once any hidden test "
-        "exists this command refuses, so a skipped choice stays at the "
-        "default v1 and changing it may need a rollback (GR-105)",
+        "holds; refuses until the Python signature is declared, and once any "
+        "hidden test exists, so it must run before step 5 - which refuses a "
+        "reseed candidate until it has (GR-105). A choice left at the "
+        "default v1 by mistake may need a rollback",
         (Dependency("capture", CHECKED), Dependency("orchestrate", CHECKED))),
     P27Step(
         "suite", "expand_hidden_tests",
         "--batch B --question Q --plan PLAN --reason TEXT --operator U "
         "--apply (--expect-digest D optional)",
         "adds hidden test cases from a reviewed plan to a question the "
-        "frozen batch holds a pre-image of; each case must bind to the "
-        "declared signature under the question's current contract. Before "
-        "step 3 it refuses every case, but only through Java's v1 check: "
-        "on the variadic placeholder stub Python and JavaScript admit the "
-        "case, and C and C++ are not validated. It does not check that step "
-        "4 ran (GR-105)",
+        "frozen batch holds a pre-image of. Before any language check it "
+        "refuses unless a non-variadic Python signature and a supported "
+        "contract are declared - for a reseed candidate, statement, "
+        "signature AND contract recorded in this batch; otherwise the "
+        "signature and contract the batch froze (GR-105). Then each case "
+        "must bind in every graded language; C and C++ read raw stdin and "
+        "are not validated",
         (Dependency("capture", CHECKED), Dependency("orchestrate", CHECKED),
-         Dependency("contract", ORDER))),
+         Dependency("contract", CHECKED))),
     P27Step(
         "reference", "reference_create",
         "--question Q --language L --source-file F --origin O --operator U "
@@ -245,43 +259,57 @@ P27_ROUTE = (
         "decide who is right when it disagrees with a stored answer: a human "
         "adjudicates, then repairs the answer (remediate_hidden_tests) or "
         "replaces the reference, and the step is re-run. Its help text says "
-        "no question-approval step exists; steps 10-11 are that step",
+        "no question-approval step exists; steps 10-12 are that step",
         (Dependency("suite", CHECKED),
          Dependency("reference_review", CHECKED))),
     P27Step(
         "quality", "quality_gate",
-        "--question Q --operator U --spec SPEC --report-out FILE",
+        "--question Q --operator U --spec SPEC --record",
         "runs the mutation quality gate against the stored suite on Judge0 "
-        "and, with --report-out, writes a JSON report; no database write. "
-        "An empty or short suite is not refused: the report fails. A "
-        "--structural-only run executes nothing, writes no report and cannot "
-        "pass. The report is a plain file whose recorded provenance nothing "
-        "checks (GR-102): re-run the gate after any change to the suite",
-        (Dependency("suite", SOFT),)),
+        "and, with --record, writes ONE quality run bound to the statement, "
+        "starters, contract, suite and canonical reference it measured - "
+        "the only quality evidence steps 10-14 accept (GR-102). Without a "
+        "canonical reference --record refuses before running anything. An "
+        "empty or short suite is not refused: the run fails. A "
+        "--structural-only run executes nothing and cannot be recorded; "
+        "--report-out writes a file no step reads. Re-run after any change "
+        "to what it measured",
+        (Dependency("suite", SOFT), Dependency("reference_review", CHECKED))),
     P27Step(
         "review", "question_review",
-        "--question Q --operator U --quality-report FILE",
-        "read-only: shows the grading artifact and prints its digest; needs "
-        "the canonical reference and the quality report file, and lists as "
-        "blockers every case without agreeing Oracle executions that match "
-        "the stored answer. It leaves no record that anyone reviewed "
-        "anything (GR-104)",
+        "--question Q --operator U --quality-run R",
+        "read-only: shows the grading artifact, its digest and whether the "
+        "quality run still describes it; lists as blockers every case "
+        "without agreeing Oracle executions that match the stored answer "
+        "and every way the run has gone stale. It records nothing: step 11 "
+        "records the review",
+        (Dependency("reference_review", CHECKED), Dependency("quality", SOFT))),
+    P27Step(
+        "record", "question_review_record",
+        "--question Q --operator REVIEWER --quality-run R --digest D "
+        "--decision accept --confirm (reject needs --findings TEXT)",
+        "records the reviewer's decision on that exact digest and quality "
+        "run. ACCEPT refuses while any blocker remains, while the run is "
+        "stale or failing, or if the digest is not the live one; a "
+        "rejection is recorded with its findings (GR-104)",
         (Dependency("reference_review", CHECKED),
-         Dependency("quality", FILE))),
+         Dependency("oracle", CHECKED), Dependency("quality", CHECKED),
+         Dependency("review", ORDER))),
     P27Step(
         "approve", "question_approve",
-        "--question Q --operator U --quality-report FILE --digest D --confirm "
-        "(without --confirm it refuses; --dry-run only prints the plan)",
-        "records a human approval of that digest and quality report; it "
-        "changes no trust field. It refuses while any blocker remains: "
-        "missing or disagreeing Oracle evidence, a failing quality verdict, "
-        "a content-quarantine entry for the question, or an approval of this "
-        "exact artifact already on record. It does not check that step 10 "
-        "ran: its own --dry-run prints the same digest, and no second "
-        "reviewer is required (GR-104)",
+        "--question Q --operator APPROVER --quality-run R --review V "
+        "--digest D --confirm (without --confirm it refuses; --dry-run only "
+        "prints the plan)",
+        "records an approval of that digest, resting on that quality run "
+        "and that ACCEPT review; it changes no trust field. It refuses "
+        "while any blocker remains: missing or disagreeing Oracle evidence, "
+        "a stale or failing quality run, a review that is missing, stale, "
+        "rejecting, or recorded by the approving account (a second staff "
+        "account is required), a content-quarantine entry, or an approval "
+        "of this exact artifact already on record (GR-104)",
         (Dependency("reference_review", CHECKED),
-         Dependency("oracle", CHECKED), Dependency("quality", FILE),
-         Dependency("review", ORDER))),
+         Dependency("oracle", CHECKED), Dependency("quality", CHECKED),
+         Dependency("record", CHECKED))),
     P27Step(
         "pending", "question_status",
         "--batch B --question Q --to PENDING_REVIEW --digest D --reason TEXT "
@@ -296,9 +324,13 @@ P27_ROUTE = (
         "sets trust_state ORACLE_VERIFIED and verified_language only if, at "
         "that moment, an approval exists, its schema and digest still match, "
         "the reference is canonical, the Oracle evidence resolves, the "
-        "approved quality verdict passed and the status is not DRAFT",
+        "approved quality verdict passed and is still the one its bound "
+        "quality run recorded, its review still accepts that digest and the "
+        "status is not DRAFT. An approval recorded before QP-G87 names no "
+        "quality run or review and is refused",
         (Dependency("reference_review", CHECKED),
-         Dependency("oracle", CHECKED), Dependency("approve", CHECKED),
+         Dependency("oracle", CHECKED), Dependency("quality", CHECKED),
+         Dependency("record", CHECKED), Dependency("approve", CHECKED),
          Dependency("pending", CHECKED))),
     P27Step(
         "publish", "question_status",
@@ -306,11 +338,13 @@ P27_ROUTE = (
         "--operator U --apply",
         "requires ORACLE_VERIFIED, status PENDING_REVIEW and the promoted "
         "approval, re-checked: its reference still canonical, its digest "
-        "still matching, no artifact blocker; adaptive eligibility then "
-        "holds in the verified language only",
+        "still matching, no artifact blocker, its quality run still bound "
+        "and its review still accepting, exactly as promotion checks them; "
+        "adaptive eligibility then holds in the verified language only",
         (Dependency("capture", CHECKED),
          Dependency("reference_review", CHECKED),
-         Dependency("oracle", CHECKED), Dependency("approve", CHECKED),
+         Dependency("oracle", CHECKED), Dependency("quality", CHECKED),
+         Dependency("record", CHECKED), Dependency("approve", CHECKED),
          Dependency("pending", CHECKED), Dependency("promote", CHECKED))),
 )
 
@@ -356,6 +390,10 @@ RETIREMENT_NOTICE = "\n".join(
        "  - Python only (GR-101): the reviewed route generates and declares "
        "Python starters only. JavaScript, Java, C and C++ have no reviewed "
        "starter-authoring route yet.",
+       "  - Two people (GR-104): steps 11 and 12 must be run by two "
+       "different staff accounts. The account is the --operator name, "
+       "which no command authenticates (GR-106): this proves two recorded "
+       "accounts, not two people.",
        "  - Served before it is verified (GR-28): once a question has a real "
        "statement and hidden tests it is served as practice, whatever its "
        "status or trust, before any Oracle step has run.",

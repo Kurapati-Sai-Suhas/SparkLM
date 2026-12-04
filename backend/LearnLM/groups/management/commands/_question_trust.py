@@ -9,16 +9,13 @@ another refuses — with trust promotion on the permissive side.
 Nothing here writes.
 """
 
-import json
-import pathlib
-
 from django.contrib.auth import get_user_model
 from django.core.management.base import CommandError
 
 from django.db import DEFAULT_DB_ALIAS
 
 from groups import question_artifact
-from groups.models import Question
+from groups.models import Question, QualityRun, QuestionReview
 from groups.oracle import canonical_reference, canonical_reference_problem
 
 
@@ -73,21 +70,30 @@ def resolve_reference(question):
     return reference
 
 
-def load_quality_outcome(path):
-    """Read an operator-supplied P2.7h-1 report into a QualityOutcome."""
-    if not path:
-        raise CommandError("--quality-report is required")
-    location = pathlib.Path(path)
-    if not location.is_file():
-        raise CommandError(f"no such quality report: {path}")
-    try:
-        data = json.loads(location.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
-        raise CommandError(f"quality report is not valid JSON: {exc}")
-    try:
-        return question_artifact.QualityOutcome.from_mapping(data)
-    except (ValueError, TypeError) as exc:
-        raise CommandError(f"quality report is malformed: {exc}")
+def load_quality_run(run_id, alias=DEFAULT_DB_ALIAS):
+    """
+    The recorded quality run, read through the SELECTED connection, or None.
+
+    There is deliberately no file reader any more (QP-G87, GR-102). The old
+    `load_quality_outcome` read four keys from an operator-supplied JSON file,
+    so a hand-typed verdict, a PASS measured on another question and a PASS
+    measured on an earlier suite were all accepted. Evidence now comes only
+    from a row `quality_gate --record` wrote; whether that row still describes
+    the question is `authoring_evidence.quality_run_problems`' job.
+
+    None rather than a raise, so a dry run can report a missing run alongside
+    every other refusal.
+    """
+    if run_id is None:
+        return None
+    return QualityRun.objects.using(alias).filter(pk=run_id).first()
+
+
+def load_review(review_id, alias=DEFAULT_DB_ALIAS):
+    """The recorded review, through the SELECTED connection, or None."""
+    if review_id is None:
+        return None
+    return QuestionReview.objects.using(alias).filter(pk=review_id).first()
 
 
 def build(question, reference, quality, using=None):

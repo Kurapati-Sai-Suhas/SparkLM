@@ -32,6 +32,7 @@ from django.db.utils import ProgrammingError, load_backend
 from django.utils import timezone
 
 from groups import pre_image, provenance, question_artifact
+from groups.conftest import bound_approval, staff_account
 from groups.management.commands import _preimage_ops as ops
 from groups.management.commands import _question_trust as trust
 from groups.management.commands import question_status as status_cmd
@@ -121,13 +122,19 @@ def artifact_digest(question, reference):
 
 @pytest.fixture
 def approval(question, reference, evidence, operator):
-    return QuestionApproval.objects.create(
-        question=question, reference=reference,
-        reference_source_hash=reference.source_hash,
-        artifact_digest=artifact_digest(question, reference),
-        quality_outcome=dict(PASSING_QUALITY),
-        approved_by_id=operator.pk, approved_at=timezone.now(),
-        promoted_at=timezone.now(), promoted_by_id=operator.pk)
+    """
+    A PROMOTED approval resting on a bound quality run and an independent
+    review (QP-G87): publication re-validates both, exactly as promotion
+    does, so a typed verdict with no run behind it no longer publishes.
+    """
+    row = bound_approval(question, reference, approver=operator,
+                         reviewer=staff_account("st-reviewer"))
+    assert row.quality_outcome == PASSING_QUALITY
+    assert row.artifact_digest == artifact_digest(question, reference)
+    row.promoted_at = timezone.now()
+    row.promoted_by_id = operator.pk
+    row.save(update_fields=["promoted_at", "promoted_by"])
+    return row
 
 
 def move(question, batch, operator, target, *extra, alias=DEFAULT_DB_ALIAS,
@@ -608,11 +615,14 @@ def test_the_documented_grant_list_is_sufficient(question, batch, operator):
     grant for grant in ops.STATUS_ROLE_GRANTS
     if not grant.startswith(UNTESTABLE_GRANTS)
     # Reading the approval chain is only exercised on the publication edge,
-    # which this parametrisation does not take; those three are covered by
-    # `test_publication_needs_the_approval_reads`.
+    # which this parametrisation does not take; those five are covered by
+    # `test_publication_needs_the_approval_reads` and
+    # `test_publication_needs_each_evidence_read`.
     and "questionapproval" not in grant
     and "referencesolution" not in grant
-    and "oracleexecution" not in grant])
+    and "oracleexecution" not in grant
+    and "qualityrun" not in grant
+    and "questionreview" not in grant])
 def test_every_documented_grant_is_necessary(dropped, question, batch,
                                              operator):
     remaining = [g for g in ops.STATUS_ROLE_GRANTS if g != dropped]
@@ -641,6 +651,60 @@ def test_publication_needs_the_approval_reads(question, batch, reference,
             move(question, batch, operator, Question.STATUS_PUBLISHED,
                  alias=alias)
 
+    question.refresh_from_db()
+    assert question.status == Question.STATUS_PENDING_REVIEW
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("table", ["groups_qualityrun",
+                                   "groups_questionreview"])
+def test_publication_needs_each_evidence_read(question, batch, reference,
+                                              evidence, approval, operator,
+                                              table):
+    """
+    QP-G87: publication re-validates the quality run and the review the
+    approval rests on, so each SELECT is necessary — and the full list
+    publishes (sufficiency is the companion assertion).
+    """
+    Question.objects.filter(pk=question.pk).update(
+        status=Question.STATUS_PENDING_REVIEW,
+        trust_state=Question.TRUST_ORACLE_VERIFIED, verified_language="python")
+    question.refresh_from_db()
+
+    without = [g for g in ops.STATUS_ROLE_GRANTS if table not in g]
+    assert len(without) == len(ops.STATUS_ROLE_GRANTS) - 1
+    with status_connection(without) as alias:
+        with pytest.raises(Exception):
+            move(question, batch, operator, Question.STATUS_PUBLISHED,
+                 alias=alias)
+    question.refresh_from_db()
+    assert question.status == Question.STATUS_PENDING_REVIEW
+
+    with status_connection(ops.STATUS_ROLE_GRANTS) as alias:
+        move(question, batch, operator, Question.STATUS_PUBLISHED,
+             alias=alias)
+    question.refresh_from_db()
+    assert question.status == Question.STATUS_PUBLISHED
+
+
+@pytest.mark.django_db
+def test_publication_refuses_a_quality_run_stale_only_by_category(
+        question, batch, reference, evidence, approval, operator):
+    """
+    A relabelled category changes the quality binding but NOT the artifact
+    digest, so only the re-validated run can catch it (QP-G87).
+    """
+    cases = json.loads(json.dumps(question.hidden_test_cases))
+    cases[0]["category"] = "relabelled"
+    Question.objects.filter(pk=question.pk).update(
+        hidden_test_cases=cases, status=Question.STATUS_PENDING_REVIEW,
+        trust_state=Question.TRUST_ORACLE_VERIFIED, verified_language="python")
+    question.refresh_from_db()
+    assert artifact_digest(question, reference) == approval.artifact_digest
+
+    from django.core.management.base import CommandError
+    with pytest.raises(CommandError, match="STALE QUALITY RUN"):
+        move(question, batch, operator, Question.STATUS_PUBLISHED)
     question.refresh_from_db()
     assert question.status == Question.STATUS_PENDING_REVIEW
 

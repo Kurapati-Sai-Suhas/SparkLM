@@ -20,6 +20,7 @@ from django.core.management.base import CommandError
 from django.utils import timezone
 
 from groups import pre_image, reseed_authoring
+from groups.conftest import write_slice
 from groups.models import (
     CodingPortal, OracleExecution, Question, QuestionApproval,
     QuestionPreImage, ReferenceSolution, RemediationAction, RemediationBatch,
@@ -740,13 +741,13 @@ def test_no_hidden_test_is_created_by_validation(stub):
 # ═════════════════════════════════════════════════════════════
 
 def slice_files(tmp_path, question_id, statement=STATEMENT, starter=DECLARED):
-    directory = tmp_path / "slice"
-    directory.mkdir(exist_ok=True)
-    (directory / f"{question_id}.statement.html").write_text(
-        statement, encoding="utf-8")
-    (directory / f"{question_id}.starter.py").write_text(
-        starter, encoding="utf-8")
-    return str(directory)
+    """
+    The two artifacts AND the generation manifest binding them to the
+    question's frozen pre-image (QP-G87, GR-103): the orchestrator applies
+    nothing without one.
+    """
+    return write_slice(tmp_path / "slice", Question.objects.get(pk=question_id),
+                       statement, starter)
 
 
 def orchestrate(batch, operator, content_dir=None, extra=()):

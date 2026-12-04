@@ -14,7 +14,6 @@ Judge0 is never contacted. All oracle evidence is written through the real
 import ast
 import importlib
 import inspect
-import json
 import pathlib
 import tempfile
 
@@ -24,8 +23,11 @@ from django.core.management import CommandError, call_command
 from django.db import IntegrityError, transaction
 from django.test import TestCase
 
-from groups import provenance, question_artifact
-from groups.conftest import approved_reference
+from groups import authoring_evidence, provenance, question_artifact
+from groups.conftest import (
+    approved_reference, gate_report, recorded_quality_run, recorded_review,
+    staff_account,
+)
 from groups.models import (
     CodingPortal, OracleExecution, Question, QuestionApproval, Topic,
 )
@@ -37,7 +39,8 @@ SOURCE = "print(int(input()) * 2)\n"
 
 
 def passing_quality(mutants=("m1", "m2", "m3")):
-    return QualityOutcome(tier1_kill_rate=1.0, tier2_kill_rate=0.9,
+    """The outcome of the default recorded run: m1 curated, m2/m3 killed."""
+    return QualityOutcome(tier1_kill_rate=1.0, tier2_kill_rate=1.0,
                           blockers=(), mutant_identifiers=tuple(mutants))
 
 
@@ -57,6 +60,8 @@ class TrustTestCase(TestCase):
             is_staff=True)
         self.learner = User.objects.create_user(
             username="learner", email="l@t.test", password="Pv#2026xyz")
+        # QP-G87 (GR-104): approval needs a review by ANOTHER account.
+        self.reviewer = staff_account("trust-reviewer")
 
         portal = CodingPortal.objects.create(name="Trust Portal")
         self.topic = Topic.objects.create(
@@ -100,29 +105,36 @@ class TrustTestCase(TestCase):
         return build_artifact(self.question, self.reference,
                               quality or passing_quality())
 
-    def _quality_file(self, quality=None):
-        quality = quality or passing_quality()
-        handle = tempfile.NamedTemporaryFile(
-            "w", suffix=".json", delete=False, encoding="utf-8")
-        handle.write(json.dumps(quality.as_dict()))
-        handle.close()
-        self.addCleanup(
-            lambda: pathlib.Path(handle.name).unlink(missing_ok=True))
-        return handle.name
+    def _quality_run(self, report=None):
+        """
+        A recorded run (QP-G87, GR-102). The default — m1 curated, m2 and m3
+        mechanical, all killed — has exactly `passing_quality()` as outcome.
+        """
+        return recorded_quality_run(
+            self.question, self.reference, recorded_by=self.operator,
+            report=report or gate_report(tier1=("m1",), tier2=("m2", "m3")))
 
-    def _approve(self, **overrides):
-        """Drive the real approve command."""
+    def _failing_run(self):
+        return self._quality_run(gate_report(tier1=("m1",), tier2=("m2",),
+                                             outcome="SURVIVED"))
+
+    def _approve(self, run=None, review=None, confirm=True, **overrides):
+        """Drive the real approve command on a recorded run and review."""
+        run = run or self._quality_run()
+        review = review or recorded_review(self.question, self.reference, run,
+                                           reviewer=self.reviewer)
         options = {
             "question": str(self.question.pk),
-            "digest": self._artifact().digest(),
-            "quality_report": self._quality_file(),
+            "digest": self._artifact(
+                authoring_evidence.outcome_of(run)).digest(),
             "operator": self.operator.username,
         }
         options.update(overrides)
         call_command("question_approve", "--question", options["question"],
                      "--digest", options["digest"],
-                     "--quality-report", options["quality_report"],
-                     "--operator", options["operator"], "--confirm")
+                     "--quality-run", str(run.pk), "--review", str(review.pk),
+                     "--operator", options["operator"],
+                     *(["--confirm"] if confirm else []))
         return QuestionApproval.current_for(self.question)
 
 
@@ -396,7 +408,7 @@ class ReviewCommandTests(TrustTestCase):
     def _review(self, operator=None):
         call_command("question_review", "--question", str(self.question.pk),
                      "--operator", operator or self.operator.username,
-                     "--quality-report", self._quality_file())
+                     "--quality-run", str(self._quality_run().pk))
 
     def test_review_refuses_a_non_staff_operator(self):
         with self.assertRaises(CommandError) as caught:
@@ -452,12 +464,15 @@ class ApproveCommandTests(TrustTestCase):
         self.assertIsNone(approval.promoted_at)
 
     def test_approval_records_who_executed_the_oracle(self):
-        """B5: no four-eyes rule, but the actors are separately recorded so
-        one can be added later as a constraint rather than a migration."""
+        """B5 kept the actors in separate columns so a four-eyes rule could
+        become a constraint; QP-G87 (GR-104) made reviewer != approver one.
+        Executor and approver may still be the same account (B5, unchanged)."""
         approval = self._approve()
         self.assertEqual(approval.executed_by, self.operator)
         self.assertIsNotNone(approval.executed_at)
         self.assertIsNotNone(approval.reviewed_at)
+        self.assertEqual(approval.reviewed_by, self.reviewer)
+        self.assertNotEqual(approval.reviewed_by, approval.approved_by)
 
     def test_approval_does_not_change_trust_state(self):
         self._approve()
@@ -482,11 +497,7 @@ class ApproveCommandTests(TrustTestCase):
 
     def test_approve_requires_confirm(self):
         with self.assertRaises(CommandError) as caught:
-            call_command("question_approve", "--question",
-                         str(self.question.pk), "--digest",
-                         self._artifact().digest(), "--quality-report",
-                         self._quality_file(), "--operator",
-                         self.operator.username)
+            self._approve(confirm=False)
         self.assertIn("--confirm", str(caught.exception))
 
     def test_approve_refuses_a_non_staff_operator(self):
@@ -516,10 +527,8 @@ class ApproveCommandTests(TrustTestCase):
         self.assertEqual(QuestionApproval.objects.count(), 0)
 
     def test_approve_refuses_a_failing_quality_gate(self):
-        quality = failing_quality()
         with self.assertRaises(CommandError) as caught:
-            self._approve(digest=self._artifact(quality).digest(),
-                          quality_report=self._quality_file(quality))
+            self._approve(run=self._failing_run())
         self.assertIn("quality gate", str(caught.exception))
 
     def test_approve_refuses_without_a_canonical_reference(self):

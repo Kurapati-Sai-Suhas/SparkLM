@@ -19,6 +19,11 @@ state and compared:
     5. oracle evidence still resolves           (rebuilt, not read from the row)
     6. quality gate passed                      (the frozen, approved verdict)
     7. status != DRAFT                          (also a DB CHECK)
+    8. the quality run the approval names is    (QP-G87, GR-102)
+       still bound to live state, and the
+       frozen verdict IS that run's verdict
+    9. the review the approval names ACCEPTED   (QP-G87, GR-104)
+       this digest, by another account
 
 ── Why the quality verdict is frozen rather than re-run ────────────────────
 
@@ -36,6 +41,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 from django.utils import timezone
 
+from groups import authoring_evidence as evidence
 from groups import pre_image, question_artifact
 from groups.management.commands import _preimage_ops as ops
 from groups.management.commands import _question_trust as trust
@@ -172,6 +178,11 @@ class Command(BaseCommand):
                 f"question {question.pk} is DRAFT. A draft cannot hold a "
                 f"proven answer key; advance its status first.")
 
+        # 8 + 9. The evidence the approval names, re-validated (QP-G87).
+        run, run_blockers = evidence.approval_evidence_problems(
+            approval, question, reference, quality, using=alias)
+        blocked.extend(run_blockers)
+
         already = question.trust_state == Question.TRUST_ORACLE_VERIFIED
 
         if dry_run:
@@ -221,14 +232,24 @@ class Command(BaseCommand):
                     f"question {locked.pk} is DRAFT under lock; nothing "
                     f"written.")
 
-            confirmed = trust.build(locked, trust.resolve_reference(locked),
-                                    quality, using=alias)
+            locked_reference = trust.resolve_reference(locked)
+            confirmed = trust.build(locked, locked_reference, quality,
+                                    using=alias)
             if confirmed.blockers or confirmed.digest() != approval.artifact_digest:
                 raise CommandError(
                     f"the artifact changed between preflight and write:\n"
                     f"  approved:   {approval.artifact_digest}\n"
                     f"  under lock: {confirmed.digest()}\n"
                     f"Nothing written.")
+            # The quality binding, re-proved against the LOCKED row: the
+            # value being trusted is the value under lock (QP-G87, GR-102).
+            drift = evidence.quality_run_problems(run, locked,
+                                                  locked_reference)
+            if drift:
+                raise CommandError(
+                    "the quality evidence stopped describing this question "
+                    "between preflight and write:\n  • "
+                    + "\n  • ".join(drift) + "\nNothing written.")
 
             locked.trust_state = Question.TRUST_ORACLE_VERIFIED
             # WHICH language this verification speaks for (M2 P2.36).
@@ -290,6 +311,9 @@ class Command(BaseCommand):
         write(f"  artifact schema     v{approval.artifact_schema_version} "
               f"(code computes v{question_artifact.ARTIFACT_SCHEMA_VERSION})")
         write(f"  already promoted    {approval.promoted_at or 'no'}")
+        write(f"  quality run         {approval.quality_run_id or '(none)'}")
+        write(f"  review              {approval.review_id or '(none)'} "
+              f"by user {approval.reviewed_by_id}")
         write("")
 
         write(style.MIGRATE_HEADING("Re-derived from live state"))

@@ -428,3 +428,88 @@ def test_the_probes_are_mirror_images():
     statement_forbidden = {c for _t, c, _p in ops.STATEMENT_REPAIR_FORBIDDEN if c}
     assert "content" in hidden_forbidden
     assert "hidden_test_cases" in statement_forbidden
+
+
+
+# ═════════════════════════════════════════════════════════════
+# QP-G88 — writer protection (GR-108 trusted content, GR-98 LLM-tagged cases)
+# ═════════════════════════════════════════════════════════════
+
+from groups.conftest import make_verified, tainted  # noqa: E402
+
+#: The refusal every reviewed writer gives for a trusted question.
+TRUSTED_REFUSAL = r"ORACLE_VERIFIED.*demote"
+#: The refusal for a suite that would store an LLM-proposed case.
+TAINT_REFUSAL = r"llm_unverified"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("mode", [(), APPLY], ids=["dry-run", "apply"])
+def test_qpg88_a_verified_question_is_not_repaired(frozen_batch, question,
+                                                   operator, tmp_path, mode):
+    make_verified(question)
+    with pytest.raises(CommandError, match=TRUSTED_REFUSAL):
+        repair(cases_file(tmp_path, REPAIRED_CASES), operator, extra=mode)
+    question.refresh_from_db()
+    assert question.hidden_test_cases == ORIGINAL_CASES
+    assert not RemediationAction.objects.filter(question=question).exists()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("mode", [(), APPLY], ids=["dry-run", "apply"])
+def test_qpg88_a_repair_may_not_store_an_llm_proposed_case(
+        frozen_batch, question, operator, tmp_path, mode):
+    with pytest.raises(CommandError, match=TAINT_REFUSAL):
+        repair(cases_file(tmp_path, tainted(REPAIRED_CASES)), operator,
+               extra=mode)
+    question.refresh_from_db()
+    assert question.hidden_test_cases == ORIGINAL_CASES
+
+
+@pytest.mark.django_db
+def test_qpg88_a_repair_is_how_an_llm_tag_is_cleared(frozen_batch, question,
+                                                     operator, tmp_path):
+    """The repair path stays open: a reviewed replacement without the tag."""
+    Question.objects.filter(pk=question.pk).update(
+        hidden_test_cases=tainted(ORIGINAL_CASES))
+    repair(cases_file(tmp_path, REPAIRED_CASES), operator, extra=APPLY)
+    question.refresh_from_db()
+    assert question.hidden_test_cases == REPAIRED_CASES
+
+
+# ── QP-G88, review finding F-04: the suite-authoring guard ──────────────
+# An answer-form repair holds every stdin fixed, so it needs "nothing moved
+# since the freeze" but NOT a declared signature: a legacy variadic question
+# keeps its route to a reviewed repair.
+
+MOVED_SIGNATURE = ("class Solution:\n    def solve(self, s: str, "
+                   "t: str): pass\n")
+VARIADIC = "class Solution:\n    def solve(self, *args, **kwargs): pass\n"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("mode", [(), APPLY], ids=["dry-run", "apply"])
+def test_qpg88_a_signature_moved_since_the_freeze_is_not_repaired(
+        frozen_batch, question, operator, tmp_path, mode):
+    Question.objects.filter(pk=question.pk).update(
+        boilerplate_code={"python": MOVED_SIGNATURE})
+    with pytest.raises(CommandError, match="signature changed since batch"):
+        repair(cases_file(tmp_path, REPAIRED_CASES), operator, extra=mode)
+    question.refresh_from_db()
+    assert question.hidden_test_cases == ORIGINAL_CASES
+
+
+@pytest.mark.django_db
+def test_qpg88_a_legacy_variadic_question_can_still_be_repaired(
+        topic, operator, tmp_path):
+    legacy = make_question(topic, 9501, ORIGINAL_CASES)
+    Question.objects.filter(pk=legacy.pk).update(
+        boilerplate_code={"python": VARIADIC})
+    batch = RemediationBatch.objects.create(
+        batch_key="ht-variadic", purpose="test", created_by=operator)
+    pre_image.capture(batch, Question.objects.get(pk=legacy.pk), operator)
+    pre_image.freeze(batch, operator)
+    repair(cases_file(tmp_path, REPAIRED_CASES), operator,
+           question_id=legacy.pk, batch="ht-variadic", extra=APPLY)
+    legacy.refresh_from_db()
+    assert legacy.hidden_test_cases == REPAIRED_CASES

@@ -103,6 +103,8 @@ class Command(BaseCommand):
 
         # WRITE-AHEAD. Raises unless frozen, captured and verifying.
         record = pre_image.require_pre_image(batch, question)
+        pre_image.require_content_writable(
+            question, RemediationAction.CLASS_STATEMENT_REPAIR)
 
         # A REPAIR corrects a statement that exists. A question still carrying
         # the templated placeholder has never had one, so authoring it here

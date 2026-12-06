@@ -1046,3 +1046,68 @@ def test_a_change_under_the_lock_is_refused(frozen, operator, tmp_path,
     assert not RemediationAction.objects.filter(
         action_class=RemediationAction.CLASS_INPUT_REPAIR).exists()
     assert Question.objects.get(pk=121).hidden_test_cases == suite_of(SPECS[121])
+
+
+# ═════════════════════════════════════════════════════════════
+# QP-G88, review finding F-04: the suite-authoring guard
+# ═════════════════════════════════════════════════════════════
+
+@pytest.mark.django_db
+def test_qpg88_a_signature_moved_since_the_freeze_is_not_repaired(
+        frozen, operator, tmp_path):
+    """
+    Already refused BEFORE the F-04 guard: the pilot compares the whole live
+    state with the pre-image, so any move since the freeze stops it. Kept as
+    a witness that the order of the checks did not change.
+    """
+    moved = dict(Question.objects.get(pk=121).boilerplate_code)
+    moved["python"] = ("class Solution:\n    def maxProfit(self, prices: "
+                       "list[int], fee: int) -> int:\n        pass\n")
+    Question.objects.filter(pk=121).update(boilerplate_code=moved)
+    before = snapshot()
+    message = refused(write_manifest(tmp_path), operator)
+    assert "has moved since its pre-image was frozen" in message
+    assert_nothing_written(before)
+
+
+@pytest.mark.django_db
+def test_qpg88_a_variadic_starter_is_not_repaired(questions, control,
+                                                  operator, tmp_path):
+    """Variadic when frozen and still variadic: nothing moved, and the
+    pilot's own one-parameter rule refuses it — which is why the pilot does
+    not call the suite-authoring guard (it could never refuse first)."""
+    variadic = dict(Question.objects.get(pk=121).boilerplate_code)
+    variadic["python"] = ("class Solution:\n    def maxProfit(self, *args, "
+                          "**kwargs):\n        pass\n")
+    Question.objects.filter(pk=121).update(boilerplate_code=variadic)
+    capture(operator)
+    before = snapshot()
+    message = refused(write_manifest(tmp_path), operator)
+    assert "takes 0 positional parameter(s)" in message
+    assert_nothing_written(before)
+
+
+@pytest.mark.django_db
+def test_qpg88_a_verified_question_is_not_repaired(questions, control,
+                                                   operator, tmp_path):
+    from groups.conftest import make_verified
+    make_verified(Question.objects.get(pk=121))
+    capture(operator)
+    before = snapshot()
+    message = refused(write_manifest(tmp_path), operator)
+    assert re.search(r"ORACLE_VERIFIED.*demote", message), message
+    assert_nothing_written(before)
+
+
+@pytest.mark.django_db
+def test_qpg88_an_llm_proposed_case_is_not_carried_through(
+        questions, control, operator, tmp_path):
+    from groups.conftest import tainted
+    question = Question.objects.get(pk=121)
+    Question.objects.filter(pk=121).update(
+        hidden_test_cases=tainted(question.hidden_test_cases, index=2))
+    capture(operator)
+    before = snapshot()
+    message = refused(write_manifest(tmp_path), operator)
+    assert "llm_unverified" in message, message
+    assert_nothing_written(before)

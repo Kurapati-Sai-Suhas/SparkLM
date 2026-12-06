@@ -707,31 +707,31 @@ def test_telemetry_allowed_for_staff(api_client, user):
 # ─────────────────────────────────────────────────────────────
 
 @pytest.mark.django_db
-def test_backfill_adds_missing_languages_and_preserves_python(question, monkeypatch):
+def test_backfill_is_retired_and_writes_no_llm_starters(question, monkeypatch):
+    """
+    Until QP-G88 this test asserted that the backfill merged LLM-written
+    Java, C++, JavaScript and C starters into the question. That is the
+    behaviour GR-100 retired: a starter is a signature, and a new one under a
+    live suite changes what every stored case means. The command now refuses
+    and writes nothing; `test_qpg88_writer_protection` pins the refusal.
+    """
     from django.core.management import call_command
-    import groups.management.commands.backfill_boilerplate as backfill
+    from django.core.management.base import CommandError
 
-    question.boilerplate_code = {"python": "class Solution:\n    def solve(self, x):\n        pass"}
+    from groups import ai_services
+
+    python = "class Solution:\n    def solve(self, x):\n        pass"
+    question.boilerplate_code = {"python": python}
     question.save(update_fields=["boilerplate_code"])
+    calls = []
+    monkeypatch.setattr(ai_services, "generate_starter_stubs",
+                        lambda *a, **k: calls.append(1) or {"java": "x"})
 
-    fake_stubs = {
-        "java": "class Solution {\n    public int solve(int x) { return 0; }\n}",
-        "cpp": "class Solution {\npublic:\n    int solve(int x) { return 0; }\n};",
-        "javascript": "class Solution {\n    solve(x) {}\n}",
-        "c": "int solve(int x) {\n    return 0;\n}",
-    }
-    monkeypatch.setattr(backfill, "generate_starter_stubs", lambda *a, **k: fake_stubs)
-
-    call_command("backfill_boilerplate", delay=0)
+    with pytest.raises(CommandError, match="retired"):
+        call_command("backfill_boilerplate", delay=0)
 
     question.refresh_from_db()
-    assert set(question.boilerplate_code.keys()) == {"python", "java", "cpp", "javascript", "c"}
-    assert "def solve" in question.boilerplate_code["python"]  # original preserved
-
-    # Second run: nothing left to do (resume/skip behavior)
-    calls = []
-    monkeypatch.setattr(backfill, "generate_starter_stubs", lambda *a, **k: calls.append(1) or fake_stubs)
-    call_command("backfill_boilerplate", delay=0)
+    assert question.boilerplate_code == {"python": python}
     assert calls == []
 
 

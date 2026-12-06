@@ -33,6 +33,7 @@ the recording command calls inside its own transaction on its own alias.
 
 import hashlib
 import math
+import re
 
 from groups import execution_contract, provenance
 from groups import hidden_test_quality as gate
@@ -88,12 +89,22 @@ def starter_digest(question):
 
 
 def _case_frames(case):
-    """One case: input, expected output and label, in a fixed order."""
+    """
+    One case: input, expected output and label, in a fixed order.
+
+    The input is bound TWICE (binding v2, QP-G88 review finding F-07): by its
+    normalised identity, which is how cases are matched and de-duplicated
+    everywhere else, and byte-exact, because the gate executes the raw stdin.
+    Under v1 a whitespace-only edit kept the binding while changing what a
+    program reading raw input receives — the run then described a suite that
+    no longer existed.
+    """
     if not isinstance(case, dict):
         return [_frame("case_malformed", case)]
     expected = case.get("expected_output")
     return [
         _frame("case", provenance.case_identity(case.get("stdin", ""))),
+        _frame("case_stdin_raw", case.get("stdin", "")),
         _frame("case_expected",
                provenance.output_identity(normalize_output(str(expected)))
                if expected is not None else None),
@@ -164,16 +175,45 @@ def spec_digest(raw_bytes):
 # Quality runs (GR-102)
 # ═════════════════════════════════════════════════════════════
 
-def _result_rows(report):
-    return [{"identifier": result.identifier, "tier": result.tier,
-             "outcome": result.outcome,
-             "killed_by_case": result.killed_by_case}
-            for result in sorted(report.results,
-                                 key=lambda r: (r.tier, r.identifier))]
+#: Outcomes whose recorded reason a reviewer must be able to read: an
+#: exclusion or an unmeasured mutant (QP-G88, review finding F-01).
+_EXPLAINED = frozenset({gate.EQUIVALENT, gate.NOT_APPLICABLE,
+                        gate.EXECUTION_ERROR})
+
+_HEX64 = re.compile(r"^[0-9a-f]{64}$")
+
+
+def mutant_source_digest(language, source):
+    """The identity of one mutant's CONTENT, not just its name."""
+    return hashlib.sha256(
+        f"{language}\0{source}".encode("utf-8")).hexdigest()
+
+
+def _result_rows(report, mutant_sources):
+    """
+    One row per mutant: name, tier, outcome, the digest of its SOURCE and,
+    for an exclusion or an execution error, the recorded reason.
+
+    The source digest is what makes a mutant comparable across runs: two runs
+    on the same state that measured "t1-a" measured the same mutant only if
+    their source digests agree (QP-G88, F-01).
+    """
+    rows = []
+    for result in sorted(report.results, key=lambda r: (r.tier, r.identifier)):
+        language, source = mutant_sources[result.identifier]
+        rows.append({
+            "identifier": result.identifier, "tier": result.tier,
+            "outcome": result.outcome,
+            "killed_by_case": result.killed_by_case,
+            "source_sha256": mutant_source_digest(language, source),
+            "detail": (str(result.detail or "")
+                       if result.outcome in _EXPLAINED else ""),
+        })
+    return rows
 
 
 def build_quality_run(question, reference, report, *, spec_bytes,
-                      recorded_by_id, recorded_at):
+                      recorded_by_id, recorded_at, mutant_sources):
     """
     The unsaved row for one gate execution. The caller saves it, on its own
     alias, inside its own transaction.
@@ -200,7 +240,7 @@ def build_quality_run(question, reference, report, *, spec_bytes,
         question_state_digest=pre_image.live_digest(question),
         spec_digest=spec_digest(spec_bytes),
         policy_version=QUALITY_POLICY_VERSION,
-        mutant_results=_result_rows(report),
+        mutant_results=_result_rows(report, mutant_sources),
         tier1_kill_rate=report.tier1_kill_rate,
         tier2_kill_rate=report.tier2_effective_kill_rate,
         blockers=sorted(str(blocker) for blocker in report.blockers),
@@ -241,6 +281,10 @@ def _rederive(results):
             continue
         if outcome not in KNOWN_OUTCOMES:
             problems.append(f"mutant {identifier!r} has outcome {outcome!r}")
+            continue
+        if not _HEX64.match(str(row.get("source_sha256") or "")):
+            problems.append(f"mutant {identifier!r} records no source "
+                            f"digest: it cannot be compared across runs")
             continue
         counts[tier][outcome] += 1
 
@@ -383,6 +427,71 @@ def quality_run_problems(run, question, reference):
     return problems
 
 
+def campaign_problems(run, *, using):
+    """
+    Every way `run` disagrees with the OTHER runs recorded on the same state
+    — [] if it is consistent with all of them (QP-G88, review finding F-01).
+
+    The defect: the binding names what was measured, not which mutants. An
+    operator could record a FAIL run whose hard mutant survived, then a PASS
+    run with only easy mutants, on the identical binding — and cite the PASS.
+    Two rules close that:
+
+    * no dropping: every mutant (by name AND source digest) any run on this
+      binding measured must appear in the cited run;
+    * no disagreement: the same mutant on the same state must have the same
+      outcome in every run. Different outcomes mean nondeterminism or a
+      manipulated record; either way the evidence is not usable.
+
+    A mutant the cited run ADDS is fine: a stronger campaign is welcome.
+    """
+    if run is None:
+        return []
+    mine = {(row.get("identifier"), row.get("source_sha256")): row.get(
+        "outcome") for row in (run.mutant_results or [])
+        if isinstance(row, dict)}
+    problems = []
+    others = (QualityRun.objects.using(using)
+              .filter(question_id=run.question_id,
+                      binding_digest=run.binding_digest)
+              .exclude(pk=run.pk).order_by("pk"))
+    for other in others:
+        for row in other.mutant_results or []:
+            if not isinstance(row, dict):
+                continue
+            key = (row.get("identifier"), row.get("source_sha256"))
+            if key not in mine:
+                problems.append(
+                    f"quality run {other.pk} measured mutant {key[0]!r} on "
+                    f"this same state, and quality run {run.pk} omits it: a "
+                    f"passing run may not drop a measured mutant")
+            elif mine[key] != row.get("outcome"):
+                problems.append(
+                    f"mutant {key[0]!r} was {row.get('outcome')} in quality "
+                    f"run {other.pk} and {mine[key]} in quality run {run.pk} "
+                    f"on the same state: the evidence disagrees with itself")
+    return problems
+
+
+def rejection_problems(question, artifact_digest, *, using):
+    """
+    A recorded REJECT of this exact artifact blocks it (QP-G88, review
+    finding F-02). Before, another reviewer's ACCEPT simply outvoted it, and a
+    REJECT recorded after approval stopped nothing. A rejection is resolved by
+    changing the artifact — which changes its digest — not by finding a
+    different reviewer.
+    """
+    rejected = (QuestionReview.objects.using(using)
+                .filter(question_id=question.pk,
+                        artifact_digest=artifact_digest,
+                        decision=QuestionReview.DECISION_REJECT)
+                .order_by("pk"))
+    return [f"review {review.pk} (user {review.reviewer_id}) REJECTED this "
+            f"exact artifact: {review.findings.strip()[:200]}. Change the "
+            f"artifact to address it; another reviewer's ACCEPT does not "
+            f"override a rejection." for review in rejected]
+
+
 # ═════════════════════════════════════════════════════════════
 # What an approval rests on, re-validated (promotion and publication)
 # ═════════════════════════════════════════════════════════════
@@ -416,6 +525,9 @@ def approval_evidence_problems(approval, question, reference, quality, *,
     run = QualityRun.objects.using(using).filter(
         pk=approval.quality_run_id).first()
     problems.extend(quality_run_problems(run, question, reference))
+    problems.extend(campaign_problems(run, using=using))
+    problems.extend(rejection_problems(question, approval.artifact_digest,
+                                       using=using))
     if run is not None and outcome_of(run) != quality:
         problems.append(
             f"approval {approval.pk} froze a quality verdict that is not the "

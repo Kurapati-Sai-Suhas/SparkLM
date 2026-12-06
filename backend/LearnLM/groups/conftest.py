@@ -12,9 +12,46 @@ lifecycle ever becomes awkward enough that tests want to bypass it, that is a
 signal about the production API, not a reason for a back door.
 """
 
+import pytest
 from django.contrib.auth import get_user_model
 
 from groups.models import ReferenceSolution
+
+#: Where auto-numbered test questions start (QP-G88). Production question
+#: ids are hard-coded in places — the content quarantine (q98) and the M18
+#: pilot (q121/q132/q516) — and every explicit-id fixture sits below 10,000.
+#: A question created WITHOUT an id used to take the next sequence value,
+#: which depends on which tests ran before it: in one ordering
+#: `PromoteCommandTests` drew id 98 and its approval was refused as
+#: quarantined. Starting the sequence here makes that impossible.
+AUTO_QUESTION_ID_FLOOR = 1_000_000
+
+_id_floor = {"set": False}
+
+
+@pytest.fixture(autouse=True)
+def _auto_question_ids_clear_of_production_ids(request):
+    """
+    Once per session, before the first test that USES the database. Not a
+    session fixture that requests `django_db_setup` itself: that forced a
+    database for runs with no database test at all, and failed when the
+    configured test database did not exist yet.
+    """
+    if _id_floor["set"] or "django_db_setup" not in request.fixturenames:
+        return
+    from django.db import connection
+
+    request.getfixturevalue("django_db_setup")
+    with request.getfixturevalue("django_db_blocker").unblock():
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT pg_get_serial_sequence('groups_question', "
+                           "'id')")
+            sequence = cursor.fetchone()[0]
+            cursor.execute(f"SELECT last_value FROM {sequence}")
+            if cursor.fetchone()[0] < AUTO_QUESTION_ID_FLOOR:
+                cursor.execute("SELECT setval(%s, %s, false)",
+                               [sequence, AUTO_QUESTION_ID_FLOOR])
+    _id_floor["set"] = True
 
 
 def approved_reference(question, language="python", source_code="print(input())",
@@ -102,9 +139,16 @@ def recorded_quality_run(question, reference, *, recorded_by, report=None,
 
     from groups import authoring_evidence
 
+    report = report or gate_report()
     run = authoring_evidence.build_quality_run(
-        question, reference, report or gate_report(), spec_bytes=b"{}",
-        recorded_by_id=recorded_by.pk, recorded_at=timezone.now())
+        question, reference, report, spec_bytes=b"{}",
+        recorded_by_id=recorded_by.pk, recorded_at=timezone.now(),
+        # One synthetic source per mutant, so each has a stable content
+        # digest across runs (QP-G88, F-01). `mutant_sources` overrides.
+        mutant_sources=overrides.pop("mutant_sources", None) or {
+            result.identifier: ("python", f"# synthetic mutant "
+                                          f"{result.identifier}\n")
+            for result in report.results})
     for name, value in overrides.items():
         setattr(run, name, value)
     run.save(using=using)
@@ -134,6 +178,84 @@ def recorded_review(question, reference, run, *, reviewer, decision="ACCEPT",
     return review
 
 
+#: The append-only triggers migration 0056 puts on the evidence tables.
+APPEND_ONLY_TRIGGERS = (
+    ("groups_qualityrun", "groups_qualityrun_append_only_trg"),
+    ("groups_questionreview", "groups_questionreview_append_only_trg"),
+)
+
+
+def bypassing_append_only(using="default"):
+    """
+    Rewrite an evidence row the way only a TABLE OWNER still could.
+
+    Since 0056 the database refuses UPDATE and DELETE on QualityRun and
+    QuestionReview (QP-G88, F-06). The code-level checks that detect a
+    rewritten row stay as a second line of defence, and their tests need a
+    rewritten row to detect — so this disables the two triggers for the
+    duration of the block. `ALTER TABLE` is transactional in PostgreSQL:
+    inside a test's transaction the triggers are back however the block
+    exits. No application role owns these tables, so none can do this.
+    """
+    import contextlib
+
+    from django.db import connections
+
+    def toggle(action):
+        with connections[using].cursor() as cursor:
+            # Django's foreign keys are DEFERRABLE INITIALLY DEFERRED, and
+            # PostgreSQL refuses ALTER TABLE while their checks are pending
+            # in the transaction: run them now, then defer again.
+            cursor.execute("SET CONSTRAINTS ALL IMMEDIATE")
+            for table, trigger in APPEND_ONLY_TRIGGERS:
+                cursor.execute(f"ALTER TABLE {table} {action} TRIGGER "
+                               f"{trigger}")
+            cursor.execute("SET CONSTRAINTS ALL DEFERRED")
+
+    @contextlib.contextmanager
+    def disabled():
+        toggle("DISABLE")
+        try:
+            yield
+        finally:
+            toggle("ENABLE")
+
+    return disabled()
+
+
+# ═════════════════════════════════════════════════════════════
+# Writer protection (QP-G88)
+# ═════════════════════════════════════════════════════════════
+
+def make_verified(question, language="python"):
+    """
+    Put `question` in the state promotion leaves it in: ORACLE_VERIFIED,
+    with a verified language and out of DRAFT (both required by database
+    CHECKs). A raw update on purpose — these tests are about what the
+    WRITERS do to a question that is already trusted, not about promotion.
+    """
+    from groups.models import Question
+
+    Question.objects.filter(pk=question.pk).update(
+        status=Question.STATUS_PUBLISHED,
+        trust_state=Question.TRUST_ORACLE_VERIFIED,
+        verified_language=language)
+    question.refresh_from_db()
+    return question
+
+
+def tainted(cases, index=0):
+    """A copy of `cases` with case `index` tagged as LLM-proposed."""
+    import json
+
+    # The literal, not an import: the tag predates QP-G88 (the retired
+    # reseed_questions wrote it), and a test pins every definition of it to
+    # this one value.
+    copied = json.loads(json.dumps(cases))
+    copied[index]["source"] = "llm_unverified"
+    return copied
+
+
 def bound_manifest(question, statement, starter, *, batch=None, **overrides):
     """
     A generation manifest bound to `question`'s pre-image in `batch` (by
@@ -149,6 +271,14 @@ def bound_manifest(question, statement, starter, *, batch=None, **overrides):
     if batch is not None:
         records = records.filter(batch=batch)
     record = records.select_related("batch").order_by("-pk").first()
+    # No pre-image at all: a manifest the writers must refuse, but still a
+    # well-formed one, so the refusal under test is the pre-image's.
+    if record is None:
+        from types import SimpleNamespace
+        record = SimpleNamespace(
+            state_digest="0" * 64, execution_contract_version="v1",
+            batch=SimpleNamespace(batch_key=(batch.batch_key if batch
+                                             else "no-pre-image")))
     manifest = {
         "manifest_schema_version": gen.MANIFEST_SCHEMA_VERSION,
         "question_id": question.pk, "title": question.title,

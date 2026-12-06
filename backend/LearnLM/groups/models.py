@@ -1913,7 +1913,11 @@ class QuestionApproval(models.Model):
 #: for one computed under another. The encoding itself lives in
 #: `groups.authoring_evidence`; the number lives here so the model default
 #: and the encoder cannot drift apart.
-QUALITY_BINDING_VERSION = 1
+#:
+#: 2 since QP-G88 (review finding F-07): each case's RAW stdin is bound as
+#: well as its normalised identity, because the gate executes the raw bytes.
+#: A v1 run is refused ("Re-run the gate"), never reinterpreted.
+QUALITY_BINDING_VERSION = 2
 
 
 class _AppendOnly(models.Model):
@@ -2085,10 +2089,11 @@ class QuestionReview(_AppendOnly):
                 condition=models.Q(decision__in=["ACCEPT", "REJECT"]),
                 name="review_decision_is_known"),
             # A rejection with no reason is not a review a later reader can
-            # act on.
+            # act on — and whitespace is not a reason (QP-G88, review finding
+            # F-14: the command strips, a direct insert did not).
             models.CheckConstraint(
                 condition=~(models.Q(decision="REJECT")
-                            & models.Q(findings="")),
+                            & models.Q(findings__regex=r"^\s*$")),
                 name="review_rejection_has_findings"),
         ]
 

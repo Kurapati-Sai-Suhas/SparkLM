@@ -121,11 +121,21 @@ def write(tmp_path, name, text):
     return str(path)
 
 
+def _manifest(tmp_path, question, batch, statement, starter):
+    """A generation manifest for exactly these two texts (QP-G88: both
+    writers require one, even when run directly)."""
+    directory = tmp_path / f"manifest-{question.pk}-{batch.batch_key}"
+    write_slice(directory, question, statement, starter, batch=batch)
+    return str(directory / f"{question.pk}.manifest.json")
+
+
 def generate(tmp_path, question, operator, batch, content=STATEMENT,
              digest=None, extra=()):
     call_command("reseed_statement", "--batch", batch.batch_key,
                  "--question", str(question.pk),
                  "--content-file", write(tmp_path, "s.html", content),
+                 "--manifest", _manifest(tmp_path, question, batch, content,
+                                         DECLARED),
                  "--expect-digest", digest or pre_image.live_digest(question),
                  "--reason", "reseed slice 1",
                  "--operator", operator.username, "--local", *extra)
@@ -133,9 +143,13 @@ def generate(tmp_path, question, operator, batch, content=STATEMENT,
 
 def declare(tmp_path, question, operator, batch, source=DECLARED,
             digest=None, extra=()):
+    landed = (STATEMENT if Question.PLACEHOLDER_MARKER in question.content
+              else question.content)
     call_command("declare_signature", "--batch", batch.batch_key,
                  "--question", str(question.pk),
                  "--source-file", write(tmp_path, "b.py", source),
+                 "--manifest", _manifest(tmp_path, question, batch, landed,
+                                         source),
                  "--expect-digest", digest or pre_image.live_digest(question),
                  "--reason", "reseed slice 1",
                  "--operator", operator.username, "--local", *extra)
@@ -299,6 +313,23 @@ def test_signature_declaration_refuses_published(tmp_path, topic, operator):
 
 
 @pytest.mark.django_db
+def test_statement_generation_refuses_oracle_verified(tmp_path, topic,
+                                                      operator):
+    """QP-G88: the trust choke point refuses first, with the demote
+    instruction; the stub check below it still refuses on its own."""
+    question = make_stub(topic, 9858, status=Question.STATUS_PENDING_REVIEW,
+                         trust_state=Question.TRUST_ORACLE_VERIFIED,
+                         verified_language="python")
+    batch = freeze(question, operator, key="verified-statement-batch")
+    with pytest.raises(CommandError, match="ORACLE_VERIFIED.*demote"):
+        generate(tmp_path, question, operator, batch, extra=APPLY)
+    assert any("not UNVERIFIED" in blocker
+               for blocker in reseed_authoring.statement_blockers(question))
+    question.refresh_from_db()
+    assert Question.PLACEHOLDER_MARKER in question.content
+
+
+@pytest.mark.django_db
 def test_signature_declaration_refuses_oracle_verified(tmp_path, topic,
                                                        operator):
     """
@@ -310,8 +341,12 @@ def test_signature_declaration_refuses_oracle_verified(tmp_path, topic,
                          trust_state=Question.TRUST_ORACLE_VERIFIED, verified_language="python")
     batch = freeze(question, operator, key="verified-batch")
 
-    with pytest.raises(CommandError, match="not UNVERIFIED"):
+    # Since QP-G88 the trust choke point refuses first; the eligibility
+    # check below it still refuses on its own (defence in depth).
+    with pytest.raises(CommandError, match="ORACLE_VERIFIED.*demote"):
         declare(tmp_path, question, operator, batch, extra=APPLY)
+    assert any("not UNVERIFIED" in blocker
+               for blocker in reseed_authoring.signature_blockers(question))
 
 
 @pytest.mark.django_db

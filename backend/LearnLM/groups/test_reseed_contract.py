@@ -219,9 +219,11 @@ def test_an_unclassifiable_signature_is_refused_as_manual_review(topic,
     # oracle-verified state is a published one. Both blockers are reported.
     # `verified_language` rides with ORACLE_VERIFIED (P2.36): a second CHECK,
     # `question_oracle_verified_requires_language`, makes the pair inseparable.
+    # Since QP-G88 the trust choke point refuses this one first; the test
+    # below pins that the command's own eligibility check still refuses it.
     ({"status": Question.STATUS_PUBLISHED,
       "trust_state": Question.TRUST_ORACLE_VERIFIED,
-      "verified_language": "python"}, "trust_state is"),
+      "verified_language": "python"}, "ORACLE_VERIFIED.*demote"),
     ({"hidden_test_cases": [{"stdin": "1", "expected_output": "1"}]},
      "hidden test case"),
 ])
@@ -233,6 +235,17 @@ def test_a_question_with_grading_truth_is_refused(topic, operator, overrides,
         run(question, operator)
     assert RemediationAction.objects.filter(
         action_class=RemediationAction.CLASS_CONTRACT_DECLARATION).count() == 0
+
+
+@pytest.mark.django_db
+def test_contract_eligibility_still_refuses_a_verified_question(topic):
+    """Defence in depth under the QP-G88 choke point: the command's own
+    eligibility check names the trust state, independently."""
+    question = make_question(topic, 7012, status=Question.STATUS_PUBLISHED,
+                             trust_state=Question.TRUST_ORACLE_VERIFIED,
+                             verified_language="python")
+    assert any("trust_state is" in blocker
+               for blocker in reseed_authoring.contract_blockers(question))
 
 
 @pytest.mark.django_db

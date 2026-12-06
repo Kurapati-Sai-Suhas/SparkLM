@@ -38,7 +38,7 @@ import pathlib
 from django.core.management.base import BaseCommand
 from django.db import transaction
 
-from groups import pre_image, provenance
+from groups import pre_image, provenance, reseed_authoring
 from groups.management.commands import _preimage_ops as ops
 from groups.models import Question, RemediationAction, RemediationBatch
 
@@ -102,6 +102,11 @@ class Command(BaseCommand):
         current = before_state[REPAIRABLE_FIELD]
 
         self._check_inputs_unchanged(current, proposed)
+        reseed_authoring.require_suite_authorable(
+            question, batch, record, using=alias,
+            require_declaration=False)
+        pre_image.require_content_writable(
+            question, RemediationAction.CLASS_HIDDEN_TEST_REPAIR, proposed)
 
         if current == proposed:
             raise ops.GateFailure(

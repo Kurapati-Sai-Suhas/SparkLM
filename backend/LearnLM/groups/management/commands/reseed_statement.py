@@ -34,7 +34,7 @@ import pathlib
 from django.core.management.base import BaseCommand
 from django.db import transaction
 
-from groups import pre_image, reseed_authoring
+from groups import generation_manifest, pre_image, reseed_authoring
 from groups.management.commands import _preimage_ops as ops
 from groups.models import Question, RemediationAction, RemediationBatch
 
@@ -61,11 +61,11 @@ class Command(BaseCommand):
                  "unattended write must prove it is acting on the state it "
                  "was planned against.")
         parser.add_argument(
-            "--content-sha256", metavar="SHA256",
-            help="sha256 of the statement text this write was validated "
-                 "against (the generation manifest's statement_sha256). "
-                 "Given, the text actually READ must match it, so a file "
-                 "replaced after validation is refused (QP-G87, GR-103).")
+            "--manifest", required=True, metavar="PATH",
+            help="The generation manifest of the artifact being applied. "
+                 "REQUIRED (QP-G88): it must name this question, this batch "
+                 "and the pre-image the batch froze, and the file's text must "
+                 "be exactly what it generated.")
         parser.add_argument("--reason", required=True)
         parser.add_argument("--operator", required=True, metavar="USERNAME")
         parser.add_argument("--alias", default="default")
@@ -104,6 +104,8 @@ class Command(BaseCommand):
 
         # WRITE-AHEAD. Raises unless frozen, captured and verifying.
         record = pre_image.require_pre_image(batch, question)
+        pre_image.require_content_writable(
+            question, RemediationAction.CLASS_STATEMENT_GENERATION)
 
         blockers = reseed_authoring.statement_blockers(question, using=alias)
         if blockers:
@@ -120,18 +122,13 @@ class Command(BaseCommand):
                 f"has moved since.")
 
         new_content = self._read_statement(options["content_file"])
-        expected_sha = options.get("content_sha256")
-        if expected_sha and reseed_authoring.text_sha256(new_content) \
-                != expected_sha.strip().lower():
-            # The bytes held in memory from here on are the bytes written, so
-            # verifying them now closes the window between the orchestrator's
-            # validation and this read (QP-G87, GR-103).
-            raise ops.GateFailure(
-                f"{options['content_file']} is not the statement that was "
-                f"validated: its sha256 is "
-                f"{reseed_authoring.text_sha256(new_content)}, not "
-                f"{expected_sha}. Refusing: the file changed after it was "
-                f"checked.")
+        # The text held in memory from here on is the text written, so
+        # binding IT to the manifest closes the window between validation and
+        # write (QP-G87 GR-103; mandatory for a direct run since QP-G88, F-03).
+        generation_manifest.require_bound_text(
+            options["manifest"], question=question, batch=batch,
+            record=record, role="statement", text=new_content,
+            source=options["content_file"])
         if Question.PLACEHOLDER_MARKER in new_content:
             raise ops.GateFailure(
                 "the authored statement still contains the placeholder "

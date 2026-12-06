@@ -26,6 +26,7 @@ import ast
 import datetime
 import inspect
 import json
+import pathlib
 from io import StringIO
 
 import pytest
@@ -39,8 +40,8 @@ from groups import (
     reseed_authoring, reseed_generation,
 )
 from groups.conftest import (
-    bound_approval, bound_manifest, gate_report, recorded_quality_run,
-    recorded_review, staff_account, write_slice,
+    bound_approval, bound_manifest, bypassing_append_only, gate_report,
+    recorded_quality_run, recorded_review, staff_account, write_slice,
 )
 from groups.management.commands import _preimage_ops as ops
 from groups.management.commands import _question_trust as trust
@@ -209,12 +210,20 @@ def test_a_run_with_no_mutation_campaign_is_refused(question, reference,
     assert not QuestionApproval.objects.exists()
 
 
+def digested(rows):
+    """Hand-built rows in the shape the gate records since QP-G88 (F-01):
+    each with the digest of a synthetic mutant source."""
+    return [dict(row, source_sha256=authoring_evidence.mutant_source_digest(
+        "python", f"# synthetic mutant {row['identifier']}\n"))
+        for row in rows]
+
+
 @pytest.mark.django_db
 @pytest.mark.parametrize("tier", [1, 2])
 def test_a_run_missing_one_tier_is_refused(question, reference, evidence,
                                            approver, reviewer, tier):
-    rows = [{"identifier": "only", "tier": 3 - tier, "outcome": "KILLED",
-             "killed_by_case": 1}]
+    rows = digested([{"identifier": "only", "tier": 3 - tier,
+                      "outcome": "KILLED", "killed_by_case": 1}])
     partial = recorded_quality_run(question, reference, recorded_by=approver,
                                    mutant_results=rows, tier1_kill_rate=1.0,
                                    tier2_kill_rate=1.0, verdict="PASS",
@@ -252,7 +261,8 @@ def test_rates_that_disagree_with_their_own_results_are_refused(
         report=gate_report(tier1=("t1",), tier2=("t2", "t3")))
     rows = list(inflated.mutant_results)
     rows[1] = dict(rows[1], outcome="SURVIVED")
-    QualityRun.objects.filter(pk=inflated.pk).update(mutant_results=rows)
+    with bypassing_append_only():           # the database refuses it (0056)
+        QualityRun.objects.filter(pk=inflated.pk).update(mutant_results=rows)
     inflated.refresh_from_db()
     problems = authoring_evidence.quality_run_problems(inflated, question,
                                                        reference)
@@ -281,8 +291,16 @@ def test_a_run_of_another_question_is_refused(topic, question, reference,
     other = make_question(topic, pk=9871)
     other_run = recorded_quality_run(other, canonical(other, approver),
                                      recorded_by=approver)
-    review = recorded_review(question, reference, other_run,
-                             reviewer=reviewer)
+    # Since QP-G88 (0056) the database refuses a review of this question
+    # that cites the other question's run, so the approval below is handed
+    # the foreign run beside a legitimate review — the command must still
+    # refuse the run itself.
+    with pytest.raises(IntegrityError, match="which measured question"):
+        with transaction.atomic():
+            recorded_review(question, reference, other_run,
+                            reviewer=reviewer)
+    own_run = recorded_quality_run(question, reference, recorded_by=approver)
+    review = recorded_review(question, reference, own_run, reviewer=reviewer)
     message = refusal(approve, question, approver, other_run, review)
     assert f"measured question {other.pk}, not {question.pk}" in message
 
@@ -1033,15 +1051,20 @@ def declared_through_the_real_commands(topic, staff, tmp_path, pk, key):
     common = ("--batch", batch.batch_key, "--question", str(question.pk),
               "--reason", "g87", "--operator", staff.username, "--local",
               "--apply")
-    statement = tmp_path / f"{pk}.html"
-    statement.write_text(STATEMENT_TEXT, encoding="utf-8")
-    call_command("reseed_statement", "--content-file", str(statement),
+    # Both writers apply only a manifest-bound artifact (QP-G88, F-03).
+    directory = pathlib.Path(write_slice(tmp_path / f"artifact-{pk}",
+                                         question, STATEMENT_TEXT, DECLARED,
+                                         batch=batch))
+    manifest = str(directory / f"{pk}.manifest.json")
+    call_command("reseed_statement", "--content-file",
+                 str(directory / f"{pk}.statement.html"),
+                 "--manifest", manifest,
                  "--expect-digest", pre_image.live_digest(question), *common,
                  stdout=StringIO())
     question.refresh_from_db()
-    starter = tmp_path / f"{pk}.py"
-    starter.write_text(DECLARED, encoding="utf-8")
-    call_command("declare_signature", "--source-file", str(starter),
+    call_command("declare_signature", "--source-file",
+                 str(directory / f"{pk}.starter.py"),
+                 "--manifest", manifest,
                  "--expect-digest", pre_image.live_digest(question), *common,
                  stdout=StringIO())
     question.refresh_from_db()
@@ -1082,7 +1105,10 @@ def test_a_contract_moved_after_contract_set_is_a_discrepancy(
     assert "CONTRACT_DECLARATION was recorded" in message
 
 
-def test_the_guard_runs_before_the_plan_and_again_under_the_lock():
+def test_the_guard_runs_before_the_plan_and_the_state_is_reproved_under_the_lock():  # noqa: E501
+    """Since QP-G88 (F-08/F-09) the lock re-proves the WHOLE state instead of
+    re-running the guard; the behaviour is tested in test_expand_hidden_tests
+    (a signature flipped, and a suite written, between plan and lock)."""
     tree = ast.parse(inspect.getsource(expand_cmd.Command))
     functions = {node.name: node for node in ast.walk(tree)
                  if isinstance(node, ast.FunctionDef)}
@@ -1092,12 +1118,12 @@ def test_the_guard_runs_before_the_plan_and_again_under_the_lock():
                 if isinstance(node, ast.Call)
                 and getattr(node.func, "attr", "") == "_require_declared"]
 
-    assert calls("handle") and calls("_apply")
-    atomic = next(node for node in ast.walk(functions["_apply"])
-                  if isinstance(node, ast.With))
-    assert any(call in list(ast.walk(atomic)) for call in calls("_apply"))
+    assert calls("handle") and not calls("_apply")
     handle = inspect.getsource(expand_cmd.Command.handle)
     assert handle.index("_require_declared") < handle.index("_read_plan")
+    atomic = next(node for node in ast.walk(functions["_apply"])
+                  if isinstance(node, ast.With))
+    assert "question_state(locked) != before_state" in ast.unparse(atomic)
 
 
 def test_the_guard_consults_no_language_admission():
@@ -1250,39 +1276,55 @@ def test_a_manifest_of_another_question_copied_beside_this_one_is_refused(
     assert f"is for question {other.pk}" in message
 
 
+#: Where the swap lands decides which check refuses it (QP-G88, F-03). On
+#: disk, the writer's own manifest re-validation sees a file that is not the
+#: one generated. Only in memory (the file read differs from the file
+#: validated, then is restored), the final check on the text the writer
+#: HOLDS refuses it — that check is the TOCTOU guard proper.
+SWAP_REFUSALS = {
+    True: "file is not the one that was generated",
+    False: "not the {role} that was validated",
+}
+
+
 @pytest.mark.django_db
+@pytest.mark.parametrize("on_disk", [True, False])
 def test_toctou_a_statement_swapped_after_validation_is_refused_by_the_writer(
-        tmp_path, stub, stub_batch, approver, monkeypatch):
+        tmp_path, stub, stub_batch, approver, monkeypatch, on_disk):
     """
-    The orchestrator validates the manifest; then the statement file is
-    replaced before the writer reads it. The writer verifies the text it
-    actually holds against the validated digest and refuses.
+    The orchestrator validates the manifest; then the statement the writer
+    reads is not that one. The writer refuses either way, and writes nothing.
     """
     from groups.management.commands import reseed_statement as statement_cmd
     directory = write_slice(tmp_path / "s", stub, STATEMENT_TEXT, DECLARED)
     real = statement_cmd.Command._read_statement
 
     def swapped(self, path):
-        pathlib_path = __import__("pathlib").Path(path)
-        pathlib_path.write_text("<p>Swapped in.</p>", encoding="utf-8")
-        return real(self, path)
+        if on_disk:
+            pathlib.Path(path).write_text("<p>Swapped in.</p>",
+                                          encoding="utf-8")
+            return real(self, path)
+        return "<p>Swapped in.</p>"
 
     monkeypatch.setattr(statement_cmd.Command, "_read_statement", swapped)
     orchestrate(stub_batch, approver, directory)
-    assert "not the statement that was validated" in untouched(stub)
+    assert SWAP_REFUSALS[on_disk].format(role="statement") in untouched(stub)
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize("on_disk", [True, False])
 def test_toctou_a_starter_swapped_after_validation_is_refused_by_the_writer(
-        tmp_path, stub, stub_batch, approver, monkeypatch):
+        tmp_path, stub, stub_batch, approver, monkeypatch, on_disk):
     from groups.management.commands import declare_signature as signature_cmd
     directory = write_slice(tmp_path / "s", stub, STATEMENT_TEXT, DECLARED)
     real = signature_cmd.Command._read_source
+    other = DECLARED.replace("x: int", "z: int")
 
     def swapped(self, path):
-        __import__("pathlib").Path(path).write_text(
-            DECLARED.replace("x: int", "z: int"), encoding="utf-8")
-        return real(self, path)
+        if on_disk:
+            pathlib.Path(path).write_text(other, encoding="utf-8")
+            return real(self, path)
+        return other
 
     monkeypatch.setattr(signature_cmd.Command, "_read_source", swapped)
     orchestrate(stub_batch, approver, directory)
@@ -1291,18 +1333,24 @@ def test_toctou_a_starter_swapped_after_validation_is_refused_by_the_writer(
     assert stub.boilerplate_code["python"] == REAL_PLACEHOLDER["python"]
     row = ReseedLedger.objects.get(question=stub)
     assert row.stage == ReseedLedger.STAGE_FAILED
-    assert "not the starter that was validated" in row.last_error
+    assert SWAP_REFUSALS[on_disk].format(role="starter") in row.last_error
 
 
 @pytest.mark.django_db
-def test_the_writers_verify_a_supplied_digest_directly(tmp_path, stub,
-                                                       stub_batch, approver):
-    statement = tmp_path / "s.html"
-    statement.write_text(STATEMENT_TEXT, encoding="utf-8")
+def test_the_writers_verify_the_manifest_digest_directly(tmp_path, stub,
+                                                         stub_batch, approver):
+    """
+    A file that is not the one the manifest generated is refused by the
+    writer itself, run directly (QP-G88, F-03 — was `--content-sha256`).
+    """
+    directory = pathlib.Path(write_slice(tmp_path / "s", stub,
+                                         STATEMENT_TEXT, DECLARED))
+    other = tmp_path / "other.html"
+    other.write_text("<p>Not what was generated.</p>", encoding="utf-8")
     message = refusal(
         call_command, "reseed_statement", "--batch", stub_batch.batch_key,
-        "--question", str(stub.pk), "--content-file", str(statement),
-        "--content-sha256", "0" * 64,
+        "--question", str(stub.pk), "--content-file", str(other),
+        "--manifest", str(directory / f"{stub.pk}.manifest.json"),
         "--expect-digest", pre_image.live_digest(stub), "--reason", "x",
         "--operator", approver.username, "--local", stdout=StringIO())
     assert "not the statement that was validated" in message
@@ -1355,11 +1403,14 @@ def test_a_question_that_moved_after_the_freeze_receives_nothing(
     assert "has moved since" in untouched(stub)
 
 
-def test_the_orchestrator_hands_the_validated_digests_to_the_writers():
+def test_the_orchestrator_hands_the_validated_manifest_to_the_writers():
+    """Since QP-G88 (F-03) the writers re-verify the manifest themselves, so
+    the orchestrator hands them its path rather than two loose digests."""
     from groups.management.commands import reseed_orchestrate
     source = inspect.getsource(reseed_orchestrate.Command._run)
-    assert 'content_sha256=manifest["statement_sha256"]' in source
-    assert 'source_sha256=manifest["starter_sha256"]' in source
+    assert source.count("manifest=str(plan[") == 2
+    assert source.count("reseed_generation.manifest_filename(") == 2
+    assert "content_sha256" not in source and "source_sha256" not in source
     assert 'expect_digest=manifest["input_digest"]' in source
     assert source.count("self._require_bound(") == 2
 
@@ -1431,8 +1482,9 @@ def test_q06_a_run_recorded_against_another_reference_revision(
         question, reference, run):
     """Only the hash check can see a run whose recorded revision differs
     while the binding (computed from the live reference) still matches."""
-    QualityRun.objects.filter(pk=run.pk).update(
-        reference_source_hash="f" * 64)
+    with bypassing_append_only():           # the database refuses it (0056)
+        QualityRun.objects.filter(pk=run.pk).update(
+            reference_source_hash="f" * 64)
     run.refresh_from_db()
     problems = authoring_evidence.quality_run_problems(run, question,
                                                        reference)
@@ -1445,14 +1497,14 @@ def test_q10_a_pass_below_the_thresholds_is_refused(question, reference,
                                                     evidence, approver):
     """Verdict PASS, no blockers, rates consistent with their results — and
     a Tier-2 rate of 1/3. Only the threshold re-check refuses it."""
-    rows = [{"identifier": "t1", "tier": 1, "outcome": "KILLED",
-             "killed_by_case": 1},
-            {"identifier": "t2a", "tier": 2, "outcome": "KILLED",
-             "killed_by_case": 1},
-            {"identifier": "t2b", "tier": 2, "outcome": "SURVIVED",
-             "killed_by_case": None},
-            {"identifier": "t2c", "tier": 2, "outcome": "SURVIVED",
-             "killed_by_case": None}]
+    rows = digested([{"identifier": "t1", "tier": 1, "outcome": "KILLED",
+                      "killed_by_case": 1},
+                     {"identifier": "t2a", "tier": 2, "outcome": "KILLED",
+                      "killed_by_case": 1},
+                     {"identifier": "t2b", "tier": 2, "outcome": "SURVIVED",
+                      "killed_by_case": None},
+                     {"identifier": "t2c", "tier": 2, "outcome": "SURVIVED",
+                      "killed_by_case": None}])
     weak = recorded_quality_run(question, reference, recorded_by=approver,
                                 mutant_results=rows, tier1_kill_rate=1.0,
                                 tier2_kill_rate=1 / 3, blockers=[],
@@ -1466,9 +1518,10 @@ def test_q10_a_pass_below_the_thresholds_is_refused(question, reference,
 @pytest.mark.django_db
 def test_q14_an_unexecuted_mutant_is_never_a_pass(question, reference,
                                                   evidence, approver):
-    rows = [{"identifier": "t1", "tier": 1, "outcome": "KILLED"},
-            {"identifier": "t1x", "tier": 1, "outcome": "EXECUTION_ERROR"},
-            {"identifier": "t2", "tier": 2, "outcome": "KILLED"}]
+    rows = digested([
+        {"identifier": "t1", "tier": 1, "outcome": "KILLED"},
+        {"identifier": "t1x", "tier": 1, "outcome": "EXECUTION_ERROR"},
+        {"identifier": "t2", "tier": 2, "outcome": "KILLED"}])
     errored = recorded_quality_run(question, reference, recorded_by=approver,
                                    mutant_results=rows, tier1_kill_rate=1.0,
                                    tier2_kill_rate=1.0, blockers=[],
@@ -1495,8 +1548,9 @@ def test_q21_a_changed_threshold_makes_every_run_stale(question, reference,
 def test_r02_a_review_under_another_artifact_schema_is_refused(
         question, reference, run, approver, reviewer):
     review = recorded_review(question, reference, run, reviewer=reviewer)
-    QuestionReview.objects.filter(pk=review.pk).update(
-        artifact_schema_version=2)
+    with bypassing_append_only():           # the database refuses it (0056)
+        QuestionReview.objects.filter(pk=review.pk).update(
+            artifact_schema_version=2)
     message = refusal(approve, question, approver, run,
                       QuestionReview.objects.get(pk=review.pk))
     assert "was made under artifact schema v2" in message
@@ -1511,7 +1565,8 @@ def test_r06_a_review_naming_another_reference_is_refused(
     other.deactivate()
     reference.refresh_from_db()
     review = recorded_review(question, reference, run, reviewer=reviewer)
-    QuestionReview.objects.filter(pk=review.pk).update(reference=other)
+    with bypassing_append_only():           # the database refuses it (0056)
+        QuestionReview.objects.filter(pk=review.pk).update(reference=other)
     message = refusal(approve, question, approver, run,
                       QuestionReview.objects.get(pk=review.pk))
     assert f"review {review.pk} covered reference {other.pk}" in message

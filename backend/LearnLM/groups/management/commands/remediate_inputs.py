@@ -57,7 +57,7 @@ import pathlib
 from django.core.management.base import BaseCommand
 from django.db import transaction
 
-from groups import execution_adapter, pre_image
+from groups import execution_adapter, pre_image, reseed_authoring
 from groups.management.commands import _preimage_ops as ops
 from groups.models import Question, RemediationAction, RemediationBatch
 
@@ -129,6 +129,11 @@ class Command(BaseCommand):
 
         proposed = self._derive(current, changes)
         self._check_invariants(current, proposed, changes)
+        reseed_authoring.require_suite_authorable(
+            question, batch, record, using=alias,
+            require_declaration=True)
+        pre_image.require_content_writable(
+            question, RemediationAction.CLASS_INPUT_REPAIR, proposed)
 
         before_digest = pre_image.live_digest(question)
         projected = pre_image.state_digest(

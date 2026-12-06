@@ -340,7 +340,8 @@ def declared_python_signature(source):
     return declared[0], tuple(tuple(parameter) for parameter in declared[1])
 
 
-def suite_authoring_blockers(question, batch, record, *, using=None):
+def suite_authoring_blockers(question, batch, record, *, using=None,
+                             require_declaration=True):
     """
     Whether a hidden-test suite may be authored or extended NOW — [] means
     it may (QP-G87, GR-105).
@@ -378,6 +379,20 @@ def suite_authoring_blockers(question, batch, record, *, using=None):
     6. and the contract under a live suite is the frozen one, unless this
        batch recorded a CONTRACT_MIGRATION, which carries its own
        reconciliation.
+
+    ── Every suite writer, not one (QP-G88, review finding F-04) ───────────
+
+    QP-G87 called this from `expand_hidden_tests` only, so `rotate_suite` and
+    `remediate_inputs` could still rewrite a suite on a variadic starter or a
+    signature that moved after the freeze. Both now call it.
+    `input_repair_pilot` does not: its own checks are stricter (no change at
+    all since the freeze, contract v1 only, exactly one positional parameter)
+    and refuse both cases first, so a call there could never refuse anything.
+    `remediate_hidden_tests` calls it with
+    `require_declaration=False`: it repairs ANSWER FORM with every stdin held
+    fixed, so it needs rules 1, 2, 5 and 6 (nothing moved since the freeze) but
+    not rule 3 — requiring a declared signature there would leave a legacy
+    question with a variadic starter no route to a reviewed repair at all.
     """
     from groups import execution_contract
     from groups.models import ReseedLedger
@@ -405,7 +420,7 @@ def suite_authoring_blockers(question, batch, record, *, using=None):
     # 3. A declared signature.
     live_python = (question.boilerplate_code or {}).get("python") or ""
     signature = declared_python_signature(live_python)
-    if signature is None:
+    if signature is None and require_declaration:
         blockers.append(
             "no signature is declared: the Python starter is missing, "
             "variadic (*args/**kwargs) or takes no parameters. A suite is "
@@ -463,6 +478,20 @@ def suite_authoring_blockers(question, batch, record, *, using=None):
                 f"{contract} under the live suite with no CONTRACT_MIGRATION "
                 f"recorded in batch {batch.batch_key}")
     return blockers
+
+
+def require_suite_authorable(question, batch, record, *, using=None,
+                             require_declaration=True):
+    """`suite_authoring_blockers`, raised — for the suite writers."""
+    from groups.pre_image import ContentWriteRefused
+
+    blockers = suite_authoring_blockers(
+        question, batch, record, using=using,
+        require_declaration=require_declaration)
+    if blockers:
+        raise ContentWriteRefused(
+            f"question {question.pk} has no declared signature and contract "
+            f"this suite can be bound to:\n  - " + "\n  - ".join(blockers))
 
 
 def binding_blockers(source, cases):

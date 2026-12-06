@@ -626,3 +626,22 @@ def test_the_forbidden_list_covers_every_other_captured_field():
         if name == cmd.REPAIRABLE_FIELD:
             continue
         assert name in forbidden, name
+
+
+# ═════════════════════════════════════════════════════════════
+# QP-G88 — writer protection (GR-108: trusted content is not edited)
+# ═════════════════════════════════════════════════════════════
+
+from groups.conftest import make_verified  # noqa: E402
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("mode", [(), APPLY], ids=["dry-run", "apply"])
+def test_qpg88_a_verified_question_keeps_its_contract(
+        frozen_batch, question, operator, mode):
+    make_verified(question)
+    before = question.execution_contract_version
+    with pytest.raises(CommandError, match=r"ORACLE_VERIFIED.*demote"):
+        repair(operator, extra=mode)
+    question.refresh_from_db()
+    assert question.execution_contract_version == before

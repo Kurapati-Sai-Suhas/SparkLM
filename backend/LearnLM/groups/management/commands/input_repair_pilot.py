@@ -254,6 +254,14 @@ class Command(BaseCommand):
                                                 proposed)
         except input_repair.RepairRefused as exc:
             raise ops.GateFailure(f"q{pk}: {exc}")
+        # No `require_suite_authorable` here (QP-G88, F-04), on purpose: the
+        # pilot is already STRICTER. It refuses any change since the freeze
+        # (the digest comparison above), any contract but v1 and any method
+        # that does not take exactly one positional parameter (both in
+        # `input_repair.plan`) — every rule that guard applies. A copy here
+        # could never refuse anything; two tests pin the two refusals.
+        pre_image.require_content_writable(
+            question, RemediationAction.CLASS_INPUT_REPAIR, proposed)
         self.inputs._check_invariants(current, proposed, changes)
 
         projected = pre_image.state_digest(

@@ -698,3 +698,77 @@ def test_the_row_is_locked_before_it_is_written():
     assert any(isinstance(node, ast.Attribute)
                and node.attr == "select_for_update"
                for node in ast.walk(tree))
+
+
+
+# ═════════════════════════════════════════════════════════════
+# QP-G88 — writer protection (GR-108 trusted content, GR-98 LLM-tagged cases)
+# ═════════════════════════════════════════════════════════════
+
+from groups.conftest import make_verified, tainted  # noqa: E402
+
+#: The refusal every reviewed writer gives for a trusted question.
+TRUSTED_REFUSAL = r"ORACLE_VERIFIED.*demote"
+#: The refusal for a suite that would store an LLM-proposed case.
+TAINT_REFUSAL = r"llm_unverified"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("mode", [(), APPLY], ids=["dry-run", "apply"])
+def test_qpg88_a_verified_question_is_not_input_repaired(
+        frozen_batch, question, operator, tmp_path, mode):
+    make_verified(question)
+    with pytest.raises(CommandError, match=TRUSTED_REFUSAL):
+        repair(changes_file(tmp_path, TARGET), operator, extra=mode)
+    question.refresh_from_db()
+    assert question.hidden_test_cases == ORIGINAL_CASES
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("mode", [(), APPLY], ids=["dry-run", "apply"])
+def test_qpg88_an_llm_proposed_case_is_not_carried_through_a_repair(
+        frozen_batch, question, operator, tmp_path, mode):
+    """The answer-repair command clears the tag; this one may not keep it."""
+    Question.objects.filter(pk=question.pk).update(
+        hidden_test_cases=tainted(ORIGINAL_CASES))
+    with pytest.raises(CommandError, match=TAINT_REFUSAL):
+        repair(changes_file(tmp_path, TARGET), operator, extra=mode)
+
+
+# ── QP-G88, review finding F-04: the suite-authoring guard ──────────────
+
+MOVED_SIGNATURE = ("class Solution:\n    def strStr(self, haystack: str, "
+                   "needle: str, start: int) -> int: pass\n")
+VARIADIC = "class Solution:\n    def strStr(self, *args, **kwargs): pass\n"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("mode", [(), APPLY], ids=["dry-run", "apply"])
+def test_qpg88_a_signature_moved_since_the_freeze_is_not_input_repaired(
+        frozen_batch, question, operator, tmp_path, mode):
+    """A new stdin is written FOR a signature; one that moved after the
+    freeze would give the repaired case a different meaning."""
+    Question.objects.filter(pk=question.pk).update(
+        boilerplate_code={"python": MOVED_SIGNATURE})
+    with pytest.raises(CommandError, match="signature changed since batch"):
+        repair(changes_file(tmp_path, TARGET), operator, extra=mode)
+    question.refresh_from_db()
+    assert question.hidden_test_cases == ORIGINAL_CASES
+
+
+@pytest.mark.django_db
+def test_qpg88_a_variadic_starter_is_not_input_repaired(topic, operator,
+                                                        tmp_path):
+    variadic = make_question(topic, 9801, ORIGINAL_CASES)
+    Question.objects.filter(pk=variadic.pk).update(
+        boilerplate_code={"python": VARIADIC})
+    batch = RemediationBatch.objects.create(
+        batch_key="in-variadic", purpose="test", created_by=operator)
+    pre_image.capture(batch, Question.objects.get(pk=variadic.pk), operator)
+    pre_image.freeze(batch, operator)
+    target = dict(TARGET, question=variadic.pk)
+    with pytest.raises(CommandError, match="no signature is declared"):
+        repair(changes_file(tmp_path, target), operator,
+               question_id=variadic.pk, batch="in-variadic", extra=APPLY)
+    variadic.refresh_from_db()
+    assert variadic.hidden_test_cases == ORIGINAL_CASES

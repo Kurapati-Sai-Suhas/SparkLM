@@ -122,6 +122,8 @@ class Command(BaseCommand):
         run = trust.load_quality_run(options["quality_run"], alias)
         problems.extend(evidence.quality_run_problems(run, question,
                                                       reference))
+        # No cherry-picked campaign (QP-G88, F-01).
+        problems.extend(evidence.campaign_problems(run, using=alias))
         quality = evidence.outcome_of(
             run if run is not None and run.question_id == question.pk
             else None)
@@ -164,6 +166,10 @@ class Command(BaseCommand):
         problems.extend(evidence.review_problems(
             review, question=question, reference=reference,
             artifact_digest=recomputed, run=run, approver_id=operator.pk))
+        # A recorded REJECT of this exact artifact is not outvoted by
+        # another reviewer's ACCEPT (QP-G88, F-02).
+        problems.extend(evidence.rejection_problems(question, recomputed,
+                                                    using=alias))
 
         # ── Already approved ────────────────────────────────────────────
         #

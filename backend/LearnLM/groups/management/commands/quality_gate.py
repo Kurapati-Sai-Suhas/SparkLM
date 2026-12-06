@@ -174,12 +174,12 @@ class Command(BaseCommand):
 
         if recording:
             self._record(alias, question, reference, report, spec_bytes,
-                         operator)
+                         operator, mutants)
 
     # ── the one write ─────────────────────────────────────────────────
 
     def _record(self, alias, question, reference, report, spec_bytes,
-                operator):
+                operator, mutants):
         """
         ONE row, bound to the state that was just measured.
 
@@ -193,7 +193,12 @@ class Command(BaseCommand):
             question, reference, report, spec_bytes=spec_bytes,
             # FK by ID: the operator is resolved on `default`, the row is
             # written through `alias`.
-            recorded_by_id=operator.pk, recorded_at=timezone.now())
+            recorded_by_id=operator.pk, recorded_at=timezone.now(),
+            # Each result names its mutant's SOURCE digest, so runs on the
+            # same state can be compared mutant by mutant (QP-G88, F-01).
+            mutant_sources={mutant.identifier: (mutant.language,
+                                                mutant.source)
+                            for mutant in mutants})
         with transaction.atomic(using=alias):
             run.full_clean()
             run.save(using=alias)

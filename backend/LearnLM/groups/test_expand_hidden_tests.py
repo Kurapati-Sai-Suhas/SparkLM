@@ -354,12 +354,12 @@ def test_a_stale_expected_digest_is_refused(frozen_batch, question, operator,
 def test_an_unexpected_field_change_reverts_the_expansion(
         frozen_batch, question, operator, tmp_path, monkeypatch):
     real = pre_image.question_state
-    calls = {"n": 0}
-
     def drifting(question_obj):
-        calls["n"] += 1
         state = dict(real(question_obj))
-        if calls["n"] > 1:
+        # Drift only once the expansion has LANDED, so the plan and the
+        # under-lock comparison (QP-G88, F-09) see the true state and the
+        # POST-write check is the one that fires.
+        if len(state["hidden_test_cases"] or []) > len(ORIGINAL):
             state["content"] = "silently altered"
         return state
 
@@ -457,12 +457,12 @@ def test_a_suite_that_lands_wrong_reverts_the_expansion(
     could be removed with every other test still green.
     """
     real = pre_image.question_state
-    calls = {"n": 0}
-
     def drifting(question_obj):
-        calls["n"] += 1
         state = dict(real(question_obj))
-        if calls["n"] > 1:
+        # Drift only once the expansion has LANDED, so the plan and the
+        # under-lock comparison (QP-G88, F-09) see the true state and the
+        # POST-write check is the one that fires.
+        if len(state["hidden_test_cases"] or []) > len(ORIGINAL):
             suite = json.loads(json.dumps(state["hidden_test_cases"]))
             suite[0]["expected_output"] = "999"
             state["hidden_test_cases"] = suite
@@ -611,3 +611,97 @@ def test_no_other_captured_field_is_assigned():
             for target in node.targets:
                 if isinstance(target, ast.Attribute):
                     assert target.attr not in forbidden, target.attr
+
+
+
+# ═════════════════════════════════════════════════════════════
+# QP-G88 — writer protection (GR-108 trusted content, GR-98 LLM-tagged cases)
+# ═════════════════════════════════════════════════════════════
+
+from groups.conftest import make_verified, tainted  # noqa: E402
+
+#: The refusal every reviewed writer gives for a trusted question.
+TRUSTED_REFUSAL = r"ORACLE_VERIFIED.*demote"
+#: The refusal for a suite that would store an LLM-proposed case.
+TAINT_REFUSAL = r"llm_unverified"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("mode", [(), ("--apply", "--confirm")],
+                         ids=["dry-run", "apply"])
+def test_qpg88_a_verified_question_is_not_expanded(frozen_batch, question,
+                                                   operator, tmp_path, mode):
+    make_verified(question)
+    with pytest.raises(CommandError, match=TRUSTED_REFUSAL):
+        expand(plan_file(tmp_path), operator, extra=mode)
+    question.refresh_from_db()
+    assert len(question.hidden_test_cases) == len(ORIGINAL)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("mode", [(), ("--apply", "--confirm")],
+                         ids=["dry-run", "apply"])
+def test_qpg88_an_llm_proposed_case_is_not_added(frozen_batch, question,
+                                                 operator, tmp_path, mode):
+    plan = dict(PLAN, additions=tainted(ADDITIONS, 1))
+    with pytest.raises(CommandError, match=TAINT_REFUSAL):
+        expand(plan_file(tmp_path, plan), operator, extra=mode)
+    question.refresh_from_db()
+    assert len(question.hidden_test_cases) == len(ORIGINAL)
+
+
+@pytest.mark.django_db
+def test_qpg88_a_suite_holding_an_llm_proposed_case_is_not_extended(
+        frozen_batch, question, operator, tmp_path):
+    """Existing cases are carried over by value: a tagged one must be
+    repaired (remediate_hidden_tests) before the suite grows on top of it."""
+    Question.objects.filter(pk=question.pk).update(
+        hidden_test_cases=tainted(ORIGINAL))
+    with pytest.raises(CommandError, match=TAINT_REFUSAL):
+        expand(plan_file(tmp_path), operator, extra=("--apply", "--confirm"))
+
+
+# ── QP-G88, review findings F-08/F-09: what the lock re-proves ──────────
+# Something writes the question AFTER the plan was rendered and BEFORE the
+# lock is taken. `_render_plan` runs exactly in that window.
+
+def _race(monkeypatch, question, **change):
+    real = cmd.Command._render_plan
+
+    def render_then_race(self, *args, **kwargs):
+        real(self, *args, **kwargs)
+        Question.objects.filter(pk=question.pk).update(**change)
+
+    monkeypatch.setattr(cmd.Command, "_render_plan", render_then_race)
+
+
+@pytest.mark.django_db
+def test_qpg88_a_suite_written_between_plan_and_lock_is_not_overwritten(
+        frozen_batch, question, operator, tmp_path, monkeypatch):
+    """Probe P11 (a lost update at 0bed227): the concurrent case survives,
+    because the expansion is abandoned instead of writing over it."""
+    concurrent = {"stdin": "zzz\nz\n", "expected_output": "0",
+                  "category": "concurrent"}
+    _race(monkeypatch, question,
+          hidden_test_cases=list(ORIGINAL) + [concurrent])
+    with pytest.raises(CommandError, match="between the plan and the lock"):
+        expand(plan_file(tmp_path), operator, extra=APPLY)
+    question.refresh_from_db()
+    assert question.hidden_test_cases == list(ORIGINAL) + [concurrent]
+    assert not RemediationAction.objects.filter(
+        question=question,
+        action_class=RemediationAction.CLASS_SUITE_EXPANSION).exists()
+
+
+@pytest.mark.django_db
+def test_qpg88_a_signature_flipped_between_plan_and_lock_gets_no_cases(
+        frozen_batch, question, operator, tmp_path, monkeypatch):
+    """Probe P09/P10: refused by the state comparison, before any write —
+    not caught after the write by the neighbour-column check."""
+    _race(monkeypatch, question, boilerplate_code={
+        "python": "class Solution:\n    def strStr(self, *args, **kwargs):"
+                  " pass\n"})
+    with pytest.raises(CommandError, match="between the plan and the lock"):
+        expand(plan_file(tmp_path), operator, extra=APPLY)
+    question.refresh_from_db()
+    assert question.hidden_test_cases == ORIGINAL

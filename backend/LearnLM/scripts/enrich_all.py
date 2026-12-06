@@ -1,3 +1,15 @@
+# RETIRED (QP-G88). This script wrote question content -- statement, starters,
+# wrappers or hidden tests -- through `django.setup()` with the default
+# settings, whose default database alias is PRODUCTION in this repository, with
+# no pre-image, role gate, review or audit record (GR-98, GR-108). It now exits
+# before importing Django or touching any database. The code below is kept only
+# as the record of what it did; change existing questions through the reviewed
+# remediation commands instead.
+raise SystemExit(
+    "scripts/enrich_all.py is retired (QP-G88): it wrote question content against the "
+    "default database alias with no pre-image, review or audit record. "
+    "Nothing was read or written.")
+
 import os
 import django
 import sys

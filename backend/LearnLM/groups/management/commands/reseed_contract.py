@@ -114,6 +114,8 @@ class Command(BaseCommand):
 
         # WRITE-AHEAD. Raises unless frozen, captured and verifying.
         record = pre_image.require_pre_image(batch, question)
+        pre_image.require_content_writable(
+            question, RemediationAction.CLASS_CONTRACT_DECLARATION)
 
         blockers = reseed_authoring.contract_blockers(
             question, pre_image_record=record, using=alias)

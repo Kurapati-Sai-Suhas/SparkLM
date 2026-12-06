@@ -368,11 +368,17 @@ STATUS_TRANSITION_FORBIDDEN = (
     ("groups_remediationbatch", None, "INSERT"),
     ("groups_remediationbatch", None, "UPDATE"),
     # QP-G87: publication reads the evidence an approval rests on, and may
-    # never manufacture or rewrite it.
+    # never manufacture, rewrite or remove it (DELETE and TRUNCATE since
+    # QP-G88, review finding F-15: every deny-list now names the same three
+    # destructive privileges on both evidence tables).
     ("groups_qualityrun", None, "INSERT"),
     ("groups_qualityrun", None, "UPDATE"),
+    ("groups_qualityrun", None, "DELETE"),
+    ("groups_qualityrun", None, "TRUNCATE"),
     ("groups_questionreview", None, "INSERT"),
     ("groups_questionreview", None, "UPDATE"),
+    ("groups_questionreview", None, "DELETE"),
+    ("groups_questionreview", None, "TRUNCATE"),
 )
 
 #: The COMPLETE production grant list for `learnlm_status_rw` (M2 P2.7h-8).
@@ -633,8 +639,10 @@ APPROVAL_FORBIDDEN = (
     ("groups_qualityrun", None, "INSERT"),
     ("groups_qualityrun", None, "UPDATE"),
     ("groups_qualityrun", None, "DELETE"),
+    ("groups_qualityrun", None, "TRUNCATE"),
     ("groups_questionreview", None, "UPDATE"),
     ("groups_questionreview", None, "DELETE"),
+    ("groups_questionreview", None, "TRUNCATE"),
 )
 
 #: What `quality_gate --record` must NOT be able to do: everything the oracle
@@ -646,6 +654,7 @@ QUALITY_RUN_FORBIDDEN = ORACLE_FORBIDDEN + (
     ("groups_questionreview", None, "INSERT"),
     ("groups_questionreview", None, "UPDATE"),
     ("groups_questionreview", None, "DELETE"),
+    ("groups_questionreview", None, "TRUNCATE"),
 )
 
 #: What `question_review_record` must NOT be able to do. The same production
@@ -700,9 +709,11 @@ PROMOTION_FORBIDDEN = (
     ("groups_qualityrun", None, "INSERT"),
     ("groups_qualityrun", None, "UPDATE"),
     ("groups_qualityrun", None, "DELETE"),
+    ("groups_qualityrun", None, "TRUNCATE"),
     ("groups_questionreview", None, "INSERT"),
     ("groups_questionreview", None, "UPDATE"),
     ("groups_questionreview", None, "DELETE"),
+    ("groups_questionreview", None, "TRUNCATE"),
 )
 
 #: The COMPLETE production grant list for `learnlm_promote_rw` (M2 P2.7h-7).

@@ -73,7 +73,10 @@ def make_question(topic, question_id, cases, content="Statement."):
     return Question.objects.create(
         id=question_id, title=f"Q{question_id}", content=content, topic=topic,
         base_difficulty=1200.0,
-        boilerplate_code={"python": "class Solution:\n    def total(self): pass\n"},
+        # QP-G88 (F-04): a rotation is bound to a DECLARED signature; the
+        # zero-parameter stub this fixture used declares none.
+        boilerplate_code={"python": "class Solution:\n    def total(self, "
+                                    "nums: list[int]) -> int: pass\n"},
         hidden_test_cases=json.loads(json.dumps(cases)),
         hidden_wrapper_code={}, execution_contract_version="v1")
 
@@ -705,3 +708,82 @@ def test_output_survives_a_legacy_windows_console(frozen_batch, question,
     text = buffer.getvalue()
     assert text.encode("utf-8").decode("utf-8") == text
     assert "DRY RUN" in text
+
+
+
+# ═════════════════════════════════════════════════════════════
+# QP-G88 — writer protection (GR-108 trusted content, GR-98 LLM-tagged cases)
+# ═════════════════════════════════════════════════════════════
+
+from groups.conftest import make_verified, tainted  # noqa: E402
+
+#: The refusal every reviewed writer gives for a trusted question.
+TRUSTED_REFUSAL = r"ORACLE_VERIFIED.*demote"
+#: The refusal for a suite that would store an LLM-proposed case.
+TAINT_REFUSAL = r"llm_unverified"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("mode", [(), APPLY], ids=["dry-run", "apply"])
+def test_qpg88_a_verified_question_is_not_rotated(frozen_batch, question,
+                                                  operator, tmp_path, mode):
+    make_verified(question)
+    with pytest.raises(CommandError, match=TRUSTED_REFUSAL):
+        rotate(cases_file(tmp_path, ROTATED_CASES), operator, extra=mode)
+    question.refresh_from_db()
+    assert question.hidden_test_cases == ORIGINAL_CASES
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("mode", [(), APPLY], ids=["dry-run", "apply"])
+def test_qpg88_a_rotation_may_not_store_an_llm_proposed_case(
+        frozen_batch, question, operator, tmp_path, mode):
+    with pytest.raises(CommandError, match=TAINT_REFUSAL):
+        rotate(cases_file(tmp_path, tainted(ROTATED_CASES)), operator,
+               extra=mode)
+    question.refresh_from_db()
+    assert question.hidden_test_cases == ORIGINAL_CASES
+
+
+# ── QP-G88, review finding F-04: the suite-authoring guard ──────────────
+# At 0bed227 only expand_hidden_tests called it, so a rotation rewrote every
+# input and answer of a question the guard refuses (review probe P12).
+
+#: The fixture's signature with a parameter added AFTER the freeze.
+MOVED_SIGNATURE = ("class Solution:\n    def total(self, nums: list[int], "
+                   "k: int) -> int: pass\n")
+VARIADIC = "class Solution:\n    def total(self, *args, **kwargs): pass\n"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("mode", [(), APPLY], ids=["dry-run", "apply"])
+def test_qpg88_a_signature_moved_since_the_freeze_is_not_rotated(
+        frozen_batch, question, operator, tmp_path, mode):
+    Question.objects.filter(pk=question.pk).update(
+        boilerplate_code={"python": MOVED_SIGNATURE})
+    with pytest.raises(CommandError, match="signature changed since batch"):
+        rotate(cases_file(tmp_path, ROTATED_CASES), operator, extra=mode)
+    question.refresh_from_db()
+    assert question.hidden_test_cases == ORIGINAL_CASES
+    assert not RemediationAction.objects.filter(question=question).exists()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("mode", [(), APPLY], ids=["dry-run", "apply"])
+def test_qpg88_a_variadic_starter_is_not_rotated(topic, operator, tmp_path,
+                                                 mode):
+    """Frozen variadic and still variadic: nothing MOVED, but there is no
+    declared signature for a rotated suite to be bound to."""
+    variadic = make_question(topic, 9822, ORIGINAL_CASES)
+    Question.objects.filter(pk=variadic.pk).update(
+        boilerplate_code={"python": VARIADIC})
+    batch = RemediationBatch.objects.create(
+        batch_key="rot-variadic", purpose="suite rotation",
+        created_by=operator)
+    pre_image.capture(batch, Question.objects.get(pk=variadic.pk), operator)
+    pre_image.freeze(batch, operator)
+    with pytest.raises(CommandError, match="no signature is declared"):
+        rotate(cases_file(tmp_path, ROTATED_CASES), operator,
+               question_id=variadic.pk, batch="rot-variadic", extra=mode)
+    variadic.refresh_from_db()
+    assert variadic.hidden_test_cases == ORIGINAL_CASES

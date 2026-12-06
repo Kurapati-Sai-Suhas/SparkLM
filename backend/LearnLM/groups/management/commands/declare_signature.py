@@ -41,7 +41,9 @@ import pathlib
 from django.core.management.base import BaseCommand
 from django.db import transaction
 
-from groups import execution_adapter, pre_image, reseed_authoring
+from groups import (
+    execution_adapter, generation_manifest, pre_image, reseed_authoring,
+)
 from groups.management.commands import _preimage_ops as ops
 from groups.models import Question, RemediationAction, RemediationBatch
 
@@ -68,10 +70,11 @@ class Command(BaseCommand):
                  "orchestrated write must prove it is acting on the state it "
                  "was planned against.")
         parser.add_argument(
-            "--source-sha256", metavar="SHA256",
-            help="sha256 of the starter text this write was validated "
-                 "against (the generation manifest's starter_sha256). Given, "
-                 "the text actually READ must match it (QP-G87, GR-103).")
+            "--manifest", required=True, metavar="PATH",
+            help="The generation manifest of the artifact being applied. "
+                 "REQUIRED (QP-G88): it must name this question, this batch "
+                 "and the pre-image the batch froze, and the file's text must "
+                 "be exactly what it generated.")
         parser.add_argument("--reason", required=True)
         parser.add_argument("--operator", required=True, metavar="USERNAME")
         parser.add_argument("--alias", default="default")
@@ -111,6 +114,8 @@ class Command(BaseCommand):
 
         # WRITE-AHEAD. Raises unless frozen, captured and verifying.
         record = pre_image.require_pre_image(batch, question)
+        pre_image.require_content_writable(
+            question, RemediationAction.CLASS_SIGNATURE_DECLARATION)
 
         blockers = reseed_authoring.signature_blockers(
             question, pre_image_record=record, using=alias)
@@ -130,17 +135,21 @@ class Command(BaseCommand):
         starters = dict(before_state[DECLARED_FIELD] or {})
         current = starters.get(language) or ""
         proposed = self._read_source(options["source_file"])
-        expected_sha = options.get("source_sha256")
-        if expected_sha and reseed_authoring.text_sha256(proposed) \
-                != expected_sha.strip().lower():
-            # What is held in memory from here on is what is written, so the
-            # check on it is atomic with the write (QP-G87, GR-103).
+        # What is held in memory from here on is what is written, so binding
+        # it to the manifest is atomic with the write (QP-G88, F-03).
+        manifest = generation_manifest.require_bound_text(
+            options["manifest"], question=question, batch=batch,
+            record=record, role="starter", text=proposed,
+            source=options["source_file"])
+        # A starter is declared FOR a statement. Once the generated statement
+        # has landed it must be the one this manifest generated alongside the
+        # starter — the orchestrator's stage-2 rule, now the writer's own.
+        if (Question.PLACEHOLDER_MARKER not in (question.content or "")
+                and reseed_authoring.text_sha256(question.content)
+                != manifest["statement_sha256"]):
             raise ops.GateFailure(
-                f"{options['source_file']} is not the starter that was "
-                f"validated: its sha256 is "
-                f"{reseed_authoring.text_sha256(proposed)}, not "
-                f"{expected_sha}. Refusing: the file changed after it was "
-                f"checked.")
+                "the live statement is not the one this manifest generated; "
+                "the starter belongs to another statement")
         if current == proposed:
             raise ops.GateFailure(
                 "the file is byte-identical to the current starter; refusing "

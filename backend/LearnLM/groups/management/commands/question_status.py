@@ -342,6 +342,19 @@ class Command(BaseCommand):
                     f"trust_state changed to {locked.trust_state!r} while this "
                     f"command was running; the transition was decided against "
                     f"a different question. Nothing written.")
+            # The publication chain, re-derived under the lock (QP-G88, review
+            # finding F-17). The evidence lives in OTHER tables — a REJECT, a
+            # fuller quality run or a new approval can be recorded after the
+            # plan was checked without touching this row — so the two column
+            # checks above cannot see it. (A no-op for every other target.)
+            late, _evidence = self._publication_blockers(locked, alias,
+                                                         target)
+            if late:
+                raise ops.GateFailure(
+                    f"question {locked.pk} stopped being publishable between "
+                    f"the plan and the lock:\n"
+                    + "\n".join(f"  - {reason}" for reason in late)
+                    + "\nNothing written.")
 
             setattr(locked, REPAIRABLE_FIELD, target)
             locked.save(using=alias, update_fields=[REPAIRABLE_FIELD])

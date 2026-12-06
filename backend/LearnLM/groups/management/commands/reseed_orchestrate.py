@@ -324,7 +324,11 @@ class Command(BaseCommand):
                     "reseed_statement", batch=batch.batch_key,
                     question=question.pk,
                     content_file=str(plan["statement_file"]),
-                    content_sha256=manifest["statement_sha256"],
+                    # The writer re-validates the manifest itself and checks
+                    # the text it holds against it (QP-G88, F-03).
+                    manifest=str(plan["statement_file"].parent
+                                 / reseed_generation.manifest_filename(
+                                     question.pk)),
                     # The state the artifact was GENERATED against, which the
                     # manifest check has just proved is the frozen pre-image.
                     # Reading live state here instead would let a question
@@ -366,7 +370,9 @@ class Command(BaseCommand):
                     "declare_signature", batch=batch.batch_key,
                     question=question.pk,
                     source_file=str(plan["signature_file"]),
-                    source_sha256=manifest["starter_sha256"],
+                    manifest=str(plan["signature_file"].parent
+                                 / reseed_generation.manifest_filename(
+                                     question.pk)),
                     language=reseed_generation.GENERATED_LANGUAGE,
                     expect_digest=pre_image.live_digest(
                         Question.objects.using(alias).get(pk=question.pk)),

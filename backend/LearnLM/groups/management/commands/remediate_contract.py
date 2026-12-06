@@ -120,6 +120,8 @@ class Command(BaseCommand):
             raise ops.GateFailure(f"no such question: {options['question']}")
 
         record = pre_image.require_pre_image(batch, question)
+        pre_image.require_content_writable(
+            question, RemediationAction.CLASS_CONTRACT_REPAIR)
 
         before_state = pre_image.question_state(question)
         stored = before_state[REPAIRABLE_FIELD]

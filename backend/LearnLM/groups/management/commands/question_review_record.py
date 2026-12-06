@@ -116,6 +116,7 @@ class Command(BaseCommand):
             # broken artifact is, by contrast, exactly what should be written.
             problems.extend(evidence.quality_run_problems(run, question,
                                                           reference))
+            problems.extend(evidence.campaign_problems(run, using=alias))
             problems.extend(artifact.blockers)
             quarantine = content_quarantine.blocker_for(question.pk)
             if quarantine is not None:

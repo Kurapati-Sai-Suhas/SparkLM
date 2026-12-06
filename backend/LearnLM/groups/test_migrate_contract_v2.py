@@ -859,3 +859,22 @@ def test_eligibility_passes_the_real_question_id_to_the_classifier():
     # silently disappears.
     _, refusals = contract_migration.eligibility(98, _state())
     assert any("QUARANTINED" in r for r in refusals)
+
+
+# ═════════════════════════════════════════════════════════════
+# QP-G88 — writer protection (GR-108: trusted content is not edited)
+# ═════════════════════════════════════════════════════════════
+
+from groups.conftest import make_verified  # noqa: E402
+
+
+@pytest.mark.django_db
+def test_qpg88_a_verified_question_is_not_migrated(q100, control, operator):
+    """Trusted when the batch froze (so the freeze check passes): refused at
+    plan time, before the migration is even rendered."""
+    make_verified(q100)
+    freeze(operator, q100, control, key="m14-verified")
+    before = world(100)
+    with pytest.raises(CommandError, match=r"ORACLE_VERIFIED.*demote"):
+        migrate(operator, batch="m14-verified")
+    assert world(100) == before

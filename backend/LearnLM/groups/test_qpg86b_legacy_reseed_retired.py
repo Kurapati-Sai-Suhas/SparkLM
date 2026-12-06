@@ -1028,15 +1028,21 @@ def test_the_suite_step_refuses_the_real_placeholder_until_the_signature_is_decl
         _expand(batch, question, staff, tmp_path, "5\n", "5")
     assert "[java]" not in str(before.value)
 
-    statement = tmp_path / "statement.html"
-    statement.write_text(REAL_STATEMENT, encoding="utf-8")
+    # Since QP-G88 (F-03) both writers apply only a manifest-bound artifact.
+    from groups.conftest import write_slice
+    directory = pathlib.Path(write_slice(
+        tmp_path / "artifact", question, REAL_STATEMENT, DECLARED_PYTHON,
+        batch=batch))
+    manifest = str(directory / f"{question.pk}.manifest.json")
+    statement = directory / f"{question.pk}.statement.html"
     call_command("reseed_statement", "--content-file", str(statement),
+                 "--manifest", manifest,
                  "--expect-digest", pre_image.live_digest(question), *common,
                  stdout=StringIO())
     question.refresh_from_db()
-    starter = tmp_path / "starter.py"
-    starter.write_text(DECLARED_PYTHON, encoding="utf-8")
+    starter = directory / f"{question.pk}.starter.py"
     call_command("declare_signature", "--source-file", str(starter),
+                 "--manifest", manifest,
                  "--expect-digest", pre_image.live_digest(question), *common,
                  stdout=StringIO())
     question.refresh_from_db()

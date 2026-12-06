@@ -400,3 +400,29 @@ def test_the_remediation_role_is_accepted(monkeypatch):
                         lambda alias: ("neondb", "learnlm_remediate_rw", "PG 17"))
     assert ops.gate_writing_role(
         "default", allowed=ops.ALLOWED_REMEDIATION_ROLES) == "learnlm_remediate_rw"
+
+
+
+# ═════════════════════════════════════════════════════════════
+# QP-G88 — writer protection (GR-108 trusted content, GR-98 LLM-tagged cases)
+# ═════════════════════════════════════════════════════════════
+
+from groups.conftest import make_verified  # noqa: E402
+
+#: The refusal every reviewed writer gives for a trusted question.
+TRUSTED_REFUSAL = r"ORACLE_VERIFIED.*demote"
+#: The refusal for a suite that would store an LLM-proposed case.
+TAINT_REFUSAL = r"llm_unverified"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("mode", [(), ("--apply", "--confirm")],
+                         ids=["dry-run", "apply"])
+def test_qpg88_a_verified_question_is_not_restated(frozen_batch, question,
+                                                   operator, statement_file,
+                                                   mode):
+    make_verified(question)
+    with pytest.raises(CommandError, match=TRUSTED_REFUSAL):
+        repair(statement_file, operator, mode)
+    question.refresh_from_db()
+    assert question.content == ORIGINAL

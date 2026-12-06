@@ -1,0 +1,152 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "sparklm/historical-content-census/v1",
+  "title": "SparkLM GR-97 historical content census evidence (QP-G88)",
+  "description": "One row per question. Read-only evidence: nothing in it certifies any question or language. Produced by `manage.py historical_content_census`; never run against production without the owner's separate authorization.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "generated_at",
+    "target",
+    "read_only",
+    "summary",
+    "questions"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "historical-content-census/v1"
+    },
+    "generated_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "target": {
+      "type": "object",
+      "required": [
+        "database",
+        "role",
+        "is_production"
+      ],
+      "properties": {
+        "database": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string"
+        },
+        "is_production": {
+          "type": "boolean"
+        }
+      }
+    },
+    "read_only": {
+      "const": true
+    },
+    "summary": {
+      "type": "object",
+      "required": [
+        "questions",
+        "by_suite_origin"
+      ]
+    },
+    "questions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "question_id",
+          "title",
+          "status",
+          "trust_state",
+          "verified_language",
+          "servable",
+          "placeholder",
+          "execution_contract_version",
+          "case_count",
+          "llm_unverified_cases",
+          "untagged_cases",
+          "oracle_backed_cases",
+          "suite_origin",
+          "canonical_reference_language",
+          "approvals",
+          "bound_approvals",
+          "remediation_actions",
+          "statement_has_examples",
+          "starter_languages"
+        ],
+        "properties": {
+          "question_id": {
+            "type": "integer"
+          },
+          "title": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "trust_state": {
+            "type": "string"
+          },
+          "verified_language": {
+            "type": "string"
+          },
+          "servable": {
+            "type": "boolean"
+          },
+          "placeholder": {
+            "type": "boolean"
+          },
+          "execution_contract_version": {
+            "type": "string"
+          },
+          "case_count": {
+            "type": "integer"
+          },
+          "llm_unverified_cases": {
+            "type": "integer"
+          },
+          "untagged_cases": {
+            "type": "integer"
+          },
+          "oracle_backed_cases": {
+            "type": "integer"
+          },
+          "suite_origin": {
+            "type": "string",
+            "enum": [
+              "EMPTY",
+              "LLM_UNVERIFIED",
+              "ORACLE_BACKED",
+              "PARTLY_ORACLE_BACKED",
+              "ORIGIN_UNKNOWN"
+            ]
+          },
+          "canonical_reference_language": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "approvals": {
+            "type": "integer"
+          },
+          "bound_approvals": {
+            "type": "integer"
+          },
+          "remediation_actions": {
+            "type": "integer"
+          },
+          "statement_has_examples": {
+            "type": "boolean"
+          },
+          "starter_languages": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    }
+  }
+}

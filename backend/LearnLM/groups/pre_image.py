@@ -39,6 +39,7 @@ not reversible. See `ROLLBACK_SCOPE`.
 """
 
 from django.core.exceptions import ValidationError
+from django.core.management.base import CommandError
 from django.db import DEFAULT_DB_ALIAS, transaction
 from django.utils import timezone
 
@@ -98,6 +99,101 @@ class CaptureIncomplete(PreImageError):
 
 class DigestMismatch(PreImageError):
     """Stored bytes do not match their recorded digest, or live state moved."""
+
+
+class ContentWriteRefused(PreImageError, CommandError):
+    """
+    A reviewed writer was about to change content it may not (QP-G88).
+
+    Also a `CommandError`, so `manage.py` prints the sentence rather than a
+    traceback, and so every existing "the command refused" test sees it.
+    """
+
+
+# ── What a reviewed writer may not do (QP-G88, GR-108 and GR-98) ────────────
+#
+# Every reviewed writer records its `RemediationAction` through
+# `record_action`, INSIDE the transaction that wrote the question and after
+# the row lock. That makes it the one place where a rule binds every writer at
+# once: raising here rolls the write back, whichever command made it. Each
+# writer also calls `require_content_writable` in its plan, so a dry run
+# refuses for the same reason the write would.
+
+#: The tag the retired legacy generator put on every case it proposed. The
+#: same literal `reseed_questions.SOURCE_LLM_UNVERIFIED` has always used; a
+#: test pins the two together.
+SOURCE_LLM_UNVERIFIED_TAG = "llm_unverified"
+
+#: Actions that do NOT change graded content. A trusted question may still be
+#: demoted, moved between statuses, rolled back to a captured state, or
+#: reviewed.
+NON_CONTENT_CLASSES = frozenset({
+    RemediationAction.CLASS_TRUST_DEMOTION,
+    RemediationAction.CLASS_STATUS_TRANSITION,
+    RemediationAction.CLASS_ROLLBACK,
+    RemediationAction.CLASS_MANUAL_REVIEW,
+})
+
+#: Everything else changes what a learner is graded against.
+GRADED_CONTENT_CLASSES = frozenset(
+    value for value, _label in RemediationAction.CLASS_CHOICES
+) - NON_CONTENT_CLASSES
+
+#: Actions whose write lands in `hidden_test_cases`.
+SUITE_WRITE_CLASSES = frozenset({
+    RemediationAction.CLASS_HIDDEN_TEST_REPAIR,
+    RemediationAction.CLASS_EXPECTED_OUTPUT_REPAIR,
+    RemediationAction.CLASS_INPUT_REPAIR,
+    RemediationAction.CLASS_SUITE_EXPANSION,
+    RemediationAction.CLASS_COMPLETE_REBUILD,
+})
+
+
+def content_write_problems(question, action_class, suite=None):
+    """
+    Why `action_class` may not be applied to `question` — [] if it may.
+
+    1. GR-108. An ORACLE_VERIFIED question's graded content may not change
+       while it stays trusted: its approval, Oracle evidence and quality run
+       describe the content as it was, and the learner model keeps learning
+       from verdicts against content nobody verified. The documented order is
+       demote, repair, re-verify, promote. (The D-core branch enforces the same
+       rule with a database trigger, audit F1; this line has no such trigger.)
+    2. GR-98. A suite write may not store a case tagged `llm_unverified`: an
+       LLM-proposed answer is not grading truth. `remediate_hidden_tests` is
+       how a reviewed replacement clears the tag.
+
+    `suite` is the suite the write WILL store (the plan), or None to check the
+    question's own (what landed).
+    """
+    problems = []
+    if (action_class in GRADED_CONTENT_CLASSES
+            and question.trust_state == Question.TRUST_ORACLE_VERIFIED):
+        problems.append(
+            f"question {question.pk} is ORACLE_VERIFIED: its graded content "
+            f"cannot change while it is trusted. Demote it first "
+            f"(question_demote), then repair, re-verify and promote again.")
+    if action_class in SUITE_WRITE_CLASSES:
+        cases = suite if suite is not None else question.hidden_test_cases
+        tagged = [index for index, case in enumerate(cases or [], start=1)
+                  if isinstance(case, dict)
+                  and case.get("source") == SOURCE_LLM_UNVERIFIED_TAG]
+        if tagged:
+            problems.append(
+                f"the suite would store {len(tagged)} case(s) tagged "
+                f"{SOURCE_LLM_UNVERIFIED_TAG!r} (case(s) "
+                f"{', '.join(map(str, tagged))}): an LLM-proposed answer is "
+                f"not grading truth. Replace them through a reviewed "
+                f"remediate_hidden_tests repair first.")
+    return problems
+
+
+def require_content_writable(question, action_class, suite=None):
+    """`content_write_problems`, raised. Called by every reviewed writer."""
+    problems = content_write_problems(question, action_class, suite)
+    if problems:
+        raise ContentWriteRefused("refusing this write:\n  - "
+                                  + "\n  - ".join(problems))
 
 
 # ── Digesting ───────────────────────────────────────────────────────────────
@@ -328,6 +424,9 @@ def record_action(batch, question, action_class, actor, detail=""):
 def _record_action(batch, question, action_class, actor, detail, using):
     pre_image = require_pre_image(batch, question)
     question.refresh_from_db(using=using)
+    # The choke point (QP-G88): checked against what LANDED, inside the
+    # writer's own transaction, so a refusal here undoes the write itself.
+    require_content_writable(question, action_class)
     return RemediationAction.objects.using(using).create(
         batch=batch,
         question=question,

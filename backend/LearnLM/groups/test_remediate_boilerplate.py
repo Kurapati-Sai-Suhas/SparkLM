@@ -944,3 +944,21 @@ def test_the_parameter_rule_gained_no_new_authority():
 
     assert "language_readiness" not in source
     assert "returns" not in source
+
+
+# ═════════════════════════════════════════════════════════════
+# QP-G88 — writer protection (GR-108: trusted content is not edited)
+# ═════════════════════════════════════════════════════════════
+
+from groups.conftest import make_verified  # noqa: E402
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("mode", [(), APPLY], ids=["dry-run", "apply"])
+def test_qpg88_a_verified_question_gets_no_new_starter(
+        frozen_batch, question, operator, tmp_path, mode):
+    make_verified(question)
+    with pytest.raises(CommandError, match=r"ORACLE_VERIFIED.*demote"):
+        repair(source_file(tmp_path, APPROVED), operator, extra=mode)
+    question.refresh_from_db()
+    assert question.boilerplate_code["python"] == CURRENT

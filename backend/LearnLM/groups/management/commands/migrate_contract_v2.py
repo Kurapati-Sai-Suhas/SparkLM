@@ -258,6 +258,8 @@ class Command(BaseCommand):
         stale = contract_migration.staleness(record, question)
         if stale:
             raise ops.GateFailure(stale[0])
+        pre_image.require_content_writable(
+            question, RemediationAction.CLASS_CONTRACT_MIGRATION)
         return record
 
     # ── the write ─────────────────────────────────────────────────────

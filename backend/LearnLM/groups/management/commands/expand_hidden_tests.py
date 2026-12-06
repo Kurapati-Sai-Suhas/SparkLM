@@ -144,6 +144,8 @@ class Command(BaseCommand):
 
         proposed = self._derive(current, labels, additions)
         self._check_invariants(current, proposed, len(additions))
+        pre_image.require_content_writable(
+            question, RemediationAction.CLASS_SUITE_EXPANSION, proposed)
         self._check_executable(question, proposed, len(current))
 
         projected = pre_image.state_digest(
@@ -177,11 +179,17 @@ class Command(BaseCommand):
         with transaction.atomic(using=alias):
             locked = (Question.objects.using(alias)
                       .select_for_update().get(pk=question.pk))
-            # Re-proved under the lock: a signature or contract that moved
-            # between the plan and the write must not receive these cases.
-            self._require_declared(
-                locked, batch, pre_image.require_pre_image(batch, locked),
-                alias)
+            # Re-proved under the lock (QP-G88, review findings F-08/F-09):
+            # the WHOLE state must still be the one the plan was computed
+            # from. Re-running the authoring guard here, as QP-G87 did, added
+            # nothing — every input it reads from the question is in this
+            # state, and the audit entries it reads are only recorded with a
+            # write that moves it — while a suite written by someone else
+            # between the plan and the lock was silently overwritten.
+            if pre_image.question_state(locked) != before_state:
+                raise ops.GateFailure(
+                    "the question changed between the plan and the lock; the "
+                    "expansion has been abandoned and nothing was written")
             setattr(locked, REPAIRABLE_FIELD, proposed)
             locked.save(using=alias, update_fields=[REPAIRABLE_FIELD])
 

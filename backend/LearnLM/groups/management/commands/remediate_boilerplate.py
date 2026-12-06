@@ -147,6 +147,8 @@ class Command(BaseCommand):
             raise ops.GateFailure(f"no such question: {options['question']}")
 
         record = pre_image.require_pre_image(batch, question)
+        pre_image.require_content_writable(
+            question, RemediationAction.CLASS_BOILERPLATE_REPAIR)
 
         before_state = pre_image.question_state(question)
         before_digest = pre_image.live_digest(question)

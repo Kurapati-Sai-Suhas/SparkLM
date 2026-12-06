@@ -56,11 +56,16 @@ class Command(BaseCommand):
         question = trust.resolve_question(options["question"], alias)
         reference = trust.resolve_reference(question)
         run = trust.load_quality_run(options["quality_run"], alias)
-        run_problems = evidence.quality_run_problems(run, question, reference)
+        run_problems = (evidence.quality_run_problems(run, question, reference)
+                        + evidence.campaign_problems(run, using=alias))
         quality = evidence.outcome_of(
             run if run is not None and run.question_id == question.pk
             else None)
         artifact = trust.build(question, reference, quality, using=alias)
+        # Rejections already on record for THIS artifact, shown before anyone
+        # records another review of it (QP-G88, review finding F-02).
+        run_problems += evidence.rejection_problems(
+            question, artifact.digest(), using=alias)
 
         trust.render_artifact(self, question, reference, artifact,
                               show_source=options["show_source"])
@@ -76,6 +81,16 @@ class Command(BaseCommand):
             write(f"  measured            {run.case_count} case(s), "
                   f"contract {run.execution_contract_version!r}, "
                   f"reference #{run.reference_id}")
+        # What was measured, mutant by mutant, with every exclusion's
+        # recorded reason: a reviewer accepts THESE, not two rates
+        # (QP-G88, review finding F-01).
+        for row in (run.mutant_results if run is not None else []) or []:
+            if isinstance(row, dict):
+                write(f"    [tier {row.get('tier')}] "
+                      f"{str(row.get('identifier')):<28} "
+                      f"{row.get('outcome')}"
+                      + (f"  — {row.get('detail')}" if row.get('detail')
+                         else ""))
         for problem in run_problems:
             write(self.style.ERROR(f"  • {problem}"))
         if not run_problems:

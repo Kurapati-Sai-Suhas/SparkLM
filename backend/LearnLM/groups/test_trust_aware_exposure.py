@@ -575,12 +575,30 @@ def test_trust_summary_shape_is_unchanged(learner, topic):
     assert summary["servable"] is True
 
 
+def edit_trusted(question, **fields):
+    """
+    Change a TRUSTED fixture question's graded content the only way the
+    database allows (D-core audit F1): demote, edit, re-promote. The test
+    plants data; it is not about trust.
+    """
+    from groups.models import Question as _Question
+
+    trust = (question.trust_state, question.verified_language)
+    _Question.objects.filter(pk=question.pk).update(
+        trust_state=_Question.TRUST_UNVERIFIED, verified_language=None)
+    _Question.objects.filter(pk=question.pk).update(**fields)
+    _Question.objects.filter(pk=question.pk).update(
+        trust_state=trust[0], verified_language=trust[1])
+    question.refresh_from_db()
+    return question
+
+
 @pytest.mark.django_db
 def test_trust_summary_exposes_no_grading_truth(learner, topic):
-    question = make_question(topic, 8300, difficulty=1300.0, verified=True)
-    question.hidden_test_cases = [
-        {"stdin": "SENTINEL-IN", "expected_output": "SENTINEL-OUT"}]
-    question.save(update_fields=["hidden_test_cases"])
+    question = edit_trusted(
+        make_question(topic, 8300, difficulty=1300.0, verified=True),
+        hidden_test_cases=[
+            {"stdin": "SENTINEL-IN", "expected_output": "SENTINEL-OUT"}])
 
     assert "SENTINEL" not in str(question.trust_summary())
 

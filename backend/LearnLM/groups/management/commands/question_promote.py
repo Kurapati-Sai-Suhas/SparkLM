@@ -47,6 +47,17 @@ from groups.management.commands import _preimage_ops as ops
 from groups.management.commands import _question_trust as trust
 from groups.models import Question, QuestionApproval
 
+#: Statuses promotion refuses besides DRAFT (QP-G89, Agent D), and why.
+UNPROMOTABLE_STATUSES = {
+    Question.STATUS_RETIRED: (
+        "A retired question is withdrawn for good (D-core Phase 0): it is "
+        "never served again and must never be trusted again."),
+    Question.STATUS_BLOCKED: (
+        "A blocked question is held back from trust: the only transition "
+        "out of BLOCKED is to RETIRED (Question.STATUS_TRANSITIONS), so it "
+        "is never promoted."),
+}
+
 
 class Command(BaseCommand):
     help = ("Set trust_state=ORACLE_VERIFIED for a question whose approved "
@@ -177,6 +188,13 @@ class Command(BaseCommand):
             blocked.append(
                 f"question {question.pk} is DRAFT. A draft cannot hold a "
                 f"proven answer key; advance its status first.")
+        # RETIRED is final (D-core Phase 0) and BLOCKED can only become
+        # RETIRED: neither may be trusted, and RETIRED must never come back
+        # (QP-G89, Agent D). Re-checked under the lock below.
+        elif question.status in UNPROMOTABLE_STATUSES:
+            blocked.append(
+                f"question {question.pk} is {question.status}. "
+                f"{UNPROMOTABLE_STATUSES[question.status]}")
 
         # 8 + 9. The evidence the approval names, re-validated (QP-G87).
         run, run_blockers = evidence.approval_evidence_problems(
@@ -231,6 +249,10 @@ class Command(BaseCommand):
                 raise CommandError(
                     f"question {locked.pk} is DRAFT under lock; nothing "
                     f"written.")
+            if locked.status in UNPROMOTABLE_STATUSES:
+                raise CommandError(
+                    f"question {locked.pk} is {locked.status} under lock; "
+                    f"another writer moved it. Nothing written.")
 
             locked_reference = trust.resolve_reference(locked)
             confirmed = trust.build(locked, locked_reference, quality,

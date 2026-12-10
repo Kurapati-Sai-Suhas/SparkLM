@@ -39,6 +39,8 @@ import hashlib
 import json
 import re
 
+from groups import execution_status
+
 EVIDENCE_CLASS = "EARLY_EXAMPLE_CHECK"
 
 #: Deliberately NOT any value the lifecycle understands. A developer who tries
@@ -310,12 +312,15 @@ def check_example(question, reference, arguments, claimed_output, runner, *,
     record["status_id"] = verdict.get("status_id")
     record["stderr"] = (verdict.get("stderr") or "")[:400]
 
-    if "error" in verdict:
+    # A provider fault says nothing about the reference (D-core Phase 0); it
+    # used to be filed as the reference's runtime error.
+    run = execution_status.classify_judge0(verdict)
+    if not run.attributable:
         record["verdict"] = EXAMPLE_UNRESOLVED
-        record["detail"] = f"execution unavailable: {verdict['error']}"
+        record["detail"] = f"execution unavailable: {run.describe()}"
         return record
 
-    if verdict.get("status_id") != 3:            # 3 = Accepted, per Judge0
+    if not run.ran_to_completion:
         record["verdict"] = EXAMPLE_RUNTIME_ERROR
         record["detail"] = (
             f"the reference did not run cleanly: "

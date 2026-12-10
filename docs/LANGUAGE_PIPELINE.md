@@ -261,9 +261,10 @@ What that does and does not establish:
   were UNKNOWN are now decided. The question payload's `languages.ready`
   list can lose a Java or JavaScript entry that QP-L1 proves `NOT_READY`.
   That field is reported, never enforced, and the SPA does not read it. The
-  `question_readiness` census, `v2_migration_worklist` and
-  `reseed_questions`' template check read the same verdicts, so their
-  Java/JavaScript output changes too. None of them is a serving path.
+  `question_readiness` census and `v2_migration_worklist` read the same
+  verdicts, so their Java/JavaScript output changes too. None of them is a
+  serving path. (`reseed_questions`, whose template check also read them,
+  was deleted by D-core and is gone since QP-G89.)
 - **An unknown contract version is not a named state (GR-94).** A row
   declaring a version no harness knows makes every readiness engine raise.
   That includes the release candidate's own. The census counts such a row

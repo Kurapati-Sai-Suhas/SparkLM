@@ -607,6 +607,24 @@ def test_the_report_states_that_it_wrote_nothing(learner, topic):
     assert text.encode("utf-8").decode("utf-8") == text     # cp1252-safe
 
 
+def edit_trusted(question, **fields):
+    """
+    Change a TRUSTED fixture question's graded content the only way the
+    database allows (D-core audit F1): demote, edit, re-promote. The test
+    plants data; it is not about trust.
+    """
+    from groups.models import Question as _Question
+
+    trust = (question.trust_state, question.verified_language)
+    _Question.objects.filter(pk=question.pk).update(
+        trust_state=_Question.TRUST_UNVERIFIED, verified_language=None)
+    _Question.objects.filter(pk=question.pk).update(**fields)
+    _Question.objects.filter(pk=question.pk).update(
+        trust_state=trust[0], verified_language=trust[1])
+    question.refresh_from_db()
+    return question
+
+
 @pytest.mark.django_db
 def test_no_hidden_grading_truth_reaches_the_output(learner, topic):
     """
@@ -614,10 +632,9 @@ def test_no_hidden_grading_truth_reaches_the_output(learner, topic):
     """
     from io import StringIO
 
-    question = make_question(topic, 7210, verified=True)
-    question.hidden_test_cases = [
-        {"stdin": "SENTINEL-INPUT", "expected_output": "SENTINEL-ANSWER"}]
-    question.save(update_fields=["hidden_test_cases"])
+    edit_trusted(
+        make_question(topic, 7210, verified=True), hidden_test_cases=[
+            {"stdin": "SENTINEL-INPUT", "expected_output": "SENTINEL-ANSWER"}])
 
     buffer = StringIO()
     call_command("routing_data_readiness", "--contract", stdout=buffer)

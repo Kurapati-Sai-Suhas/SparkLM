@@ -1,5 +1,6 @@
 """
-Production cannot execute a destructive reseed (M2 P2.5, Phase 4).
+Production cannot execute a destructive reseed (M2 P2.5, Phase 4; D-core
+Phase 0).
 
 `seed_data` ran `Question.objects.all().delete()` with no flag, no
 confirmation and no environment check. `CodeSubmission.question` and
@@ -132,12 +133,18 @@ def test_the_refusal_explains_the_cascade(monkeypatch):
 
 
 # ─────────────────────────────────────────────────────────────
-# The commands themselves
+# The destructive commands no longer exist (D-core Phase 0)
 # ─────────────────────────────────────────────────────────────
+#
+# This module used to prove that `seed_data` and `cleanup_question_bank`
+# REFUSED in production. D-core Phase 0 deleted both — and every other
+# ungated question writer — so the guarantee is stronger than a refusal: the
+# command cannot be found. What remains to prove is that the cascade those
+# guards existed to prevent cannot happen by any other route either.
 
 @pytest.fixture
 def learner_history(db):
-    """A question with a real submission attached — what the cascade eats."""
+    """A question with a real submission attached — what the cascade ate."""
     portal = CodingPortal.objects.create(name="Guard Portal")
     topic, _ = Topic.objects.get_or_create(
         name="GuardTopic", defaults={"structure_type": "flat", "portal": portal}
@@ -157,95 +164,37 @@ def learner_history(db):
     return question
 
 
-def test_seed_data_refuses_in_production(monkeypatch, learner_history):
-    monkeypatch.setenv(environment.ENV_VAR, "production")
-
-    with pytest.raises(CommandError, match="REFUSED"):
-        call_command("seed_data", "--wipe-all-questions")
-
-    assert Question.objects.count() == 1, "questions were deleted in production"
-    assert CodeSubmission.objects.count() == 1, "learner history was deleted"
-
-
-def test_seed_data_refuses_with_no_environment_set(monkeypatch, learner_history):
-    """The realistic accident: a scheduled job that never sets SPARKLM_ENV."""
-    monkeypatch.delenv(environment.ENV_VAR, raising=False)
-
-    with pytest.raises(CommandError, match="REFUSED"):
-        call_command("seed_data", "--wipe-all-questions")
-
-    assert CodeSubmission.objects.count() == 1
+@pytest.mark.parametrize("command", [
+    "seed_data", "cleanup_question_bank", "reseed_questions", "seed_problems",
+    "seed_leetcode", "bulk_seed", "restore_questions", "backfill_boilerplate",
+])
+def test_the_destructive_commands_cannot_be_run(command):
+    with pytest.raises(CommandError, match="Unknown command"):
+        call_command(command)
 
 
-def test_seed_data_refuses_without_the_flag_even_in_development(
-    monkeypatch, learner_history
-):
-    monkeypatch.setenv(environment.ENV_VAR, "development")
-
-    with pytest.raises(CommandError, match="not acknowledged"):
-        call_command("seed_data")
-
-    assert Question.objects.count() == 1
-
-
-def test_cleanup_question_bank_dry_run_needs_no_environment(
-    monkeypatch, learner_history
-):
+def test_deleting_questions_is_refused_and_learner_history_survives(
+        learner_history):
     """
-    A dry run deletes nothing, so gating it would be noise. It must keep
-    working in production — that is how an operator inspects the damage
-    before deciding.
+    The premise this module was built on — "deleting questions destroys
+    learner history" — revisited deliberately, as its docstring asked. It is
+    no longer true: the delete is refused, so nothing cascades.
     """
-    monkeypatch.setenv(environment.ENV_VAR, "production")
+    from groups.models import QuestionDeletionRefused
 
-    call_command("cleanup_question_bank")
-
-    assert Question.objects.count() == 1
-
-
-def test_cleanup_question_bank_apply_refuses_in_production(
-    monkeypatch, learner_history
-):
-    monkeypatch.setenv(environment.ENV_VAR, "production")
-
-    with pytest.raises(CommandError, match="REFUSED"):
-        call_command("cleanup_question_bank", "--apply")
+    with pytest.raises(QuestionDeletionRefused):
+        Question.objects.all().delete()
 
     assert Question.objects.count() == 1
     assert CodeSubmission.objects.count() == 1
 
 
-# ─────────────────────────────────────────────────────────────
-# The cascade this guard exists to prevent
-# ─────────────────────────────────────────────────────────────
+def test_deleting_a_topic_with_questions_is_refused(learner_history):
+    """`cleanup_question_bank` deleted TOPICS and let the cascade do the rest."""
+    from django.db.models import ProtectedError
 
-def test_deleting_questions_really_does_destroy_learner_history(learner_history):
-    """
-    Proves the premise with rows rather than by reading the model. If this
-    ever stops being true — say `question` becomes SET_NULL — the guard's
-    justification changes and this test should be revisited deliberately
-    rather than silently.
-    """
+    with pytest.raises(ProtectedError):
+        learner_history.topic.delete()
+
+    assert Question.objects.count() == 1
     assert CodeSubmission.objects.count() == 1
-
-    Question.objects.all().delete()
-
-    assert CodeSubmission.objects.count() == 0, (
-        "submissions survived — the CASCADE assumption behind the guard changed"
-    )
-
-
-def test_no_seed_command_deletes_users_or_groups(monkeypatch, learner_history):
-    """
-    Scope check on the blast radius. Even the permitted destructive path is
-    only allowed to touch the question bank; users, groups and their content
-    are never in scope for a reseed.
-    """
-    monkeypatch.setenv(environment.ENV_VAR, "development")
-    users_before = User.objects.count()
-    assert users_before >= 1
-
-    with pytest.raises(CommandError):
-        call_command("seed_data")
-
-    assert User.objects.count() == users_before

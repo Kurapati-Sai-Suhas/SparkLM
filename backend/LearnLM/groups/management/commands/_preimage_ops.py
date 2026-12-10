@@ -379,6 +379,12 @@ STATUS_TRANSITION_FORBIDDEN = (
     ("groups_questionreview", None, "UPDATE"),
     ("groups_questionreview", None, "DELETE"),
     ("groups_questionreview", None, "TRUNCATE"),
+    # D-core's educational review (QP-G89, Agent D): no technical role
+    # records an educational judgement.
+    ("groups_educationalreview", None, "INSERT"),
+    ("groups_educationalreview", None, "UPDATE"),
+    ("groups_educationalreview", None, "DELETE"),
+    ("groups_educationalreview", None, "TRUNCATE"),
 )
 
 #: The COMPLETE production grant list for `learnlm_status_rw` (M2 P2.7h-8).
@@ -643,6 +649,12 @@ APPROVAL_FORBIDDEN = (
     ("groups_questionreview", None, "UPDATE"),
     ("groups_questionreview", None, "DELETE"),
     ("groups_questionreview", None, "TRUNCATE"),
+    # D-core's educational review (QP-G89, Agent D): no technical role
+    # records an educational judgement.
+    ("groups_educationalreview", None, "INSERT"),
+    ("groups_educationalreview", None, "UPDATE"),
+    ("groups_educationalreview", None, "DELETE"),
+    ("groups_educationalreview", None, "TRUNCATE"),
 )
 
 #: What `quality_gate --record` must NOT be able to do: everything the oracle
@@ -714,6 +726,12 @@ PROMOTION_FORBIDDEN = (
     ("groups_questionreview", None, "UPDATE"),
     ("groups_questionreview", None, "DELETE"),
     ("groups_questionreview", None, "TRUNCATE"),
+    # D-core's educational review (QP-G89, Agent D): no technical role
+    # records an educational judgement.
+    ("groups_educationalreview", None, "INSERT"),
+    ("groups_educationalreview", None, "UPDATE"),
+    ("groups_educationalreview", None, "DELETE"),
+    ("groups_educationalreview", None, "TRUNCATE"),
 )
 
 #: The COMPLETE production grant list for `learnlm_promote_rw` (M2 P2.7h-7).

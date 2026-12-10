@@ -1,0 +1,192 @@
+{
+  "host": "judge0-ce.p.rapidapi.com",
+  "identities": [
+    {
+      "assurance": "MONITORED",
+      "compile_cmd": "",
+      "compiler_options": "",
+      "config_digest": "d9d7d471458e67b1aedbb438568b19fe293c78443e9111df36cac6e5c3fa8e2d",
+      "expected_runtime": "Python (3.11.2)",
+      "identity_digest": "b3ed9eca064bb215e6d57ca83a7d55f5d74e9addf06543d90062b7ccb20434ca",
+      "image_digest": "",
+      "language_id": 92,
+      "language_key": "python",
+      "limits": {
+        "cpu_time_limit": {
+          "source": "EXPLICIT",
+          "value": 5.0
+        },
+        "memory_limit": {
+          "source": "EXPLICIT",
+          "value": 256000
+        },
+        "stack_limit": {
+          "source": "PROVIDER_DEFAULT",
+          "value": 64000
+        },
+        "wall_time_limit": {
+          "source": "PROVIDER_DEFAULT",
+          "value": 10.0
+        }
+      },
+      "policy_match": true,
+      "provider": "judge0-rapidapi",
+      "provider_host": "judge0-ce.p.rapidapi.com",
+      "provider_version": "1.14.0",
+      "run_cmd": "source /usr/local/bin/conda_init && conda activate python3.11.2 && python3 script.py",
+      "runtime_name": "Python (3.11.2)",
+      "schema_version": 1
+    },
+    {
+      "assurance": "MONITORED",
+      "compile_cmd": "/usr/local/openjdk13/bin/javac %s Main.java",
+      "compiler_options": "",
+      "config_digest": "d9d7d471458e67b1aedbb438568b19fe293c78443e9111df36cac6e5c3fa8e2d",
+      "expected_runtime": "Java (OpenJDK 13.0.1)",
+      "identity_digest": "9c5b423063721cc0323da7b1ed556eb64423d3acee7e5bd28e36f606a1d78ebb",
+      "image_digest": "",
+      "language_id": 62,
+      "language_key": "java",
+      "limits": {
+        "cpu_time_limit": {
+          "source": "EXPLICIT",
+          "value": 5.0
+        },
+        "memory_limit": {
+          "source": "EXPLICIT",
+          "value": 256000
+        },
+        "stack_limit": {
+          "source": "PROVIDER_DEFAULT",
+          "value": 64000
+        },
+        "wall_time_limit": {
+          "source": "PROVIDER_DEFAULT",
+          "value": 10.0
+        }
+      },
+      "policy_match": true,
+      "provider": "judge0-rapidapi",
+      "provider_host": "judge0-ce.p.rapidapi.com",
+      "provider_version": "1.14.0",
+      "run_cmd": "/usr/local/openjdk13/bin/java Main",
+      "runtime_name": "Java (OpenJDK 13.0.1)",
+      "schema_version": 1
+    },
+    {
+      "assurance": "MONITORED",
+      "compile_cmd": "/usr/local/gcc-9.2.0/bin/g++ %s main.cpp",
+      "compiler_options": "",
+      "config_digest": "d9d7d471458e67b1aedbb438568b19fe293c78443e9111df36cac6e5c3fa8e2d",
+      "expected_runtime": "C++ (GCC 9.2.0)",
+      "identity_digest": "464193ad148cf730bdf8d927e38b3b1fc91c520ddb1ca47f92b642f004d5005d",
+      "image_digest": "",
+      "language_id": 54,
+      "language_key": "cpp",
+      "limits": {
+        "cpu_time_limit": {
+          "source": "EXPLICIT",
+          "value": 5.0
+        },
+        "memory_limit": {
+          "source": "EXPLICIT",
+          "value": 256000
+        },
+        "stack_limit": {
+          "source": "PROVIDER_DEFAULT",
+          "value": 64000
+        },
+        "wall_time_limit": {
+          "source": "PROVIDER_DEFAULT",
+          "value": 10.0
+        }
+      },
+      "policy_match": true,
+      "provider": "judge0-rapidapi",
+      "provider_host": "judge0-ce.p.rapidapi.com",
+      "provider_version": "1.14.0",
+      "run_cmd": "LD_LIBRARY_PATH=/usr/local/gcc-9.2.0/lib64 ./a.out",
+      "runtime_name": "C++ (GCC 9.2.0)",
+      "schema_version": 1
+    },
+    {
+      "assurance": "MONITORED",
+      "compile_cmd": "/usr/local/gcc-9.2.0/bin/gcc %s main.c",
+      "compiler_options": "",
+      "config_digest": "d9d7d471458e67b1aedbb438568b19fe293c78443e9111df36cac6e5c3fa8e2d",
+      "expected_runtime": "C (GCC 9.2.0)",
+      "identity_digest": "d3b1c26d13a812c182a13cf4d4b4188b9038c7c9c0b58ac858c4e17c4f4aec5a",
+      "image_digest": "",
+      "language_id": 50,
+      "language_key": "c",
+      "limits": {
+        "cpu_time_limit": {
+          "source": "EXPLICIT",
+          "value": 5.0
+        },
+        "memory_limit": {
+          "source": "EXPLICIT",
+          "value": 256000
+        },
+        "stack_limit": {
+          "source": "PROVIDER_DEFAULT",
+          "value": 64000
+        },
+        "wall_time_limit": {
+          "source": "PROVIDER_DEFAULT",
+          "value": 10.0
+        }
+      },
+      "policy_match": true,
+      "provider": "judge0-rapidapi",
+      "provider_host": "judge0-ce.p.rapidapi.com",
+      "provider_version": "1.14.0",
+      "run_cmd": "./a.out",
+      "runtime_name": "C (GCC 9.2.0)",
+      "schema_version": 1
+    },
+    {
+      "assurance": "MONITORED",
+      "compile_cmd": "",
+      "compiler_options": "",
+      "config_digest": "d9d7d471458e67b1aedbb438568b19fe293c78443e9111df36cac6e5c3fa8e2d",
+      "expected_runtime": "JavaScript (Node.js 12.14.0)",
+      "identity_digest": "4fd77127e53416ec04b7f5d55baeaf6d6e25e090caeef3111cae3ad7d62de8bb",
+      "image_digest": "",
+      "language_id": 63,
+      "language_key": "javascript",
+      "limits": {
+        "cpu_time_limit": {
+          "source": "EXPLICIT",
+          "value": 5.0
+        },
+        "memory_limit": {
+          "source": "EXPLICIT",
+          "value": 256000
+        },
+        "stack_limit": {
+          "source": "PROVIDER_DEFAULT",
+          "value": 64000
+        },
+        "wall_time_limit": {
+          "source": "PROVIDER_DEFAULT",
+          "value": 10.0
+        }
+      },
+      "policy_match": true,
+      "provider": "judge0-rapidapi",
+      "provider_host": "judge0-ce.p.rapidapi.com",
+      "provider_version": "1.14.0",
+      "run_cmd": "/usr/local/node-12.14.0/bin/node script.js",
+      "runtime_name": "JavaScript (Node.js 12.14.0)",
+      "schema_version": 1
+    }
+  ],
+  "problems": [
+    "the provider reports enable_wait_result=false while the configured result mode is WAIT; whether it honours wait=true is unverified without a submission"
+  ],
+  "provider": "judge0-rapidapi",
+  "provider_enable_wait_result": false,
+  "provider_version": "1.14.0",
+  "result_mode": "wait"
+}

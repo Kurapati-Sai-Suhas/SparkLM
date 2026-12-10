@@ -1,8 +1,9 @@
-import os
 import base64
-import requests
+import dataclasses
 import logging
 import time
+
+import requests
 from datetime import timedelta
 
 from django.core.cache import cache
@@ -16,17 +17,18 @@ from django.utils import timezone
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
-from common import languages
+from common import execution_config, languages
 from common.throttling import ClientIPScopedRateThrottle
 from groups import (
-    deliverability, execution_contract, execution_status, grading_deadline,
-    judge0_diagnostics, language_readiness,
+    deliverability, execution_contract, execution_failures, execution_status,
+    grading_deadline, judge0_diagnostics, language_readiness,
+    submission_idempotency,
 )
 
 # Import Models
 from .models import (
     CodingPortal, Topic, Question, UserCodingProfile, CodeSubmission, UserBadge, Badge,
-    UserTopicMastery, AgenticCoachLog, RecommendationLog
+    UserTopicMastery, AgenticCoachLog, RecommendationLog, ExecutionFailure,
 )
 from .serializers import CodeSubmitSerializer, CodingPortalSerializer
 from .models import CodingPortal
@@ -59,12 +61,14 @@ logger = logging.getLogger(__name__)
 # sites and tests.
 LANGUAGE_IDS = languages.LANGUAGE_IDS
 
-# Host and base URL are config-driven; the host header MUST match the
-# RapidAPI product the key is registered for (settings.py previously
-# defaulted to judge0-extra-ce while this file hardcoded judge0-ce).
-JUDGE0_HOST = os.environ.get('JUDGE0_API_HOST', 'judge0-ce.p.rapidapi.com')
-JUDGE0_BASE = os.environ.get('JUDGE0_URL', f'https://{JUDGE0_HOST}')
-JUDGE0_KEY  = os.environ.get('JUDGE0_API_KEY')
+# Host, base URL and key come from `common.execution_config`, the ONE source
+# (D-core Phase 0). These module names are kept because the test isolation
+# plugin and its pin read them; they are a snapshot taken at import, exactly
+# as before, and `_run_on_judge0` builds its headers from the same config.
+_JUDGE0_CONFIG = execution_config.judge0_config()
+JUDGE0_HOST = _JUDGE0_CONFIG.host
+JUDGE0_BASE = _JUDGE0_CONFIG.base_url
+JUDGE0_KEY  = _JUDGE0_CONFIG.api_key
 
 # Learner-facing verdict text (M2 P2.5). Deliberately says nothing about WHICH
 # hidden case failed or what it expected — naming the case is itself a leak,
@@ -89,7 +93,21 @@ SUBMIT_VERDICT_MESSAGES = {
     "time_limit":    "Time Limit Exceeded: your solution was too slow on one or more hidden tests.",
     "compile_error": "Compilation Error: your code did not compile.",
     "runtime_error": "Runtime Error: your code crashed on one or more hidden tests.",
+    "memory_limit":  "Memory Limit Exceeded: your solution used too much memory on one or more hidden tests.",
 }
+
+
+def _provider_failure_response(exc):
+    """
+    The Submit 503 for a provider failure (D-core Phase 0 + GR-75, reconciled
+    in QP-G89). The generic text, plus two coarse fields a client can act on:
+    the outcome class and whether retrying can help. Never the provider's
+    text (D-core returned `exc.details`, which can name hosts, paths and
+    tokens — GR-75), and never which hidden case was running.
+    """
+    return Response({**GRADING_UNAVAILABLE_MESSAGE,
+                     "outcome": exc.outcome,
+                     "retryable": bool(exc.retryable)}, status=503)
 
 
 def _servable_questions():
@@ -112,8 +130,20 @@ def _servable_questions():
     deliverable = Question.objects.exclude(
         content__icontains=Question.PLACEHOLDER_MARKER
     ).exclude(hidden_test_cases=[]).exclude(hidden_test_cases__isnull=True)
+    # RETIRED (D-core Phase 0) is the replacement for deletion, so it must
+    # disappear from every serving path exactly as a deleted row would have.
+    # Every path derives from this one predicate.
+    deliverable = deliverable.exclude(status=Question.STATUS_RETIRED)
     return deliverable.exclude(
         pk__in=deliverability.undeliverable_ids(deliverable))
+
+
+def _as_int(value):
+    """`value` as an int, or None — for logging an id the client sent."""
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def _servable_question(problem_id):
@@ -355,6 +385,20 @@ def _topics_with_candidates(user, limit=SUGGESTED_TOPIC_LIMIT, now=None):
 
 
 def _run_on_judge0(source_code: str, language: str, stdin: str = "") -> dict:
+    """
+    Execute `source_code` once and return the provider's verdict dict.
+
+    Always `wait=false` plus token polling under the request's shared grading
+    deadline (U2a). QP-G89 kept this runner over D-core's
+    `execution_provider.Judge0Provider.execute`, whose default WAIT mode the
+    official host refuses (`400 wait not allowed`); `Judge0Provider` remains
+    for provider METADATA only (`runtime_identity`). From D-core it takes the
+    configuration (`common.execution_config`, the one reader of the
+    environment), the rule that the RapidAPI key goes only to a RapidAPI host,
+    and the provenance fields of each verdict (`token`, `result_mode`,
+    `missing_fields`). This name and signature stay because every test and
+    every caller injects or patches it.
+    """
     language_id = LANGUAGE_IDS.get(language.lower())
     if not language_id:
         return {"error": f"Unsupported language '{language}'. Use: {list(LANGUAGE_IDS.keys())}"}
@@ -374,12 +418,8 @@ def _run_on_judge0(source_code: str, language: str, stdin: str = "") -> dict:
     # A rejected submission becomes GradingUnavailable, so guessing here risks
     # a 503 on every submission.
     payload.update(execution_contract.judge0_resource_limits())
-    
-    headers = {
-        "Content-Type":    "application/json",
-        "X-RapidAPI-Key":  JUDGE0_KEY,
-        "X-RapidAPI-Host": JUDGE0_HOST,
-    }
+
+    headers = _request_headers()
 
     # Every call draws on the request's ONE shared deadline (U2a follow-up):
     # inside GradingService.grade this is the deadline of the whole suite;
@@ -472,10 +512,34 @@ def _decode_b64(val):
         return val
 
 
-def _decoded_verdict(data):
+def _request_headers():
+    """
+    Headers for one Judge0 call. The RapidAPI key goes ONLY to a RapidAPI host
+    (D-core rule, `Judge0Config.headers`); a self-hosted or misconfigured
+    `JUDGE0_URL` never receives it. Built from the module names tests patch,
+    at call time.
+    """
+    return dataclasses.replace(
+        _JUDGE0_CONFIG, host=JUDGE0_HOST, base_url=JUDGE0_BASE,
+        api_key=JUDGE0_KEY or "").headers()
+
+
+#: Fields of a submission body that hold program output. One missing from a
+#: terminal body means the provider cut it down: an Accepted run without its
+#: stdout must not be graded as an empty output (D-core audit P2).
+_OUTPUT_FIELDS = ("stdout", "stderr", "compile_output")
+
+#: Verdict keys that are provider bookkeeping, never shown by Run.
+_RUN_PRIVATE_FIELDS = frozenset({
+    "token", "result_mode", "missing_fields", "judge0_category",
+    "judge0_detail", "judge0_retryable",
+})
+
+
+def _decoded_verdict(data, token=None):
     """The verdict dict every caller reads, from one Judge0 submission body."""
     status = data.get("status") if isinstance(data.get("status"), dict) else {}
-    return {
+    verdict = {
         "status":         status.get("description", "Unknown"),
         "status_id":      status.get("id"),
         "stdout":         _decode_b64(data.get("stdout")),
@@ -483,7 +547,14 @@ def _decoded_verdict(data):
         "compile_output": _decode_b64(data.get("compile_output")),
         "time":           data.get("time"),
         "memory":         data.get("memory"),
+        # Provenance (D-core `execution_identity.case_record` reads `token`).
+        "token":          data.get("token") or token,
+        "result_mode":    execution_config.RESULT_MODE_POLL,
     }
+    missing = [name for name in _OUTPUT_FIELDS if name not in data]
+    if missing:
+        verdict["missing_fields"] = missing
+    return verdict
 
 
 def _judge0_error(category, detail, retryable):
@@ -568,7 +639,7 @@ def _poll_judge0(token, headers, deadline):
         if status_id in execution_status.JUDGE0_PENDING_IDS:
             last_problem = "still queued or processing"
             continue
-        return _decoded_verdict(data)
+        return _decoded_verdict(data, token)
 
     logger.warning("Judge0 polling exhausted after %d attempts: %s",
                    attempts, last_problem)
@@ -640,6 +711,13 @@ class CodeRunView(APIView):
         
         if not raw_code:
             return Response({"error": "code is required"}, status=400)
+        # A language the platform does not offer is the CLIENT's error, and
+        # stays a 400 (D-core Phase 0): it must not reach the runner, whose
+        # refusals are now classified as provider failures (503).
+        if not languages.is_supported(language):
+            return Response(
+                {"error": f"Unsupported language '{language}'. Use: "
+                          f"{list(LANGUAGE_IDS.keys())}"}, status=400)
 
         # Build exactly what Submit would build (M1/P1.2-A).
         #
@@ -678,21 +756,31 @@ class CodeRunView(APIView):
 
         result = _run_on_judge0(executable_code, language, stdin)
 
-        if "error" in result:
-            if "judge0_category" not in result:
-                # Raised before any provider call (unsupported language): a
-                # client error whose text names only the learner's own input.
-                return Response({"error": result["error"]}, status=400)
-            # Provider failure (GR-75): generic to the learner, a sanitized
-            # categorised line for operators. The runner's dict carries the
-            # provider body or transport-error text and is never returned.
+        # Classified like Submit (D-core Phase 0 + U2a, reconciled in QP-G89).
+        # A provider failure — no status, In Queue/Processing, Internal Error,
+        # Exec Format Error, an unrequested 4, an unknown id, a runner error —
+        # is a 503 with a GENERIC body (GR-75), a sanitized operator line and
+        # an ExecutionFailure row; never shown as the program's result.
+        # (An unsupported language is refused with a 400 above, before any
+        # provider call.)
+        run = execution_status.classify_judge0(result)
+        if not run.attributable:
+            failure = GradingUnavailable.from_run(run)
             logger.warning(
-                "Run unavailable: category=%s language=%s detail=%s",
-                result.get("judge0_category"), language,
-                judge0_diagnostics.sanitize(result.get("judge0_detail")),
+                "Run unavailable: outcome=%s category=%s provider_status=%r "
+                "language=%s detail=%s",
+                failure.outcome, failure.category or "-",
+                failure.provider_status_id, language,
+                judge0_diagnostics.sanitize(failure.details),
             )
+            execution_failures.record(
+                ExecutionFailure.CONTEXT_RUN, failure, user=request.user,
+                question_id=_as_int(problem_id), language=language)
             return Response(dict(EXECUTION_UNAVAILABLE_MESSAGE), status=503)
-        return Response(result)
+        # The learner's own program on the learner's own stdin. Provider
+        # bookkeeping (token, result mode, missing fields) is not returned.
+        return Response({key: value for key, value in result.items()
+                         if key not in _RUN_PRIVATE_FIELDS})
 
 
 class CodeSubmitView(APIView):
@@ -758,16 +846,45 @@ class CodeSubmitView(APIView):
         # Readiness belongs where the language is CHOSEN, not where code is
         # submitted, so it is reported by `NextProblemView` instead.
 
+        # Idempotency (D-core Phase 0). Optional: without the header Submit
+        # behaves exactly as before. Claimed only AFTER the request is known
+        # to be gradable, so a 404 or 409 above never consumes a key.
+        claim = None
+        idempotency_key = request.headers.get("Idempotency-Key")
+        if idempotency_key is not None:
+            try:
+                claim = submission_idempotency.claim(
+                    request.user, idempotency_key,
+                    submission_idempotency.request_digest(
+                        problem_id, language, raw_code))
+            except submission_idempotency.IdempotencyConflict as conflict:
+                return Response({"error": conflict.message,
+                                 "detail": conflict.code},
+                                status=conflict.status)
+            if claim.replay is not None:
+                return Response({**claim.replay, "idempotent_replay": True})
+
+        # The claim is freed on every way out of grading - a 503, a 409, an
+        # unexpected exception - by `held`, so this view needs no broad
+        # `except`; a COMPLETED key is left alone.
+        with submission_idempotency.held(claim):
+            return self._grade_and_persist(request, question, problem_id,
+                                           language, raw_code, claim,
+                                           idempotency_key)
+
+    def _grade_and_persist(self, request, question, problem_id, language,
+                           raw_code, claim, idempotency_key):
         # The runner is resolved from module globals at request time, so
         # the test seam (monkeypatching coding_views._run_on_judge0) keeps
         # working across the service boundary.
         try:
             grade = GradingService(runner=_run_on_judge0).grade(question, language, raw_code)
         except GradingUnavailable as exc:
-            # Operational record (U2a): what failed, never which hidden data.
-            # No CodeSubmission row is written and no learner state moves.
-            # The detail is sanitized for the log (GR-75) and never returned:
-            # provider bodies and transport errors can name hosts and paths.
+            # A provider failure, never a verdict (D-core Phase 0 + U2a): no
+            # CodeSubmission, no rating, mastery, memory, flywheel or shadow
+            # change. Operators get a sanitized line (GR-75) and an
+            # ExecutionFailure row (whose detail is sanitized too); `held`
+            # frees the idempotency key for a retry.
             logger.warning(
                 "Grading unavailable: outcome=%s category=%s provider_status=%r "
                 "case=%s question=%s language=%s detail=%s",
@@ -775,7 +892,10 @@ class CodeSubmitView(APIView):
                 exc.case_index, question.pk, language,
                 judge0_diagnostics.sanitize(exc.details),
             )
-            return Response(dict(GRADING_UNAVAILABLE_MESSAGE), status=503)
+            execution_failures.record(
+                ExecutionFailure.CONTEXT_SUBMIT, exc, user=request.user,
+                question_id=question.pk, language=language)
+            return _provider_failure_response(exc)
         except ExecutionContractError as exc:
             # 409, for the same reason as the no-test-cases branch above: the
             # question's stored test data cannot be executed as written, which
@@ -801,13 +921,38 @@ class CodeSubmitView(APIView):
                 status=409,
             )
 
-        submission, elo_result, profile = ProgressionService.apply_submission(
-            user=request.user,
-            question=question,
-            language=language,
-            difficulty=question.base_difficulty,
-            grade=grade,
-        )
+        def complete_claim(submission):
+            # Inside the submission transaction: the key and the submission
+            # commit together or not at all.
+            submission_idempotency.complete(claim, submission, {
+                "submission_id": submission.pk,
+                "status": grade.final_status,
+                "passed": grade.passed,
+                "total": grade.total,
+                "all_passed": grade.all_passed,
+            })
+
+        try:
+            submission, elo_result, profile = ProgressionService.apply_submission(
+                user=request.user,
+                question=question,
+                language=language,
+                difficulty=question.base_difficulty,
+                grade=grade,
+                on_persisted=complete_claim if claim is not None else None,
+            )
+        except submission_idempotency.IdempotencyLost:
+            # Another request took this key over and completed it first; this
+            # one's submission rolled back. Answer with the winner's result.
+            replay = submission_idempotency.replay_for(request.user,
+                                                       idempotency_key)
+            if replay is None:
+                return Response(
+                    {"error": "a submission with this Idempotency-Key is "
+                              "still being graded; retry shortly",
+                     "detail": "submission_in_progress"},
+                    status=409)
+            return Response({**replay, "idempotent_replay": True})
         # Coach webhook strictly after commit — network calls are forbidden
         # inside the learner-state transaction (§2.2).
         agentic_hint = ProgressionService.coach_hint(
@@ -829,7 +974,7 @@ class CodeSubmitView(APIView):
         #
         # No production frontend code read `test_results`; the portal renders
         # all_passed / status / passed / total / agentic_hint.
-        return Response({
+        body = {
             "submission_id": submission.id,
             "status":        grade.final_status,
             "message":       SUBMIT_VERDICT_MESSAGES.get(
@@ -842,7 +987,12 @@ class CodeSubmitView(APIView):
             "elo_update":    elo_result,
             "success_rate":  profile.success_rate,
             "agentic_hint":  agentic_hint,
-        })
+        }
+        # Best-effort and never raising: the key is already COMPLETED with a
+        # summary inside the transaction, so a failure here only shortens a
+        # replay.
+        submission_idempotency.store_response(claim, body)
+        return Response(body)
 
 
 class CodingProfileView(APIView):

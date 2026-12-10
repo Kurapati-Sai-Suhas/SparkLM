@@ -79,6 +79,22 @@ def question(db):
     )
 
 
+def reshape(question, **fields):
+    """
+    Change a TRUSTED fixture question's graded content the only way the
+    database allows (audit F1): demote, edit, re-promote. These tests reshape
+    the fixture to reach other paths; none of them is about trust.
+    """
+    trust = (question.trust_state, question.verified_language)
+    Question.objects.filter(pk=question.pk).update(
+        trust_state=Question.TRUST_UNVERIFIED, verified_language=None)
+    Question.objects.filter(pk=question.pk).update(**fields)
+    Question.objects.filter(pk=question.pk).update(
+        trust_state=trust[0], verified_language=trust[1])
+    question.refresh_from_db()
+    return question
+
+
 def submit(api_client, question, code=SOLUTION_CODE, language="python"):
     return api_client.post(reverse("code-submit"), {
         "problem_id": question.id,
@@ -165,9 +181,8 @@ def test_judge0_unavailable_returns_503(api_client, user, question, monkeypatch)
 @pytest.fixture
 def question_with_broken_test_data(db, question):
     """A question whose stored expected_output is a list, as 48 real ones are."""
-    question.hidden_test_cases = [{"stdin": "1", "expected_output": ["1"]}]
-    question.save(update_fields=["hidden_test_cases"])
-    return question
+    return reshape(question,
+                   hidden_test_cases=[{"stdin": "1", "expected_output": ["1"]}])
 
 
 @pytest.mark.django_db
@@ -296,8 +311,11 @@ def test_the_submit_view_catches_only_the_two_intended_exceptions():
     import inspect
     import textwrap
 
+    # The whole view class: D-core Phase 0 moved grading into
+    # `_grade_and_persist` (so `submission_idempotency.held` can free the
+    # claim without a broad `except` in the view).
     tree = ast.parse(textwrap.dedent(
-        inspect.getsource(coding_views.CodeSubmitView.post)))
+        inspect.getsource(coding_views.CodeSubmitView)))
     caught = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.ExceptHandler):
@@ -491,11 +509,10 @@ def test_boilerplate_code_is_always_a_language_keyed_object(api_client, user, qu
     assert response.status_code == 200
     assert isinstance(response.data["boilerplate_code"], dict)
 
-    question.boilerplate_code = {
+    reshape(question, boilerplate_code={
         "python": "class Solution:\n    def solve(self):\n        pass",
         "javascript": "class Solution {\n    solve() {}\n}",
-    }
-    question.save(update_fields=["boilerplate_code"])
+    })
 
     response = api_client.get(reverse("code-next-problem"), {"topic": "Array"})
     payload = response.data["boilerplate_code"]
@@ -530,8 +547,11 @@ def test_placeholder_questions_are_never_served(api_client, user, question, monk
     assert response.data["id"] == str(question.pk)  # the real question, not the placeholder
 
     # With ONLY placeholders left, the endpoint reports completion instead
-    # of serving boilerplate content to a student.
-    question.delete()
+    # of serving boilerplate content to a student. Retired, not deleted:
+    # questions are never deleted (D-core Phase 0), and RETIRED leaves every
+    # serving path exactly as a deleted row would have.
+    Question.objects.filter(pk=question.pk).update(
+        status=Question.STATUS_RETIRED)
     response = api_client.get(reverse("code-next-problem"), {"topic": "Array"})
     assert response.status_code == 200
     assert response.data.get("status") == "completed"
@@ -564,7 +584,9 @@ def test_caseless_questions_are_never_served(api_client, user, question, monkeyp
     assert response.data["id"] == str(question.pk)  # the armed question wins
 
     # With only caseless rows left, report completion — never a dud problem.
-    question.delete()
+    # (Retired, not deleted — D-core Phase 0.)
+    Question.objects.filter(pk=question.pk).update(
+        status=Question.STATUS_RETIRED)
     response = api_client.get(reverse("code-next-problem"), {"topic": "Array"})
     assert response.status_code == 200
     assert response.data.get("status") == "completed"
@@ -595,8 +617,7 @@ def test_serving_a_caseless_question_generates_no_grading_data(
         lambda *a, **k: calls.append(a) or [{"stdin": "1", "expected_output": "1"}],
     )
 
-    question.hidden_test_cases = []
-    question.save(update_fields=["hidden_test_cases"])
+    reshape(question, hidden_test_cases=[])
     api_client.force_authenticate(user=user)
 
     response = api_client.get(reverse("code-next-problem"), {"topic": "Array"})
@@ -700,39 +721,6 @@ def test_telemetry_allowed_for_staff(api_client, user):
     response = api_client.get(reverse("mlops-telemetry"))
     assert response.status_code == 200
     assert "stats" in response.data
-
-
-# ─────────────────────────────────────────────────────────────
-# Boilerplate backfill command
-# ─────────────────────────────────────────────────────────────
-
-@pytest.mark.django_db
-def test_backfill_is_retired_and_writes_no_llm_starters(question, monkeypatch):
-    """
-    Until QP-G88 this test asserted that the backfill merged LLM-written
-    Java, C++, JavaScript and C starters into the question. That is the
-    behaviour GR-100 retired: a starter is a signature, and a new one under a
-    live suite changes what every stored case means. The command now refuses
-    and writes nothing; `test_qpg88_writer_protection` pins the refusal.
-    """
-    from django.core.management import call_command
-    from django.core.management.base import CommandError
-
-    from groups import ai_services
-
-    python = "class Solution:\n    def solve(self, x):\n        pass"
-    question.boilerplate_code = {"python": python}
-    question.save(update_fields=["boilerplate_code"])
-    calls = []
-    monkeypatch.setattr(ai_services, "generate_starter_stubs",
-                        lambda *a, **k: calls.append(1) or {"java": "x"})
-
-    with pytest.raises(CommandError, match="retired"):
-        call_command("backfill_boilerplate", delay=0)
-
-    question.refresh_from_db()
-    assert question.boilerplate_code == {"python": python}
-    assert calls == []
 
 
 # ─────────────────────────────────────────────────────────────
@@ -879,8 +867,8 @@ def test_run_applies_the_generic_harness_when_no_per_question_wrapper(
 def test_run_prefers_a_per_question_wrapper_over_the_generic_harness(
     api_client, user, question, monkeypatch
 ):
-    question.hidden_wrapper_code = {"python": "# CUSTOM\n{user_code}\nprint(1)"}
-    question.save(update_fields=["hidden_wrapper_code"])
+    reshape(question,
+            hidden_wrapper_code={"python": "# CUSTOM\n{user_code}\nprint(1)"})
 
     sink = {}
     monkeypatch.setattr(coding_views, "_run_on_judge0", _capturing_judge0(sink))
@@ -993,12 +981,30 @@ def test_run_surfaces_a_runtime_error(api_client, user, question, monkeypatch):
 
 @pytest.mark.django_db
 def test_run_reports_judge0_unavailability_as_an_error(api_client, user, question, monkeypatch):
+    """
+    503, not 400 (D-core Phase 0). A provider outage is the provider's fault,
+    not the client's, and is classified like Submit's: recorded, and never
+    shown as the program's result.
+
+    QP-G89: the body is the GENERIC message (GR-75). D-core's version asserted
+    that the provider's own text ("timed out") reached the learner; provider
+    text can name hosts, paths and tokens, so it goes only to the sanitized
+    operator log and the sanitized ExecutionFailure row.
+    """
+    import json
+
+    from groups.models import ExecutionFailure
+
     monkeypatch.setattr(coding_views, "_run_on_judge0",
                         _capturing_judge0({}, error="Judge0 timed out. Try again."))
     api_client.force_authenticate(user=user)
     response = run_code(api_client, question)
-    assert response.status_code == 400
-    assert "timed out" in response.data["error"]
+    assert response.status_code == 503
+    assert response.data == coding_views.EXECUTION_UNAVAILABLE_MESSAGE
+    assert "timed out" not in json.dumps(response.data)
+    failure = ExecutionFailure.objects.get()
+    assert failure.context == ExecutionFailure.CONTEXT_RUN
+    assert failure.outcome == "PROVIDER_UNAVAILABLE"
 
 
 @pytest.mark.django_db

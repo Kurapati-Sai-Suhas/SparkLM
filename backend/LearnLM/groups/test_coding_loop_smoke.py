@@ -197,6 +197,24 @@ def test_serving_a_question_never_writes_learner_state(client, questions):
 
 
 @pytest.mark.django_db
+def edit_trusted(question, **fields):
+    """
+    Change a TRUSTED fixture question's graded content the only way the
+    database allows (D-core audit F1): demote, edit, re-promote. The test
+    plants data; it is not about trust.
+    """
+    from groups.models import Question as _Question
+
+    trust = (question.trust_state, question.verified_language)
+    _Question.objects.filter(pk=question.pk).update(
+        trust_state=_Question.TRUST_UNVERIFIED, verified_language=None)
+    _Question.objects.filter(pk=question.pk).update(**fields)
+    _Question.objects.filter(pk=question.pk).update(
+        trust_state=trust[0], verified_language=trust[1])
+    question.refresh_from_db()
+    return question
+
+
 def test_a_question_with_unexecutable_test_data_does_not_break_the_loop(
         client, questions, monkeypatch):
     """
@@ -206,9 +224,9 @@ def test_a_question_with_unexecutable_test_data_does_not_break_the_loop(
     """
     monkeypatch.setattr(coding_views, "_run_on_judge0", judge0_mock(stdout="1"))
 
-    broken = questions[0]
-    broken.hidden_test_cases = [{"stdin": "1", "expected_output": ["1"]}]
-    broken.save(update_fields=["hidden_test_cases"])
+    broken = edit_trusted(
+        questions[0],
+        hidden_test_cases=[{"stdin": "1", "expected_output": ["1"]}])
 
     client.raise_request_exception = False
     refused = submit(client, broken)

@@ -550,11 +550,11 @@ def test_only_the_orchestrator_can_persist_and_only_deliberately(learner,
 
     graded = toolkit.grade_submission(
         session, question_id=question.pk, language="python",
+        # status_id is required (D-core Phase 0): a verdict with no status
+        # is a provider failure, not a grade — this stub used to be graded
+        # anyway, which is exactly the defect Phase 0 fixed.
         source="print(1)", runner=lambda *a, **k: {"stdout": "1",
                                                    "status": "Accepted",
-                                                   # U2a: a verdict without a
-                                                   # status id is a provider
-                                                   # failure, not a result.
                                                    "status_id": 3})
 
     assert graded["persisted"] is False

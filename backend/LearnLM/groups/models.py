@@ -1,4 +1,5 @@
 import hashlib
+import uuid
 
 from django.db import DEFAULT_DB_ALIAS, models
 from django.db.models import Q
@@ -327,14 +328,43 @@ def _bust_dag_cache_on_edge_change(sender, instance, **kwargs):
     invalidate_dag_cache(subject)
 
 
+class QuestionDeletionRefused(Exception):
+    """
+    A question row was about to be deleted (D-core Phase 0).
+
+    Questions are never deleted: a learner's submission, a coach log, an Oracle
+    run and an approval all point at one, and deleting it either cascades
+    through learner history or orphans evidence. Retire it instead — the
+    RETIRED status removes it from serving and from adaptive eligibility while
+    keeping every record that refers to it intact.
+    """
+
+
+class QuestionQuerySet(models.QuerySet):
+    """`delete()` is refused for every queryset of questions."""
+
+    def delete(self):
+        raise QuestionDeletionRefused(
+            "questions are never deleted; transition them to RETIRED with "
+            "`question_status` instead")
+
+    delete.queryset_only = True
+
+
 class Question(models.Model):
     # Content marker identifying unseeded placeholder questions (written by
-    # bulk imports / restore_questions, replaced by reseed_questions).
-    # Questions still carrying this marker are excluded from
-    # recommendations until they receive real content and test cases.
+    # the retired bulk importers). Questions still carrying this marker are
+    # excluded from recommendations until they receive real content and test
+    # cases.
     PLACEHOLDER_MARKER = "In this problem, you are tasked with solving the"
 
-    topic = models.ForeignKey(Topic, on_delete=models.CASCADE)
+    objects = QuestionQuerySet.as_manager()
+
+    # PROTECT, not CASCADE (D-core Phase 0). Deleting a topic used to delete
+    # every question under it, and every submission under those — which is
+    # exactly what `cleanup_question_bank --apply` did. A topic with
+    # questions now cannot be deleted at all.
+    topic = models.ForeignKey(Topic, on_delete=models.PROTECT)
     title = models.CharField(max_length=255)
     content = models.TextField() 
     base_difficulty = models.FloatField(default=1200.0) 
@@ -366,11 +396,17 @@ class Question(models.Model):
     STATUS_PENDING_REVIEW = "PENDING_REVIEW"
     STATUS_PUBLISHED = "PUBLISHED"
     STATUS_BLOCKED = "BLOCKED"
+    #: Withdrawn for good (D-core Phase 0). The replacement for deletion: the
+    #: row and everything that refers to it stay, the question stops being
+    #: served, and — because eligibility requires PUBLISHED — it can never
+    #: teach the adaptive model again.
+    STATUS_RETIRED = "RETIRED"
     STATUS_CHOICES = [
         (STATUS_DRAFT, "Draft"),
         (STATUS_PENDING_REVIEW, "Pending review"),
         (STATUS_PUBLISHED, "Published"),
         (STATUS_BLOCKED, "Blocked"),
+        (STATUS_RETIRED, "Retired"),
     ]
 
     #: The legal status edges (M2 P2.7h-8).
@@ -396,12 +432,24 @@ class Question(models.Model):
     #: eligibility, so it needs no evidence of its own, and without it the most
     #: consequential switch in the system would be one-way.
     #:
-    #: BLOCKED has no edges yet: `census` and `oracle_pipeline` READ it, nothing
-    #: writes it, and inventing a quarantine authority was out of scope.
+    #: BLOCKED has no inbound edges yet: `census` and `oracle_pipeline` READ
+    #: it, nothing writes it, and inventing a quarantine authority was out of
+    #: scope.
+    #:
+    #: RETIRED (D-core Phase 0) is reachable from every other status and is
+    #: terminal. Retirement only ever REDUCES what a question does — it stops
+    #: serving and can never be eligible — so, like the withdrawal edge, it
+    #: needs no evidence. It is terminal because un-retiring is a new
+    #: publication decision and belongs to the version pipeline, not to a
+    #: status edge.
     STATUS_TRANSITIONS = {
         ("DRAFT", "PENDING_REVIEW"),
         ("PENDING_REVIEW", "PUBLISHED"),
         ("PUBLISHED", "PENDING_REVIEW"),
+        ("DRAFT", "RETIRED"),
+        ("PENDING_REVIEW", "RETIRED"),
+        ("PUBLISHED", "RETIRED"),
+        ("BLOCKED", "RETIRED"),
     }
 
     TRUST_UNVERIFIED = "UNVERIFIED"
@@ -443,6 +491,16 @@ class Question(models.Model):
     #: schema already permits one active ReferenceSolution per language; this
     #: field becomes redundant the day that lands, and is deliberately shaped
     #: to be dropped rather than migrated. See docs/ARCHITECTURE_TRUST.md.
+    #:
+    #: ── Read-only, and not the future source of truth (D-core Phase 0) ───
+    #:
+    #: It was editable in the admin, so a staff account could re-point a
+    #: verified question at a language no reference ever ran in. It is
+    #: read-only there now, and its only writers are `question_promote` and
+    #: `question_demote` under their column-scoped role. Under D-core,
+    #: per-language trust is DERIVED from certification evidence; this
+    #: column keeps gating the legacy predicate below until that derivation
+    #: replaces it, and nothing new may read it as authority.
     verified_language = models.CharField(
         max_length=20, null=True, blank=True,
         help_text="Language of the reference that produced the current "
@@ -642,6 +700,18 @@ class Question(models.Model):
     def __str__(self):
         return self.title
 
+    def delete(self, *args, **kwargs):
+        """
+        Refused (D-core Phase 0). See `QuestionDeletionRefused`.
+
+        The queryset refuses too, and a database trigger refuses a raw
+        `DELETE FROM groups_question`, so no path — ORM, admin, shell or SQL —
+        can remove a row that learner history or evidence points at.
+        """
+        raise QuestionDeletionRefused(
+            f"question {self.pk} cannot be deleted; transition it to RETIRED "
+            f"with `question_status` instead")
+
 
 class UserCodingProfile(models.Model):
     user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="coding_profile")
@@ -733,7 +803,7 @@ class ReferenceSolution(models.Model):
     """
 
     question = models.ForeignKey(
-        Question, on_delete=models.CASCADE, related_name="reference_solutions"
+        Question, on_delete=models.PROTECT, related_name="reference_solutions"
     )
 
     # The canonical language KEY ("python", "cpp"), not the Judge0 integer id.
@@ -1103,9 +1173,17 @@ class CodeSubmission(models.Model):
         ("time_limit",    "Time Limit Exceeded"),
         ("runtime_error", "Runtime Error"),
         ("compile_error", "Compile Error"),
+        # D-core Phase 0: the attributable outcome set in `execution_status`
+        # includes MEMORY_LIMIT. Judge0 never reports it as its own status, so
+        # nothing writes it today; the value exists so a provider that does
+        # report it is stored as what it is rather than folded into another.
+        ("memory_limit", "Memory Limit Exceeded"),
     ]
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="submissions")
-    question = models.ForeignKey(Question, on_delete=models.CASCADE, related_name="submissions", null=True, blank=True)
+    # PROTECT (D-core Phase 0): learner history must outlive any attempt to
+    # delete the question it was graded against. Questions are retired, never
+    # deleted; this is the second lock on the same door.
+    question = models.ForeignKey(Question, on_delete=models.PROTECT, related_name="submissions", null=True, blank=True)
     language = models.CharField(max_length=20)
     code = models.TextField()
     status = models.CharField(max_length=20, choices=STATUS_CHOICES)
@@ -1133,6 +1211,51 @@ class CodeSubmission(models.Model):
     # for the same reason — nothing in the bank has ever been oracle-verified,
     # so marking historical submissions eligible would be a false claim.
     adaptive_eligible = models.BooleanField(default=False)
+
+    # ── Execution provenance (D-core Phase 1) ───────────────────────────
+    #
+    # Enough to answer, months later, "exactly what graded this?": which
+    # runtime (and how well we knew it), which harness wrapped the code, what
+    # question content it ran against, which limits applied, and what every
+    # case returned. EVERY field is nullable, and NULL means "graded before
+    # provenance existed" — historical rows are never back-filled with a
+    # value nobody recorded at the time.
+    #
+    # The question VERSION joins these in Phase 3.
+    # SmallIntegerField, not PositiveSmallIntegerField: the positive variant
+    # adds a CHECK constraint, and on this PARTITIONED table every new
+    # monthly partition must carry the parent's CHECK constraints or
+    # ATTACH fails — `ensure_submission_partitions` builds partitions with
+    # `LIKE ... INCLUDING DEFAULTS`, which copies none. Found by its test.
+    provenance_version = models.SmallIntegerField(null=True, blank=True)
+    runtime_identity = models.ForeignKey(
+        "RuntimeIdentity", on_delete=models.PROTECT, null=True, blank=True,
+        related_name="submissions")
+    #: PINNED / MONITORED / UNKNOWN at the moment of grading — never upgraded
+    #: afterwards.
+    execution_assurance = models.CharField(max_length=12, null=True,
+                                           blank=True)
+    #: Persisted submissions are attributable by construction (a provider
+    #: failure persists none); recorded explicitly so a reader need not know
+    #: that rule.
+    execution_attributable = models.BooleanField(null=True, blank=True)
+    question_content_digest = models.CharField(max_length=64, null=True,
+                                               blank=True)
+    harness_digest = models.CharField(max_length=64, null=True, blank=True)
+    harness_generator_digest = models.CharField(max_length=64, null=True,
+                                                blank=True)
+    limits = models.JSONField(null=True, blank=True)
+    #: Per case: outcome, provider status, time, memory, a HASH of the output
+    #: (never the output — it can echo a hidden input) and the provider token.
+    case_results = models.JSONField(null=True, blank=True)
+    #: The question VERSION this was graded against (D-core Phase 3) — set
+    #: only when a recorded version's digest equals the content that was
+    #: actually graded. NULL means "no recorded version matches what ran"
+    #: (every submission before versions existed, and any graded against
+    #: content edited since its last version) — never a guess.
+    question_version = models.ForeignKey(
+        "QuestionVersion", on_delete=models.PROTECT, null=True, blank=True,
+        related_name="submissions")
 
     class Meta:
         ordering = ["-submitted_at"]
@@ -1189,7 +1312,7 @@ class UserTopicMastery(models.Model):
 
 class AgenticCoachLog(models.Model):
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='coach_logs')
-    question = models.ForeignKey(Question, on_delete=models.CASCADE, related_name="coach_logs_on_question", null=True, blank=True)
+    question = models.ForeignKey(Question, on_delete=models.PROTECT, related_name="coach_logs_on_question", null=True, blank=True)
     failed_attempts_count = models.IntegerField(default=3)
     generated_hint = models.TextField()
     timestamp = models.DateTimeField(auto_now_add=True)
@@ -1404,7 +1527,7 @@ class QuestionSkill(models.Model):
     this once".
     """
 
-    question = models.OneToOneField(Question, on_delete=models.CASCADE,
+    question = models.OneToOneField(Question, on_delete=models.PROTECT,
                                     related_name="shadow_skill")
 
     rating = models.FloatField(default=1200.0)
@@ -1521,6 +1644,45 @@ class OracleExecution(models.Model):
     #: runner identity, resource limits, judge version. A dict rather than
     #: columns because the executor's own shape is not ours to fix.
     executor = models.JSONField(default=dict, blank=True)
+
+    #: The identity that produced this output (D-core Phase 1). NULL for every
+    #: run recorded before identities existed — the 238 production rows carry
+    #: only a runtime NAME in `executor`, and are left exactly as recorded.
+    #: Covered by the append-only trigger like every other fact here.
+    runtime_identity = models.ForeignKey(
+        "RuntimeIdentity", on_delete=models.PROTECT, null=True, blank=True,
+        related_name="oracle_executions")
+
+    #: The version whose case this run answered (D-core Phase 3). NULL for
+    #: every run recorded before versions existed.
+    question_version = models.ForeignKey(
+        "QuestionVersion", on_delete=models.PROTECT, null=True, blank=True,
+        related_name="oracle_executions")
+
+    #: The INDEPENDENCE CLASS of the implementation that ran (D-core Phase
+    #: 3): canonical correctness needs two agreeing sources of DIFFERENT
+    #: classes, at least one human-authored — two LLM-authored sources never
+    #: count. Blank for legacy runs, which recorded no class.
+    SOURCE_HUMAN = "H"
+    SOURCE_BRUTE_FORCE = "B"
+    SOURCE_PROPERTY = "P"
+    SOURCE_METAMORPHIC = "M"
+    SOURCE_CHECKER = "C"
+    SOURCE_LLM = "L"
+    SOURCE_CHOICES = [
+        (SOURCE_HUMAN, "Human-authored reference"),
+        (SOURCE_BRUTE_FORCE, "Exhaustive brute force"),
+        (SOURCE_PROPERTY, "Validated property"),
+        (SOURCE_METAMORPHIC, "Metamorphic relation"),
+        (SOURCE_CHECKER, "Library checker"),
+        (SOURCE_LLM, "LLM-authored"),
+    ]
+    # `db_default` as well as `default` (audit F11): the column is NOT NULL,
+    # and a database default keeps the CURRENTLY deployed code — whose
+    # inserts omit this column — working in the window between `migrate` and
+    # the new code going live.
+    source_class = models.CharField(max_length=1, choices=SOURCE_CHOICES,
+                                    blank=True, default="", db_default="")
 
     provenance_schema_version = models.PositiveSmallIntegerField(
         default=PROVENANCE_SCHEMA_VERSION)
@@ -1665,7 +1827,7 @@ class GlickoSnapshot(models.Model):
                              related_name="glicko_snapshots")
     topic = models.ForeignKey(Topic, on_delete=models.CASCADE,
                               related_name="glicko_snapshots")
-    question = models.ForeignKey(Question, on_delete=models.CASCADE,
+    question = models.ForeignKey(Question, on_delete=models.PROTECT,
                                  related_name="glicko_snapshots")
 
     # ── PRE-interaction state: the only half admissible as a KT feature ──
@@ -2047,6 +2209,11 @@ class QuestionReview(_AppendOnly):
     from `artifact_digest`. The identity columns beside it are denormalised
     so a reviewer's view can be audited without decoding a digest; the digest
     is what is enforced.
+
+    Not `EducationalReview` (D-core; QP-G89, Agent D): that is the
+    educational judgement of a QuestionVersion against a rubric, a different
+    evidence stage that approval does not read. Neither substitutes for the
+    other; both follow the same REJECT rule (F-02).
     """
 
     DECISION_ACCEPT = "ACCEPT"
@@ -2543,3 +2710,498 @@ class ReseedLedger(models.Model):
         from live state and the action trail — never from this row alone.
         """
         return self.ADVANCES.get(self.stage)
+
+
+class ExecutionFailure(models.Model):
+    """
+    One execution the provider failed to complete (D-core Phase 0).
+
+    ── Why this exists ─────────────────────────────────────────────────────
+
+    A provider fault — a missing status, queued, processing, internal error,
+    exec-format error, an unknown status id, or no usable response — used to
+    become a learner's Wrong Answer. It now becomes a 503 and NO learner
+    record: no `CodeSubmission`, no rating, mastery, memory or flywheel
+    change. That is correct and also invisible, so the failure is recorded
+    HERE instead: an operator can see how often the provider fails, with what,
+    and for which language, without any of it reaching a learner model.
+
+    ── What it is NOT ──────────────────────────────────────────────────────
+
+    Learner evidence. Nothing that reads learner history may read this table,
+    and it carries no code, no output and no hidden-test data — only what the
+    provider said and where.
+    """
+
+    CONTEXT_SUBMIT = "SUBMIT"
+    CONTEXT_RUN = "RUN"
+    CONTEXT_AGENT = "AGENT"
+    CONTEXT_CHOICES = [
+        (CONTEXT_SUBMIT, "Submit"),
+        (CONTEXT_RUN, "Run"),
+        (CONTEXT_AGENT, "Agent grade"),
+    ]
+
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    context = models.CharField(max_length=12, choices=CONTEXT_CHOICES)
+    # SET_NULL: an operator log must survive an account deletion.
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL,
+                             null=True, blank=True,
+                             related_name="execution_failures")
+    # A plain id, not a foreign key: this table is written on the failure
+    # path and must never be the reason a write fails or a lock is taken.
+    question_id = models.IntegerField(null=True, blank=True)
+    language = models.CharField(max_length=20, blank=True, default="")
+    outcome = models.CharField(max_length=32)
+    provider_status_id = models.IntegerField(null=True, blank=True)
+    category = models.CharField(max_length=32, blank=True, default="")
+    retryable = models.BooleanField()
+    case_index = models.IntegerField(null=True, blank=True)
+    detail = models.CharField(max_length=300, blank=True, default="")
+    #: The identity in force when it failed, if one had been observed
+    #: (D-core Phase 1) — a failure rate is only useful per environment.
+    runtime_identity = models.ForeignKey(
+        "RuntimeIdentity", on_delete=models.PROTECT, null=True, blank=True,
+        related_name="failures")
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["outcome", "created_at"],
+                         name="exec_failure_outcome_ts_idx"),
+        ]
+
+    def __str__(self):
+        return f"{self.context} {self.outcome} q{self.question_id} {self.language}"
+
+
+class SubmissionIdempotencyKey(models.Model):
+    """
+    A client's claim on one submission (D-core Phase 0).
+
+    ── Why a separate table ────────────────────────────────────────────────
+
+    `CodeSubmission` is range-partitioned by month, and PostgreSQL requires
+    every unique index on a partitioned table to include the partition key.
+    A unique (user, key) there would really be unique (user, key, month) — a
+    retry that crossed midnight on the last day of a month would create a
+    second submission. This table is not partitioned, so the uniqueness is
+    real.
+
+    ── The protocol ────────────────────────────────────────────────────────
+
+        IN_PROGRESS  claimed, grading under way
+        COMPLETED    the submission exists; `submission_id` names it, and a
+                     retry with the same key and payload replays the stored
+                     response instead of grading again
+        FAILED       the provider could not grade; the key may be re-claimed
+
+    The key is completed INSIDE the transaction that creates the submission,
+    so "the submission exists" and "the key says it exists" cannot disagree.
+    `request_digest` binds the key to one payload: the same key with
+    different code is refused, never replayed.
+    """
+
+    STATE_IN_PROGRESS = "IN_PROGRESS"
+    STATE_COMPLETED = "COMPLETED"
+    STATE_FAILED = "FAILED"
+    STATE_CHOICES = [
+        (STATE_IN_PROGRESS, "In progress"),
+        (STATE_COMPLETED, "Completed"),
+        (STATE_FAILED, "Failed"),
+    ]
+
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
+                             related_name="submission_idempotency_keys")
+    key = models.CharField(max_length=64)
+    request_digest = models.CharField(max_length=64)
+    state = models.CharField(max_length=12, choices=STATE_CHOICES,
+                             default=STATE_IN_PROGRESS)
+    #: Rotated on every (re-)claim. Completion is conditional on it, so a
+    #: request whose stale claim was taken over cannot complete the key.
+    claim_token = models.UUIDField(default=uuid.uuid4)
+    # The submission's id and partition timestamp, not a foreign key: the
+    # partitioned table's primary key is (id, submitted_at), which no single
+    # column can reference.
+    submission_id = models.BigIntegerField(null=True, blank=True)
+    submission_submitted_at = models.DateTimeField(null=True, blank=True)
+    #: The response the first request returned, replayed verbatim on retry.
+    response = models.JSONField(null=True, blank=True)
+    attempts = models.PositiveIntegerField(default=1)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["user", "key"],
+                                    name="submission_idempotency_user_key"),
+            models.CheckConstraint(
+                condition=(~models.Q(state="COMPLETED")
+                           | models.Q(submission_id__isnull=False)),
+                name="submission_idempotency_completed_has_submission"),
+        ]
+
+    def __str__(self):
+        return f"idempotency {self.user_id}:{self.key} {self.state}"
+
+
+class RuntimeIdentity(models.Model):
+    """
+    Exactly what executed a piece of code (D-core Phase 1).
+
+    Content-addressed: `identity_digest` is a digest of every field that
+    defines the environment (provider, version, language id, runtime name,
+    compile and run commands, compiler options, limits, configuration digest,
+    image digest), so the same environment is the same row and ANY change —
+    a provider upgrade, a new default limit, a different compile command — is
+    a different row. Append-only at the database: an identity is a fact about
+    what ran and is never edited.
+
+    `assurance` says how well the identity is known — see
+    `groups.execution_identity`. A RapidAPI-hosted identity can never be
+    PINNED (CHECK constraint): its image cannot be observed or pinned.
+    """
+
+    ASSURANCE_PINNED = "PINNED"
+    ASSURANCE_MONITORED = "MONITORED"
+    ASSURANCE_UNKNOWN = "UNKNOWN"
+    ASSURANCE_CHOICES = [
+        (ASSURANCE_PINNED, "Pinned"),
+        (ASSURANCE_MONITORED, "Monitored"),
+        (ASSURANCE_UNKNOWN, "Unknown"),
+    ]
+
+    identity_digest = models.CharField(max_length=64, unique=True)
+    schema_version = models.PositiveSmallIntegerField()
+    provider = models.CharField(max_length=32)
+    provider_host = models.CharField(max_length=255)
+    provider_version = models.CharField(max_length=32, blank=True, default="")
+    language_key = models.CharField(max_length=20)
+    language_id = models.IntegerField()
+    runtime_name = models.CharField(max_length=100, blank=True, default="")
+    #: What `common.languages.EXPECTED_RUNTIMES` says this id should name.
+    expected_runtime = models.CharField(max_length=100, blank=True, default="")
+    policy_match = models.BooleanField()
+    compile_cmd = models.TextField(blank=True, default="")
+    run_cmd = models.TextField(blank=True, default="")
+    compiler_options = models.TextField(blank=True, default="")
+    limits = models.JSONField(default=dict)
+    config_digest = models.CharField(max_length=64, blank=True, default="")
+    image_digest = models.CharField(max_length=100, blank=True, default="")
+    assurance = models.CharField(max_length=12, choices=ASSURANCE_CHOICES)
+    first_observed_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["provider", "provider_host", "language_id"],
+                         name="runtime_identity_lookup_idx"),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=~(models.Q(provider="judge0-rapidapi")
+                            & models.Q(assurance="PINNED")),
+                name="runtime_identity_rapidapi_never_pinned"),
+            models.CheckConstraint(
+                condition=(~models.Q(assurance="PINNED")
+                           | ~models.Q(image_digest="")),
+                name="runtime_identity_pinned_requires_image"),
+            models.CheckConstraint(
+                condition=(~models.Q(assurance="MONITORED")
+                           | models.Q(policy_match=True)),
+                name="runtime_identity_monitored_requires_policy_match"),
+        ]
+
+    def __str__(self):
+        return (f"{self.provider} {self.provider_version} "
+                f"{self.runtime_name or self.language_id} [{self.assurance}]")
+
+
+class RuntimeObservation(models.Model):
+    """
+    One sighting of a `RuntimeIdentity` (D-core Phase 1).
+
+    The identity says WHAT an environment is; observations say WHEN it was
+    seen. A MONITORED identity is only as fresh as its latest observation —
+    `execution_identity.current_identity` downgrades to UNKNOWN when the last
+    sighting is older than the monitor window. Append-only.
+    """
+
+    SOURCE_METADATA_PROBE = "METADATA_PROBE"
+    SOURCE_CHOICES = [(SOURCE_METADATA_PROBE, "Provider metadata probe")]
+
+    identity = models.ForeignKey(RuntimeIdentity, on_delete=models.PROTECT,
+                                 related_name="observations")
+    observed_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    source = models.CharField(max_length=20, choices=SOURCE_CHOICES)
+    #: What else the probe saw that is not part of the identity (e.g. the
+    #: region header, the provider's own wait-mode flag).
+    detail = models.JSONField(default=dict, blank=True)
+
+    def __str__(self):
+        return f"{self.identity_id} @ {self.observed_at:%Y-%m-%d %H:%M}"
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# D-core Phase 3 — versions, artifacts and the evidence they carry.
+#
+# Every table below is APPEND-ONLY at the database (trigger in migration
+# 0057). A version is a fact about what a question WAS; evidence is a fact
+# about what happened to one version. Neither is ever edited — a change is a
+# new version, and new evidence is a new row. Trust is DERIVED from these
+# rows by `groups.trust_derivation`; nothing here stores a trust state.
+# ═══════════════════════════════════════════════════════════════════════
+
+class Artifact(models.Model):
+    """
+    One immutable piece of question content, addressed by its SHA-256.
+
+    The database refuses a row whose `digest` is not the digest of its
+    `content` (CHECK), so an artifact cannot be relabelled, and identical
+    content is stored once however many versions share it.
+    """
+
+    KIND_PROBLEM_SPEC = "PROBLEM_SPEC"
+    KIND_STARTER = "STARTER"
+    KIND_HARNESS = "HARNESS"
+    KIND_REFERENCE = "REFERENCE"
+    KIND_EDUCATIONAL_METADATA = "EDUCATIONAL_METADATA"
+    KIND_LEGACY_CONTENT = "LEGACY_CONTENT"
+    KIND_LEGACY_CASES = "LEGACY_CASES"
+    KIND_LEGACY_BOILERPLATE = "LEGACY_BOILERPLATE"
+    KIND_LEGACY_WRAPPER = "LEGACY_WRAPPER"
+    KIND_LEGACY_CONTRACT = "LEGACY_CONTRACT"
+    KIND_CHOICES = [(value, value) for value in (
+        KIND_PROBLEM_SPEC, KIND_STARTER, KIND_HARNESS, KIND_REFERENCE,
+        KIND_EDUCATIONAL_METADATA, KIND_LEGACY_CONTENT, KIND_LEGACY_CASES,
+        KIND_LEGACY_BOILERPLATE, KIND_LEGACY_WRAPPER, KIND_LEGACY_CONTRACT)]
+
+    digest = models.CharField(max_length=64, unique=True)
+    kind = models.CharField(max_length=32, choices=KIND_CHOICES)
+    media_type = models.CharField(max_length=40)
+    content = models.TextField()
+    size_bytes = models.IntegerField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(digest=Sha256Hex(models.F("content"))),
+                name="artifact_digest_is_content_sha256"),
+        ]
+
+    def __str__(self):
+        return f"{self.kind} {self.digest[:12]}"
+
+
+class QuestionVersion(models.Model):
+    """
+    One immutable version of a question (D-core Phase 3).
+
+    `manifest` names every artifact the version consists of (by role and
+    language), the harness-generator digest and the limits; `digest` is the
+    SHA-256 of the manifest's canonical JSON. A LEGACY_SNAPSHOT records a
+    question exactly as its legacy columns hold it — nothing is inferred or
+    canonicalised — and is the honest starting point a later pipeline version
+    descends from. `change_classes` are COMPUTED by `groups.change_impact`
+    from a structured diff against the parent; a human label cannot set them.
+    """
+
+    ORIGIN_LEGACY_SNAPSHOT = "LEGACY_SNAPSHOT"
+    ORIGIN_PIPELINE = "PIPELINE"
+    ORIGIN_CHOICES = [(ORIGIN_LEGACY_SNAPSHOT, "Legacy snapshot"),
+                      (ORIGIN_PIPELINE, "Pipeline")]
+
+    question = models.ForeignKey(Question, on_delete=models.PROTECT,
+                                 related_name="versions")
+    number = models.PositiveIntegerField()
+    parent = models.ForeignKey("self", on_delete=models.PROTECT, null=True,
+                               blank=True, related_name="children")
+    digest = models.CharField(max_length=64)
+    manifest = models.JSONField()
+    origin = models.CharField(max_length=20, choices=ORIGIN_CHOICES)
+    change_classes = models.JSONField(default=list, blank=True)
+    change_detail = models.JSONField(default=dict, blank=True)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL,
+                                   on_delete=models.PROTECT, null=True,
+                                   blank=True, related_name="+")
+    #: Who or what created it when no user did (a command name).
+    created_by_label = models.CharField(max_length=64, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["question", "number"],
+                                    name="question_version_number_unique"),
+            models.CheckConstraint(
+                condition=((models.Q(number=1) & models.Q(parent__isnull=True))
+                           | (models.Q(number__gt=1)
+                              & models.Q(parent__isnull=False))),
+                name="question_version_parent_iff_not_first"),
+        ]
+        indexes = [models.Index(fields=["question", "-number"],
+                                name="question_version_latest_idx")]
+
+    def __str__(self):
+        return f"q{self.question_id} v{self.number} {self.digest[:12]}"
+
+
+class QuestionVersionArtifact(models.Model):
+    """Which artifact plays which role (per language) in a version."""
+
+    version = models.ForeignKey(QuestionVersion, on_delete=models.PROTECT,
+                                related_name="artifact_links")
+    role = models.CharField(max_length=32)
+    language = models.CharField(max_length=20, blank=True, default="")
+    artifact = models.ForeignKey(Artifact, on_delete=models.PROTECT,
+                                 to_field="digest", related_name="+")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["version", "role", "language"],
+                                    name="version_artifact_role_unique"),
+        ]
+
+
+class CertificationEvidence(models.Model):
+    """
+    One certification probe of one version, in one language, on one runtime
+    (D-core Phase 3 structure; populated from Phase 5).
+
+        ROUND_TRIP          the binding carried a case's input and expected
+                            value through the harness on the runtime
+        NEGATIVE_PROBE      a deliberately wrong output was REJECTED (PASS
+                            means the comparator is not vacuous)
+        STARTER_COMPILE     the generated starter compiled and ran inside its
+                            harness
+        LANGUAGE_REFERENCE  a reference in this language reproduced the
+                            canonical expected value (risk tier 3)
+    """
+
+    PROBE_ROUND_TRIP = "ROUND_TRIP"
+    PROBE_NEGATIVE = "NEGATIVE_PROBE"
+    PROBE_STARTER_COMPILE = "STARTER_COMPILE"
+    PROBE_LANGUAGE_REFERENCE = "LANGUAGE_REFERENCE"
+    PROBE_CHOICES = [(value, value) for value in (
+        PROBE_ROUND_TRIP, PROBE_NEGATIVE, PROBE_STARTER_COMPILE,
+        PROBE_LANGUAGE_REFERENCE)]
+
+    OUTCOME_PASS = "PASS"
+    OUTCOME_FAIL = "FAIL"
+    OUTCOME_BLOCKED = "BLOCKED"
+    OUTCOME_CHOICES = [(value, value) for value in (
+        OUTCOME_PASS, OUTCOME_FAIL, OUTCOME_BLOCKED)]
+
+    version = models.ForeignKey(QuestionVersion, on_delete=models.PROTECT,
+                                related_name="certification_evidence")
+    language = models.CharField(max_length=20)
+    runtime_identity = models.ForeignKey(
+        "RuntimeIdentity", on_delete=models.PROTECT, null=True, blank=True,
+        related_name="certification_evidence")
+    probe = models.CharField(max_length=24, choices=PROBE_CHOICES)
+    case_id = models.CharField(max_length=64, blank=True, default="")
+    outcome = models.CharField(max_length=8, choices=OUTCOME_CHOICES)
+    harness_digest = models.CharField(max_length=64)
+    generator_digest = models.CharField(max_length=64)
+    detail = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["version", "language"],
+                                name="certification_version_lang_idx")]
+
+
+class AdequacyReport(models.Model):
+    """
+    The test-adequacy evidence for one version (structure; populated from
+    Phase 5): risk tier, mutation counts measured THROUGH the declared
+    comparator, category and constraint-edge coverage, and the validator
+    self-test, under a named, versioned policy.
+    """
+
+    VERDICT_PASS = "PASS"
+    VERDICT_FAIL = "FAIL"
+
+    version = models.ForeignKey(QuestionVersion, on_delete=models.PROTECT,
+                                related_name="adequacy_reports")
+    policy_version = models.CharField(max_length=32)
+    risk_tier = models.PositiveSmallIntegerField()
+    comparator = models.JSONField()
+    mutants_total = models.PositiveIntegerField()
+    mutants_killed = models.PositiveIntegerField()
+    mutants_survived = models.PositiveIntegerField()
+    mutants_equivalent = models.PositiveIntegerField()
+    mutants_unmeasured = models.PositiveIntegerField()
+    categories_covered = models.JSONField(default=list, blank=True)
+    constraint_edges = models.JSONField(default=dict, blank=True)
+    validator_self_test = models.JSONField(default=dict, blank=True)
+    runtime_identity = models.ForeignKey(
+        "RuntimeIdentity", on_delete=models.PROTECT, null=True, blank=True,
+        related_name="adequacy_reports")
+    verdict = models.CharField(max_length=4, choices=[
+        (VERDICT_PASS, "Pass"), (VERDICT_FAIL, "Fail")])
+    detail = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(risk_tier__in=[1, 2, 3]),
+                name="adequacy_risk_tier_1_to_3"),
+            models.CheckConstraint(
+                condition=models.Q(mutants_total=(
+                    models.F("mutants_killed") + models.F("mutants_survived")
+                    + models.F("mutants_equivalent")
+                    + models.F("mutants_unmeasured"))),
+                name="adequacy_mutant_counts_add_up"),
+        ]
+
+
+class EducationalReview(_AppendOnly):
+    """
+    A person's educational judgement of one version (structure; populated
+    from Phase 5). Separate from every technical record: scoring validity and
+    educational validity are different claims with different evidence.
+
+    Not `QuestionReview` (QP-G89, Agent D). That one is the TECHNICAL review
+    of an exact answer-key artifact (statement, contract, starters, suite,
+    reference, Oracle evidence, quality run), which approval, promotion and
+    publication require. This one judges a VERSION's educational soundness
+    against `RUBRIC_KEYS`; it becomes stale when the version changes, the
+    other when the artifact changes. Both follow one REJECT rule: a REJECT
+    (here also a REVISE) of the exact thing reviewed blocks it
+    (`trust_derivation.educational_readiness`). Append-only in `save()` and
+    in the database (`groups_educationalreview_append_only_trg`, 0057);
+    decision and notes are CHECKed since 0060.
+    """
+
+    DECISION_ACCEPT = "ACCEPT"
+    DECISION_REVISE = "REVISE"
+    DECISION_REJECT = "REJECT"
+    DECISION_CHOICES = [(value, value) for value in (
+        DECISION_ACCEPT, DECISION_REVISE, DECISION_REJECT)]
+
+    #: The rubric every review must answer (see trust_derivation).
+    RUBRIC_KEYS = ("clarity", "objective_alignment", "prerequisite_fit",
+                   "solvable_in_offered_languages", "not_a_duplicate")
+
+    version = models.ForeignKey(QuestionVersion, on_delete=models.PROTECT,
+                                related_name="educational_reviews")
+    reviewer = models.ForeignKey(settings.AUTH_USER_MODEL,
+                                 on_delete=models.PROTECT, related_name="+")
+    decision = models.CharField(max_length=8, choices=DECISION_CHOICES)
+    rubric = models.JSONField()
+    notes = models.TextField(blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(decision__in=["ACCEPT", "REVISE",
+                                                 "REJECT"]),
+                name="educational_review_decision_is_known"),
+            # A REVISE or REJECT a later reader cannot act on is not a
+            # review; whitespace is not a reason (as QuestionReview, F-14).
+            models.CheckConstraint(
+                condition=~(models.Q(decision__in=["REVISE", "REJECT"])
+                            & models.Q(notes__regex=r"^\s*$")),
+                name="educational_review_revise_or_reject_has_notes"),
+        ]

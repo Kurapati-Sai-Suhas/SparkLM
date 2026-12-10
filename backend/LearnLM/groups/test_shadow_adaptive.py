@@ -533,11 +533,29 @@ def test_the_observation_explains_the_decision(topic, learner):
     assert 0.0 <= data["predicted_success"] <= 1.0
 
 
+def edit_trusted(question, **fields):
+    """
+    Change a TRUSTED fixture question's graded content the only way the
+    database allows (D-core audit F1): demote, edit, re-promote. The test
+    plants data; it is not about trust.
+    """
+    from groups.models import Question as _Question
+
+    trust = (question.trust_state, question.verified_language)
+    _Question.objects.filter(pk=question.pk).update(
+        trust_state=_Question.TRUST_UNVERIFIED, verified_language=None)
+    _Question.objects.filter(pk=question.pk).update(**fields)
+    _Question.objects.filter(pk=question.pk).update(
+        trust_state=trust[0], verified_language=trust[1])
+    question.refresh_from_db()
+    return question
+
+
 def test_the_observation_leaks_no_content(topic, learner):
-    question = make_question(topic, "Secret Title", 1250.0)
-    question.hidden_test_cases = [{"stdin": "SECRET_IN",
-                                   "expected_output": "SECRET_OUT"}]
-    question.save(update_fields=["hidden_test_cases"])
+    question = edit_trusted(
+        make_question(topic, "Secret Title", 1250.0),
+        hidden_test_cases=[{"stdin": "SECRET_IN",
+                            "expected_output": "SECRET_OUT"}])
 
     _, observation = shadow.select_question(learner, topic, [question], seed=1)
 

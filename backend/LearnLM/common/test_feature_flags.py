@@ -53,6 +53,12 @@ def env_vars_read_in_code():
         text = path.read_text(encoding="utf-8", errors="replace")
         for match in ENV_READ.finditer(text):
             found.setdefault(match.group(1), set()).add(path.as_posix())
+    # `common.execution_config` reads through an injectable mapping (so tests
+    # can pass one) rather than `os.getenv`, and DECLARES the variables it
+    # owns (D-core Phase 0). The declaration is the read, for this register.
+    from common import execution_config
+    for name in execution_config.ENVIRONMENT_VARIABLES:
+        found.setdefault(name, set()).add("common/execution_config.py")
     return {k: v for k, v in found.items() if k not in EXEMPT}
 
 

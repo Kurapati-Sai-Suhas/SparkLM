@@ -112,6 +112,46 @@ REGISTRY = (
 )
 
 
+#: The runtime each (language, Judge0 id) is EXPECTED to name (D-core Phase 1).
+#:
+#: Observed from the provider's own metadata — `GET /languages/{id}` on the
+#: RapidAPI Judge0 CE deployment, 2026-10-03, no submissions — and recorded so
+#: the runtime is a stated policy rather than whatever answers. Newer runtimes
+#: exist on the same deployment (Java 17 as 91, Node 18/20/22 as 93/97/102,
+#: GCC 14.1 as 103/105, Python 3.12-3.14 as 100/109/113) and are deliberately
+#: NOT selected: changing a runtime changes semantics, so it must be a
+#: deliberate certification event, never a silent upgrade.
+#:
+#: An observed name that differs from this policy — or a Python id override
+#: with no entry here — is reported as a policy mismatch by
+#: `groups.execution_identity`, and an identity with a mismatch can never be
+#: more than UNKNOWN assurance.
+EXPECTED_RUNTIMES = {
+    ("python", 92): "Python (3.11.2)",
+    # The pre-P2.7h-12 interpreter, kept so a rollback by environment variable
+    # is a known runtime rather than an unpinned one.
+    ("python", 71): "Python (3.8.1)",
+    ("java", 62): "Java (OpenJDK 13.0.1)",
+    ("cpp", 54): "C++ (GCC 9.2.0)",
+    ("c", 50): "C (GCC 9.2.0)",
+    ("javascript", 63): "JavaScript (Node.js 12.14.0)",
+}
+
+
+def expected_runtime(name, judge0_language_id=None):
+    """
+    The runtime name policy expects for `name` under `judge0_language_id`
+    (default: the language's configured id), or None when the pair is not
+    pinned by policy.
+    """
+    lang = get(name)
+    if lang is None:
+        return None
+    language_id = lang.judge0_id if judge0_language_id is None \
+        else judge0_language_id
+    return EXPECTED_RUNTIMES.get((lang.key, language_id))
+
+
 def export_payload():
     """
     The registry as plain data, for generating the frontend's copy.

@@ -288,6 +288,21 @@ def budget(settings):
     return _set
 
 
+def set_suite(question, cases):
+    """
+    Replace a trusted fixture's hidden tests the way D-core's trigger allows
+    (QP-G89): demote, change the suite, restore the trust. Editing the suite
+    of an ORACLE_VERIFIED question in place is refused by the database
+    (`groups_question_trusted_content_trg`, D-core audit F1).
+    """
+    trust, language = question.trust_state, question.verified_language
+    rows = Question.objects.filter(pk=question.pk)
+    rows.update(trust_state=Question.TRUST_UNVERIFIED, verified_language=None)
+    rows.update(hidden_test_cases=cases)
+    rows.update(trust_state=trust, verified_language=language)
+    question.refresh_from_db()
+
+
 def run_once():
     return coding_views._run_on_judge0("print(1)", "python", "")
 
@@ -621,9 +636,8 @@ def test_status_4_with_a_mismatch_is_not_a_learner_wrong_answer(user, question, 
 @pytest.mark.django_db
 def test_a_provider_failure_on_a_later_case_discards_the_whole_grade(
         user, question, mastery, router_log, monkeypatch):
-    question.hidden_test_cases = [{"stdin": "1", "expected_output": "1"},
-                                  {"stdin": "2", "expected_output": "2"}]
-    question.save(update_fields=["hidden_test_cases"])
+    set_suite(question, [{"stdin": "1", "expected_output": "1"},
+                         {"stdin": "2", "expected_output": "2"}])
     replies = iter([verdict(3, stdout="1"), verdict(13)])
     monkeypatch.setattr(coding_views, "_run_on_judge0",
                         lambda s, l, stdin="": next(replies))
@@ -783,8 +797,8 @@ def test_the_deadline_is_shared_across_hidden_cases(
     so case 3 is never submitted and the whole request fails closed.
     """
     budget(8.0)
-    question.hidden_test_cases = [{"stdin": str(n), "expected_output": "1"} for n in (1, 2, 3)]
-    question.save(update_fields=["hidden_test_cases"])
+    set_suite(question, [{"stdin": str(n), "expected_output": "1"}
+                         for n in (1, 2, 3)])
 
     def slow_case(token):
         return ([FakeHTTPResponse(200, judge0_body(1, token=token)) for _ in range(4)]
@@ -835,8 +849,8 @@ def test_the_service_stops_calling_any_runner_after_the_deadline(
 def test_a_fast_multi_case_suite_still_grades_within_the_budget(
         provider, budget, user, question, mastery, router_log):
     budget(8.0)
-    question.hidden_test_cases = [{"stdin": str(n), "expected_output": "1"} for n in (1, 2, 3)]
-    question.save(update_fields=["hidden_test_cases"])
+    set_suite(question, [{"stdin": str(n), "expected_output": "1"}
+                         for n in (1, 2, 3)])
     fake = provider(FakeProvider(
         FakeHTTPResponse(201, {"token": TOKEN}),
         gets=[FakeHTTPResponse(200, judge0_body(3)) for _ in range(3)]))
@@ -867,6 +881,11 @@ _KEY_SCENARIOS = {
 def test_the_api_key_never_reaches_logs_errors_or_responses(
         name, provider, user, question, mastery, monkeypatch, caplog):
     monkeypatch.setattr(coding_views, "JUDGE0_KEY", SENTINEL_KEY)
+    # Since QP-G89 the key goes only to a RapidAPI host (D-core rule), and
+    # the test-isolation plugin points JUDGE0_URL at a local address: aim
+    # the runner at a RapidAPI host so the authenticated path is exercised.
+    monkeypatch.setattr(coding_views, "JUDGE0_BASE",
+                        "https://judge0-ce.p.rapidapi.com")
     caplog.set_level(logging.DEBUG)
     fake = provider(_KEY_SCENARIOS[name]())
 

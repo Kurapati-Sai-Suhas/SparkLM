@@ -84,26 +84,26 @@ from django.utils.connection import BaseConnectionHandler
 
 from groups import (
     ai_services, coding_views, content_quarantine, hidden_test_quality,
-    oracle, oracle_pipeline, pre_image, question_artifact, reseed_authoring,
-    reseed_generation, suite_admission,
+    oracle, oracle_pipeline, p27_route, pre_image, question_artifact,
+    reseed_authoring, reseed_generation, suite_admission,
 )
 from groups import provenance as provenance_module
 from groups.management.commands import _preimage_ops as ops
 from groups.management.commands import _question_trust as trust
-from groups.management.commands import backfill_boilerplate
 from groups.management.commands import question_status as status_command
 from groups.management.commands import (
     reseed_orchestrate as orchestrate_command,
 )
-from groups.management.commands import reseed_questions
 from groups.models import (
     CodingPortal, OracleExecution, Question, QuestionApproval,
     QuestionPreImage, QuestionReview, ReferenceSolution, RemediationAction,
     RemediationBatch, ReseedLedger, Topic,
 )
 
-GROUPS_DIR = pathlib.Path(reseed_questions.__file__).parents[2]
-COMMANDS_DIR = pathlib.Path(reseed_questions.__file__).parent
+# Since QP-G89 the legacy command is gone (D-core deleted it); the route it
+# printed lives in `groups.p27_route`.
+GROUPS_DIR = pathlib.Path(p27_route.__file__).parent
+COMMANDS_DIR = GROUPS_DIR / "management" / "commands"
 BACKEND_DIR = GROUPS_DIR.parent
 PLACEHOLDER = f"{Question.PLACEHOLDER_MARKER} the problem named in its title."
 LANGUAGES = ("python", "javascript", "java", "c", "cpp")
@@ -182,7 +182,7 @@ def make(topic, kind, *, verified_in="python", content=PLACEHOLDER,
         fields["hidden_test_cases"] = stored_suite()
     elif kind == "llm_unverified":
         fields["hidden_test_cases"] = stored_suite(
-            reseed_questions.SOURCE_LLM_UNVERIFIED)
+            pre_image.SOURCE_LLM_UNVERIFIED_TAG)
     elif kind == "promoted_state":
         fields.update(hidden_test_cases=stored_suite(), status="PUBLISHED",
                       trust_state="ORACLE_VERIFIED",
@@ -249,10 +249,8 @@ def recording_llm():
             stand_in = MagicMock(return_value=llm_payload())
             stand_ins[name] = stand_in
             stack.enter_context(patch.object(module, name, stand_in))
-        if hasattr(reseed_questions, "generate_full_question"):
-            stack.enter_context(patch.object(
-                reseed_questions, "generate_full_question",
-                stand_ins["generate_full_question"]))
+        # The legacy command that imported `generate_full_question` under its
+        # own name is gone (QP-G89), so only the source modules are patched.
         yield stand_ins
 
 
@@ -313,6 +311,14 @@ def invoke(*argv):
     return None, out.getvalue()
 
 
+def assert_unknown_command(refusal):
+    """The command was deleted by D-core (QP-G89): Django refuses it before
+    any argument is parsed, any database is opened or any file is read."""
+    assert refusal is not None, "the deleted command returned normally"
+    assert refusal.startswith("Unknown command"), refusal
+    assert "reseed_questions" in refusal, refusal
+
+
 def concrete(argv, tmp_path):
     return [str(tmp_path / "failures.json") if a == "FAILURE_FILE" else
             str(tmp_path / "retry.json") if a == "RETRY_FILE" else a
@@ -327,7 +333,7 @@ def concrete(argv, tmp_path):
 @pytest.mark.parametrize("argv", LEGACY_ARGV,
                          ids=["bare", "dry-run", "limit", "topic", "delay",
                               "failure-file", "retry-failed"])
-def test_every_legacy_invocation_raises_exactly_the_notice(topic, tmp_path,
+def test_every_legacy_invocation_is_an_unknown_command(topic, tmp_path,
                                                            argv):
     bank(topic)
     (tmp_path / "retry.json").write_text(json.dumps([]))
@@ -335,8 +341,7 @@ def test_every_legacy_invocation_raises_exactly_the_notice(topic, tmp_path,
     with recording_llm():
         refusal, _output = invoke(*concrete(argv, tmp_path))
 
-    assert refusal is not None, "the retired command returned normally"
-    assert refusal == reseed_questions.RETIREMENT_NOTICE
+    assert_unknown_command(refusal)
 
 
 # ═════════════════════════════════════════════════════════════
@@ -599,7 +604,7 @@ def _source(relative):
 
 def _printed_block(number, step):
     """The step's line and its `run:` line, as the notice prints them."""
-    lines = reseed_questions.RETIREMENT_NOTICE.splitlines()
+    lines = p27_route.ROUTE_NOTICE.splitlines()
     prefix = f"{number:>2}. {step.command}"
     starts = [i for i, line in enumerate(lines) if line.startswith(prefix)]
     assert len(starts) == 1, prefix
@@ -611,27 +616,27 @@ def _printed_block(number, step):
 # ── the route's shape ─────────────────────────────────────────────
 
 def test_the_route_order_is_the_one_the_notice_prints():
-    route = tuple((s.step, s.command) for s in reseed_questions.P27_ROUTE)
+    route = tuple((s.step, s.command) for s in p27_route.P27_ROUTE)
     assert route == EXPECTED_ROUTE
-    assert reseed_questions.P27_WORKFLOW == tuple(c for _s, c in route)
+    assert p27_route.P27_WORKFLOW == tuple(c for _s, c in route)
 
 
 def test_every_dependency_points_backwards_and_has_a_known_kind():
-    assert reseed_questions.DEPENDENCY_KINDS == (
+    assert p27_route.DEPENDENCY_KINDS == (
         CHECKED, IF_BATCH, SOFT, ORDER)
-    assert not hasattr(reseed_questions, "FILE")
+    assert not hasattr(p27_route, "FILE")
     seen = set()
-    for step in reseed_questions.P27_ROUTE:
+    for step in p27_route.P27_ROUTE:
         assert (COMMANDS_DIR / f"{step.command}.py").is_file(), step.command
         for dependency in step.needs:
-            assert dependency.kind in reseed_questions.DEPENDENCY_KINDS
+            assert dependency.kind in p27_route.DEPENDENCY_KINDS
             assert dependency.on in seen, (step.step, dependency)
         seen.add(step.step)
 
 
 def test_every_dependency_has_a_witness_of_its_kind():
     stated = {(step.step, dependency.on): dependency.kind
-              for step in reseed_questions.P27_ROUTE
+              for step in p27_route.P27_ROUTE
               for dependency in step.needs}
     assert stated == {edge: kind for edge, (kind, _w) in WITNESSES.items()}
     for edge, (kind, witnesses) in WITNESSES.items():
@@ -667,7 +672,7 @@ def test_the_witness_counts_are_the_ones_the_report_cites():
     witnesses, counted separately; a change here is a change to the
     report's numbers."""
     assert _witness_counts() == WITNESS_COUNTS
-    kinds = [dependency.kind for step in reseed_questions.P27_ROUTE
+    kinds = [dependency.kind for step in p27_route.P27_ROUTE
              for dependency in step.needs]
     assert (kinds.count(CHECKED), kinds.count(IF_BATCH), kinds.count(SOFT),
             kinds.count(ORDER)) == (34, 1, 2, 1)
@@ -676,16 +681,16 @@ def test_the_witness_counts_are_the_ones_the_report_cites():
 def test_only_checked_dependencies_are_called_checks():
     """The notice never says a command checks something it does not: only
     CHECKED dependencies are printed as `checks N`."""
-    labels = reseed_questions.KIND_LABELS
-    assert labels[reseed_questions.CHECKED] == "checks {}"
+    labels = p27_route.KIND_LABELS
+    assert labels[p27_route.CHECKED] == "checks {}"
     assert not any(label.startswith("checks") for kind, label in
-                   labels.items() if kind != reseed_questions.CHECKED)
-    numbers = {s.step: n for n, s in enumerate(reseed_questions.P27_ROUTE,
+                   labels.items() if kind != p27_route.CHECKED)
+    numbers = {s.step: n for n, s in enumerate(p27_route.P27_ROUTE,
                                                start=1)}
-    for number, step in enumerate(reseed_questions.P27_ROUTE, start=1):
+    for number, step in enumerate(p27_route.P27_ROUTE, start=1):
         first = _printed_block(number, step).splitlines()[0]
         parts = []
-        for kind in reseed_questions.DEPENDENCY_KINDS:
+        for kind in p27_route.DEPENDENCY_KINDS:
             nums = sorted(numbers[d.on] for d in step.needs if d.kind == kind)
             if nums:
                 parts.append(labels[kind].format(", ".join(map(str, nums))))
@@ -697,9 +702,9 @@ def test_only_checked_dependencies_are_called_checks():
 
 
 def test_the_notice_lists_every_step_in_order_with_what_it_does():
-    notice = reseed_questions.RETIREMENT_NOTICE
+    notice = p27_route.ROUTE_NOTICE
     positions = []
-    for number, step in enumerate(reseed_questions.P27_ROUTE, start=1):
+    for number, step in enumerate(p27_route.P27_ROUTE, start=1):
         block = _printed_block(number, step)
         assert step.does in block, step.step
         assert step.run in block, step.step
@@ -708,18 +713,18 @@ def test_the_notice_lists_every_step_in_order_with_what_it_does():
 
 
 def test_each_printed_step_states_its_material_inputs_and_limits():
-    assert set(MATERIAL) == {s.step for s in reseed_questions.P27_ROUTE}
-    for number, step in enumerate(reseed_questions.P27_ROUTE, start=1):
+    assert set(MATERIAL) == {s.step for s in p27_route.P27_ROUTE}
+    for number, step in enumerate(p27_route.P27_ROUTE, start=1):
         block = _printed_block(number, step)
         for phrase in MATERIAL[step.step]:
             assert phrase in block, (step.step, phrase)
 
 
 def test_the_notice_explains_the_dependency_kinds_and_dry_runs_first():
-    notice = reseed_questions.RETIREMENT_NOTICE
+    notice = p27_route.ROUTE_NOTICE
     preamble = notice[:notice.index(" 1. preimage_capture")]
-    for kind in reseed_questions.DEPENDENCY_KINDS:
-        assert reseed_questions.KIND_LABELS[kind].format("N") in preamble, kind
+    for kind in p27_route.DEPENDENCY_KINDS:
+        assert p27_route.KIND_LABELS[kind].format("N") in preamble, kind
     for phrase in ("a dry run is not a completed step", "--confirm",
                    "--local", "README", "never been run end to end",
                    "or stops without acting"):
@@ -727,7 +732,7 @@ def test_the_notice_explains_the_dependency_kinds_and_dry_runs_first():
 
 
 def test_the_notice_discloses_what_the_route_cannot_do_yet():
-    notice = reseed_questions.RETIREMENT_NOTICE
+    notice = p27_route.ROUTE_NOTICE
     assert "Python only" in notice and "GR-101" in notice
     for label in ("JavaScript", "Java", "C", "C++"):
         assert re.search(rf"(?<![\w+]){re.escape(label)}(?![\w+])", notice)
@@ -737,7 +742,7 @@ def test_the_notice_discloses_what_the_route_cannot_do_yet():
 
 
 def test_no_step_before_promotion_claims_verification_or_publication():
-    notice = reseed_questions.RETIREMENT_NOTICE
+    notice = p27_route.ROUTE_NOTICE
     promote = notice.index("question_promote")
     for claim in ("ORACLE_VERIFIED", "PUBLISHED", "trust_state"):
         assert notice.index(claim) > promote, claim
@@ -778,7 +783,7 @@ def test_each_step_requires_the_inputs_the_notice_says_it_needs(name,
     assert options <= _required_options(name), name
 
 
-@pytest.mark.parametrize("step", reseed_questions.P27_ROUTE,
+@pytest.mark.parametrize("step", p27_route.P27_ROUTE,
                          ids=lambda step: step.step)
 def test_every_flag_in_the_notice_is_a_real_option_of_that_command(step):
     named = set(re.findall(r"--[a-z][a-z-]*", step.run))
@@ -790,7 +795,7 @@ def test_every_flag_in_the_notice_is_a_real_option_of_that_command(step):
 def test_reference_review_actions_are_the_parser_choices():
     choices = next(action.choices for action in _parser(
         "reference_review")._actions if action.dest == "action")
-    step = next(s for s in reseed_questions.P27_ROUTE
+    step = next(s for s in p27_route.P27_ROUTE
                 if s.step == "reference_review")
     for action in ("submit", "approve", "activate"):
         assert action in choices and action in step.run
@@ -802,7 +807,7 @@ def test_each_step_names_the_switch_that_makes_it_act(command):
     switch, reads = WRITE_SWITCH[command]
     assert switch in _all_options(command)
     assert reads in _source(f"management/commands/{command}.py")
-    runs = [s.run for s in reseed_questions.P27_ROUTE if s.command == command]
+    runs = [s.run for s in p27_route.P27_ROUTE if s.command == command]
     assert runs and all(switch in run for run in runs), command
 
 
@@ -910,8 +915,9 @@ def test_batch_scoped_steps_refuse_an_unfrozen_batch(topic, staff,
                      stdout=StringIO())
 
 
-#: The placeholder starters the bank's creators actually store
-#: (bulk_seed.py, restore_questions.py). JavaScript, C and C++ have none.
+#: The placeholder starters the bank's creators stored (bulk_seed.py,
+#: restore_questions.py, both deleted by D-core). JavaScript, C and C++ have
+#: none. A historical constant: it is what existing placeholder rows hold.
 REAL_PLACEHOLDER_STARTERS = {
     "python": "class Solution:\n    def solve(self, *args, **kwargs):\n"
               "        pass",
@@ -934,16 +940,18 @@ PLACEHOLDER_ADMISSION = {
 }
 
 
-def test_the_real_placeholder_templates_are_the_ones_the_creators_store():
-    """SOURCE. Both creators store exactly a variadic Python stub and an
-    argument-free Java stub, and nothing for JavaScript, C or C++."""
-    for relative in ("management/commands/bulk_seed.py",
-                     "management/commands/restore_questions.py"):
-        source = _source(relative)
-        assert "def solve(self, *args, **kwargs):" in source, relative
-        assert "public void solve()" in source, relative
-        for other in ('"javascript":', '"c":', '"cpp":'):
-            assert other not in source, (relative, other)
+def test_the_placeholder_creators_are_gone():
+    """SOURCE. The two creators of the bank's placeholders, `bulk_seed` and
+    `restore_questions`, were deleted by D-core (QP-G89): no command creates
+    a placeholder question any more. `REAL_PLACEHOLDER_STARTERS` is therefore
+    a historical constant — what the existing placeholder rows hold (a
+    variadic Python stub and an argument-free Java stub; nothing for
+    JavaScript, C or C++), pinned in QP-G86b.3 while the creators existed."""
+    for name in ("bulk_seed", "restore_questions"):
+        assert not (COMMANDS_DIR / f"{name}.py").exists(), name
+    assert set(REAL_PLACEHOLDER_STARTERS) == {"python", "java"}
+    assert "*args, **kwargs" in REAL_PLACEHOLDER_STARTERS["python"]
+    assert "public void solve()" in REAL_PLACEHOLDER_STARTERS["java"]
 
 
 @pytest.mark.django_db
@@ -1748,7 +1756,7 @@ def test_reference_review_refuses_a_missing_reference(staff, action):
 def test_the_notice_states_the_real_limit_rules():
     """The defaults and bounds printed are read from the parsers and the
     command, not restated: reseed_generate has no maximum."""
-    route = reseed_questions.P27_ROUTE
+    route = p27_route.P27_ROUTE
     blocks = {s.step: _printed_block(n, s) for n, s in enumerate(route, 1)}
     generate = next(a for a in _parser("reseed_generate")._actions
                     if "--limit" in a.option_strings)
@@ -1782,7 +1790,7 @@ def test_the_notice_corrects_two_stale_p27_messages():
         "management/commands/reseed_orchestrate.py")
     assert "question-approval step that does not yet exist" in _source(
         "management/commands/oracle_execute.py")
-    notice = reseed_questions.RETIREMENT_NOTICE
+    notice = p27_route.ROUTE_NOTICE
     assert "closing message lists hidden tests before the contract" in notice
     assert "no question-approval step exists" in notice
 
@@ -1791,14 +1799,21 @@ README = BACKEND_DIR.parents[1] / "README.md"
 
 
 def _readme_row(command):
+    """The README table row whose first cell is `command` (in backticks) or,
+    for a row that names no command, exactly `command`."""
+    cells = (f"| `{command}` |", f"| {command} |")
     rows = [line for line in README.read_text(encoding="utf-8").splitlines()
-            if line.startswith(f"| `{command}` |")]
+            if line.startswith(cells)]
     assert len(rows) == 1, command
     return rows[0]
 
 
+#: The README row that documents the route (QP-G89: the command is gone).
+ROUTE_ROW = "P2.7 route (`groups/p27_route.py`)"
+
+
 def test_the_readme_gives_the_route_with_its_flags_and_warnings():
-    row = _readme_row("reseed_questions")
+    row = _readme_row(ROUTE_ROW)
     for phrase in ("--apply", "--confirm", "--execute", "--emit",
                    "--report-out", "--local", "not a completed",
                    "GR-102", "GR-103", "GR-104", "GR-105",
@@ -1817,12 +1832,16 @@ def test_the_readme_names_the_real_role_for_reseed_orchestrate():
     assert "no alias" in row and not row.endswith("| `reseed` |")
 
 
-def test_the_readme_lists_every_language_backfill_asks_an_llm_for():
-    assert set(backfill_boilerplate.TARGET_LANGUAGES) == {
-        "java", "cpp", "javascript", "c"}
+def test_the_readme_records_that_the_legacy_writers_are_gone():
+    """QP-G89: the README no longer offers the deleted commands, and says
+    why: the old sentence that backfill "still asks an LLM" was stale."""
     readme = README.read_text(encoding="utf-8")
-    assert ("`backfill_boilerplate` still asks an LLM for missing Java, "
-            "C++, JavaScript and C starters") in readme
+    assert "still asks an LLM" not in readme
+    for gone in ("reseed_questions", "backfill_boilerplate",
+                 "restore_questions", "cleanup_question_bank --apply"):
+        assert f"| `{gone}` |" not in readme, gone
+        assert not (COMMANDS_DIR / f"{gone.split()[0]}.py").exists(), gone
+    assert "is an unknown command" in readme
 
 
 def test_the_readme_describes_how_each_p27_command_writes():
@@ -1891,7 +1910,7 @@ def test_no_question_changes_whatever_its_suite_claims(topic, kind, mode):
 
     assert snapshot([question]) == before
     assert ledger_counts() == counts
-    assert refusal == reseed_questions.RETIREMENT_NOTICE
+    assert_unknown_command(refusal)
 
 
 @pytest.mark.django_db
@@ -2031,7 +2050,7 @@ FORBIDDEN_IMPORT_PARTS = frozenset({
 
 
 def _module_tree(path=None):
-    path = path or pathlib.Path(reseed_questions.__file__)
+    path = path or pathlib.Path(p27_route.__file__)
     return ast.parse(path.read_text(encoding="utf-8"))
 
 
@@ -2046,34 +2065,24 @@ def _imports(tree):
     return imported
 
 
-def test_the_command_module_imports_no_llm_network_or_write_machinery():
+def test_the_route_module_imports_no_llm_network_or_write_machinery():
     offending = {path for path in _imports(_module_tree())
                  if FORBIDDEN_IMPORT_PARTS & set(path.split("."))}
     assert offending == set()
 
 
-#: Everything the retired command may import. The deny-list above names what
-#: was thought of; this names what is allowed, so `subprocess`, `os`,
-#: `ctypes` or any module nobody listed is refused too. It cannot see
-#: attribute reflection through an allowed module (`logging.os`), which no
-#: static list can; that residual is stated in the QP-G86b.1 report.
-ALLOWED_IMPORTS = frozenset({
-    "logging", "re", "typing", "typing.NamedTuple",
-    "django.core.management.base",
-    "django.core.management.base.BaseCommand",
-    "django.core.management.base.CommandError",
-    "groups", "groups.hidden_tests", "groups.utils",
-    "groups.utils.normalize_output",
-    # the lazy import inside the retained `_readiness_blocker` validator
-    "groups.language_readiness",
-})
+#: Everything the route module may import (QP-G89: it was the retired
+#: command until D-core deleted it). The deny-list above names what was
+#: thought of; this names what is allowed, so `subprocess`, `os`, `ctypes`
+#: or any module nobody listed is refused too.
+ALLOWED_IMPORTS = frozenset({"typing", "typing.NamedTuple"})
 
 
-def test_the_command_module_imports_only_what_it_needs():
+def test_the_route_module_imports_only_what_it_needs():
     assert _imports(_module_tree()) - ALLOWED_IMPORTS == set()
 
 
-def test_the_command_module_makes_no_write_or_dynamic_call():
+def test_the_route_module_makes_no_write_or_dynamic_call():
     calls = set()
     for node in ast.walk(_module_tree()):
         if isinstance(node, ast.Call):
@@ -2099,7 +2108,7 @@ def test_no_llm_or_service_module_is_reachable_through_any_import():
     a validator importing a module that imports `ai_services` would make the
     LLM clients load with the command, whatever its own lines say.
     """
-    start = "groups.management.commands.reseed_questions"
+    start = "groups.p27_route"
     seen, todo = set(), [start]
     while todo:
         module = todo.pop()
@@ -2115,7 +2124,7 @@ def test_no_llm_or_service_module_is_reachable_through_any_import():
     reachable = {m for m in seen if _project_module_path(m)}
     assert {m for m in reachable
             if FORBIDDEN_IMPORT_PARTS & set(m.split("."))} == set()
-    assert start in reachable and len(reachable) > 1
+    assert start in reachable
 
 
 #: Commands that write or verify grading truth through an approved path,

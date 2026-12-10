@@ -34,7 +34,9 @@ from dataclasses import dataclass, field
 from django.db import transaction
 
 from common import languages
-from groups import execution_adapter, execution_contract
+from groups import (
+    execution_adapter, execution_contract, execution_identity,
+)
 from .engines.agentic_coach import trigger_agentic_coach, visible_case_diffs
 from .engines.elo_engine import EloEngine
 from .engines.hlr_engine import HLREngine
@@ -290,35 +292,42 @@ def wrapper_for(question, lang_key):
 
 class GradingUnavailable(Exception):
     """
-    The provider could not grade the submission (U2a).
+    The provider could not grade the submission (D-core Phase 0 + U2a,
+    reconciled in QP-G89).
 
     Raised for EVERY outcome not attributable to the program — transport and
-    auth failures, quota, a full queue, a polling deadline, In Queue /
-    Processing that never finished, Internal Error (13), Exec Format Error
-    (14), an unknown status, a missing or malformed status, an unrequested
-    status 4. None of them may become a learner verdict: the caller answers
-    503 and persists nothing.
+    auth failures, quota, a full queue, a polling or grading deadline, In
+    Queue / Processing that never finished, Internal Error (13), Exec Format
+    Error (14), an unknown status, a missing or malformed status, an
+    unrequested status 4. None of them may become a learner verdict: the
+    caller answers 503 and persists nothing about the learner.
 
-    `details` keeps its old meaning (the operator-readable line returned in
-    the 503 body); `outcome`, `category`, `provider_status_id` and
-    `case_index` are for operational logging and never carry program output.
+    `details` is the operator-readable line. It may carry provider text, so
+    it goes only to the SANITIZED log line and the sanitized ExecutionFailure
+    row — never to a learner. `outcome` and `retryable` may be returned to
+    the client; `category`, `provider_status_id` and `case_index` are
+    operator-only and never carry program output.
     """
 
-    def __init__(self, details, outcome=None, category="",
-                 provider_status_id=None, case_index=None):
+    def __init__(self, details, outcome=None, retryable=True,
+                 provider_status_id=None, category="", case_index=None):
         super().__init__(details)
         self.details = details
         self.outcome = outcome or execution_status.PROVIDER_UNAVAILABLE
-        self.category = category
+        self.retryable = retryable
         self.provider_status_id = provider_status_id
+        self.category = category
         self.case_index = case_index
 
     @classmethod
     def from_run(cls, run, case_index=None):
+        # The provider's own error line when it gave one; the classified
+        # description otherwise. `retryable` honours the runner's own flag
+        # and its categories (QP-G89; see `RunStatus.retryable`).
         return cls(run.message or run.describe(), outcome=run.outcome,
-                   category=run.category,
+                   retryable=run.retryable,
                    provider_status_id=run.provider_status_id,
-                   case_index=case_index)
+                   category=run.category, case_index=case_index)
 
 
 class ExecutionContractError(Exception):
@@ -354,6 +363,10 @@ class GradeResult:
     passed: int
     total: int
     results: list = field(default_factory=list)
+    #: Per-case provenance (D-core Phase 1): outcome, provider status, time,
+    #: memory, a hash of the output and the provider token — see
+    #: `execution_identity.case_record`. Stored on the submission.
+    case_records: list = field(default_factory=list)
 
     @property
     def all_passed(self):
@@ -408,7 +421,17 @@ class GradingService:
 
         passed = 0
         results = []
+        case_records = []
         test_cases = question.hidden_test_cases
+
+        # An empty suite has nothing to say about the program, so it cannot
+        # produce a verdict (D-core Phase 0). This used to fall through to
+        # `passed == total == 0` and grade every submission `accepted`.
+        # `_servable_questions()` already excludes such questions; this makes
+        # the grader refuse them on its own authority too.
+        if not test_cases:
+            raise ExecutionContractError(
+                f"question {question.pk} has no hidden test cases")
 
         for i, tc in enumerate(test_cases):
             # Both fields read WITHOUT assuming they are text. This used to be
@@ -479,20 +502,20 @@ class GradingService:
                 "time":            verdict.get('time'),
                 "memory":          verdict.get('memory'),
             })
+            case_records.append(
+                execution_identity.case_record(i + 1, outcome, verdict))
 
         total = len(test_cases)
 
         # One reduction, defined in `execution_status`: the first time-limit,
-        # compile or runtime case (suite order) decides; otherwise accepted
-        # only if every case was accepted. Identical to the previous scan for
-        # Judge0 ids 5, 6 and 7-12; what it no longer does is let an
-        # unrecognised status reach here and become wrong_answer.
-        #
-        # An EMPTY suite keeps its pre-U2a result ("accepted", vacuously):
-        # `_servable_questions()` already excludes such questions, and
-        # changing that is outside U2a's scope (reported as a residual risk).
-        final_status = (execution_status.final_status(r["outcome"] for r in results)
-                        if results else "accepted")
+        # compile, runtime or memory-limit case (suite order) decides;
+        # otherwise accepted only if every case was accepted. Identical to the
+        # previous scan for Judge0 ids 5, 6 and 7-12; what it no longer does
+        # is let an unrecognised status reach here and become wrong_answer.
+        # An empty suite never reaches here: it is refused above (D-core
+        # Phase 0), which retires the U2a "vacuously accepted" residual risk.
+        final_status = execution_status.final_status(
+            r["outcome"] for r in results)
 
         return GradeResult(
             stored_code=stored_code,
@@ -500,6 +523,7 @@ class GradingService:
             passed=passed,
             total=total,
             results=results,
+            case_records=case_records,
         )
 
     @staticmethod
@@ -654,13 +678,19 @@ class ProgressionService:
     """Persistence and learning-model updates for a graded submission."""
 
     @staticmethod
-    def apply_submission(user, question, language, difficulty, grade):
+    def apply_submission(user, question, language, difficulty, grade,
+                         on_persisted=None):
         """
         All learner-state mutation for one graded submission in a single
         transaction (§2.2): profile row locked first, then every mastery
         row that will be touched, ascending topic id. With the profile
         locked, the farming-guard check is race-free — two concurrent
         first solves serialize here and exactly one earns rating.
+
+        `on_persisted(submission)` runs INSIDE the transaction, right after
+        the submission row exists (D-core Phase 0). Submit uses it to complete
+        its idempotency claim atomically with the submission: if the callback
+        raises, the submission and every learning update roll back together.
 
         Returns (submission, elo_result, profile).
         """
@@ -701,6 +731,15 @@ class ProgressionService:
 
         exec_time, mem_used = first_case_stats(grade.results)
 
+        # Execution provenance (D-core Phase 1), computed BEFORE the
+        # transaction: it reads the latest runtime observation, and nothing
+        # that is not learner state belongs under the profile lock. Never
+        # raises — a provenance defect leaves a field empty, it does not fail
+        # the learner's submission.
+        provenance = execution_identity.submission_provenance(
+            question, language, grade,
+            limits_sent=execution_contract.judge0_resource_limits())
+
         with transaction.atomic():
             # Lock 1: the profile row — the per-user serialization point.
             profile, _ = (
@@ -735,7 +774,10 @@ class ProgressionService:
                 execution_time_ms=exec_time,
                 memory_used_kb=mem_used,
                 adaptive_eligible=adaptive_eligible,
+                **provenance,
             )
+            if on_persisted is not None:
+                on_persisted(submission)
 
             # The data-flywheel loop for the routing classifier is TRAINING
             # DATA, so an unverified verdict must not close it (M2 P2.7c), and
@@ -780,8 +822,9 @@ class ProgressionService:
                     "new_rating": round(profile.elo_rating, 2),
                     "rating_change": 0.0,
                     "insight": "Your code did not complete (compile error, "
-                               "runtime error or time limit), so your rating "
-                               "is unchanged. Fix it and submit again.",
+                               "runtime error, time limit or memory limit), "
+                               "so your rating is unchanged. Fix it and "
+                               "submit again.",
                 }
             elif all_passed and already_solved:
                 # Re-solving an already-accepted problem is legitimate

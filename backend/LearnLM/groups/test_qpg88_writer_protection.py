@@ -17,7 +17,6 @@ keeps new writers from appearing unreviewed, and the census.
 import ast
 import json
 import pathlib
-import runpy
 from io import StringIO
 
 import pytest
@@ -126,10 +125,11 @@ def test_a_suite_write_may_not_leave_an_llm_proposed_case(topic, staff,
 
 
 def test_there_is_one_definition_of_the_llm_tag():
-    from groups.management.commands import reseed_questions
+    """The retired generator that also defined it was deleted by D-core
+    (QP-G89); stored suites still carry the value, so it is pinned."""
     assert pre_image.SOURCE_LLM_UNVERIFIED_TAG == "llm_unverified"
-    assert reseed_questions.SOURCE_LLM_UNVERIFIED == \
-        pre_image.SOURCE_LLM_UNVERIFIED_TAG
+    assert tainted([{"stdin": "1", "expected_output": "1"}])[0]["source"] \
+        == pre_image.SOURCE_LLM_UNVERIFIED_TAG
 
 
 def test_the_content_classes_are_exactly_the_non_exempt_ones():
@@ -139,95 +139,60 @@ def test_the_content_classes_are_exactly_the_non_exempt_ones():
 
 
 # ═════════════════════════════════════════════════════════════
-# Retired writers (GR-98, GR-100)
+# Deleted writers (GR-98, GR-100; QP-G89)
 # ═════════════════════════════════════════════════════════════
+#
+# QP-G88 retired these in place; D-core deleted them, and QP-G89 took the
+# deletion: a deleted writer cannot run at all, which is stronger than one
+# that refuses. D-core's own `test_question_writer_guard` and
+# `common/test_destructive_seed_guard` assert the files are gone; these are
+# BEHAVIOURAL witnesses that calling one now changes nothing.
 
-RETIRED_COMMANDS = ("seed_problems", "seed_leetcode", "backfill_boilerplate")
+#: Every legacy command that wrote question content without review.
+DELETED_COMMANDS = ("reseed_questions", "seed_problems", "seed_leetcode",
+                    "backfill_boilerplate", "seed_data", "bulk_seed",
+                    "restore_questions", "cleanup_question_bank")
 
-
-@pytest.mark.django_db
-def test_seed_problems_no_longer_overwrites_a_question(topic):
-    question = make(topic, 9962, title="Remove Element")
-    make_verified(question)
-    with pytest.raises(CommandError, match="retired"):
-        call_command("seed_problems", stdout=StringIO())
-    question.refresh_from_db()
-    assert question.hidden_test_cases == CASES
-    assert question.hidden_wrapper_code == {}
-
-
-@pytest.mark.django_db
-def test_seed_leetcode_no_longer_overwrites_or_creates(topic):
-    before = Question.objects.count()
-    with pytest.raises(CommandError, match="retired"):
-        call_command("seed_leetcode", stdout=StringIO())
-    assert Question.objects.count() == before
-
-
-@pytest.mark.django_db
-def test_backfill_no_longer_writes_llm_starters(topic, monkeypatch):
-    """GR-100: refused before any question is read and before the LLM. The
-    generator is patched at its SOURCE, so no import path can reach it."""
-    from groups import ai_services
-
-    question = make(topic, 9963)
-    calls = []
-    monkeypatch.setattr(ai_services, "generate_starter_stubs",
-                        lambda *a, **k: calls.append(1) or {"java": "x"})
-    for argv in ((), ("--dry-run",)):
-        with CaptureQueriesContext(connection) as queries:
-            with pytest.raises(CommandError, match="retired"):
-                call_command("backfill_boilerplate", *argv, stdout=StringIO())
-        assert len(queries) == 0
-    assert calls == []
-    question.refresh_from_db()
-    assert set(question.boilerplate_code) == {"python"}
-
-
-@pytest.mark.parametrize("command", RETIRED_COMMANDS)
-def test_a_retired_command_refuses_before_reading_anything(command):
-    """Structural: `handle` raises before any other statement."""
-    tree = ast.parse((COMMANDS / f"{command}.py").read_text(encoding="utf-8"))
-    handle = next(node for node in ast.walk(tree)
-                  if isinstance(node, ast.FunctionDef) and node.name == "handle")
-    body = [node for node in handle.body
-            if not (isinstance(node, ast.Expr)
-                    and isinstance(node.value, ast.Constant))]
-    assert isinstance(body[0], ast.Raise), command
-
-
-#: Plain scripts that wrote question content against the DEFAULT alias —
-#: production in this repository — with no pre-image, role gate or audit.
-RETIRED_SCRIPTS = ("update_db.py", "update_db_missing_ranges.py",
+#: The scripts that wrote question content (or learner history) against the
+#: DEFAULT alias — production in this repository — with no pre-image, role
+#: gate or audit.
+DELETED_SCRIPTS = ("update_db.py", "update_db_missing_ranges.py",
                    "update_db_pascal.py", "scripts/add_two_numbers_seed.py",
                    "scripts/enrich_all.py",
                    "scripts/fix_add_two_numbers_wrapper.py",
-                   "scripts/fix_seed_data.py")
+                   "scripts/fix_seed_data.py", "scripts/clear_rows.py")
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("script", RETIRED_SCRIPTS)
-def test_a_retired_script_exits_before_touching_the_database(topic, script):
-    make(topic, 119, title="Pascal's Triangle II")
+@pytest.mark.parametrize("command", DELETED_COMMANDS)
+def test_a_deleted_writer_is_an_unknown_command_and_changes_nothing(
+        topic, command, monkeypatch):
+    """A trusted question beside it keeps every byte; no query runs and no
+    LLM entry point is reached (patched at its SOURCE module)."""
+    from groups import ai_services
+
+    question = make(topic, 9962, title="Remove Element")
+    make_verified(question)
+    before = pre_image.question_state(question)
+    count = Question.objects.count()
+    calls = []
+    for name in ("generate_starter_stubs", "generate_full_question"):
+        monkeypatch.setattr(ai_services, name,
+                            lambda *a, **k: calls.append(1) or {})
     with CaptureQueriesContext(connection) as queries:
-        with pytest.raises(SystemExit) as stopped:
-            runpy.run_path(str(BACKEND / script), run_name="__main__")
-    assert "retired" in str(stopped.value.code)
+        with pytest.raises(CommandError, match="Unknown command"):
+            call_command(command, stdout=StringIO())
     assert len(queries) == 0
-    assert Question.objects.get(pk=119).content == "A real statement."
+    assert calls == []
+    question.refresh_from_db()
+    assert pre_image.question_state(question) == before
+    assert Question.objects.count() == count
+    assert not (COMMANDS / f"{command}.py").exists()
 
 
-@pytest.mark.django_db
-def test_clear_rows_needs_a_disposable_environment_and_a_flag(monkeypatch):
-    """Learner history, not grading truth — but four raw DELETEs against the
-    default alias. Now behind the same gate as `seed_data`."""
-    monkeypatch.delenv("SPARKLM_ENV", raising=False)
-    monkeypatch.setattr("sys.argv", ["clear_rows.py"])
-    with CaptureQueriesContext(connection) as queries:
-        with pytest.raises(CommandError, match="SPARKLM_ENV"):
-            runpy.run_path(str(BACKEND / "scripts/clear_rows.py"),
-                           run_name="__main__")
-    assert len(queries) == 0
+@pytest.mark.parametrize("script", DELETED_SCRIPTS)
+def test_a_deleted_script_is_gone(script):
+    assert not (BACKEND / script).exists(), script
 
 
 # ═════════════════════════════════════════════════════════════
@@ -266,12 +231,13 @@ def _writes_question_content(source):
 #: Every module that writes graded question content, and why it may.
 #:   REVIEWED   pre-image + role gates + `record_action` inside the write
 #:              transaction (so the QP-G88 choke point applies)
-#:   CREATES    inserts NEW placeholder rows only, never an existing row
-#:   RETIRED    refuses every invocation before touching anything
 #:   LIBRARY    returns a value or restores a captured state; called only by
 #:              a REVIEWED command
 #:   NOT_GRADED the scanner's pattern matches, but what is written is not a
 #:              graded Question field (each one read and recorded here)
+#: QP-G89: the CREATES and RETIRED kinds are gone with their files (D-core
+#: deleted them; see DELETED_COMMANDS / DELETED_SCRIPTS above). No module
+#: in the merged tree creates placeholder questions any more.
 WRITER_INVENTORY = {
     # `REPAIRABLE_FIELD = "status"`: a reviewed status transition.
     "groups/management/commands/question_status.py": "NOT_GRADED",
@@ -294,19 +260,6 @@ WRITER_INVENTORY = {
     "groups/management/commands/reseed_statement.py": "REVIEWED",
     "groups/management/commands/rotate_suite.py": "REVIEWED",
     "groups/pre_image.py": "LIBRARY",
-    "groups/management/commands/bulk_seed.py": "CREATES",
-    "groups/management/commands/restore_questions.py": "CREATES",
-    "groups/management/commands/seed_data.py": "CREATES",
-    "groups/management/commands/backfill_boilerplate.py": "RETIRED",
-    "groups/management/commands/seed_leetcode.py": "RETIRED",
-    "groups/management/commands/seed_problems.py": "RETIRED",
-    "update_db.py": "RETIRED",
-    "update_db_missing_ranges.py": "RETIRED",
-    "update_db_pascal.py": "RETIRED",
-    "scripts/add_two_numbers_seed.py": "RETIRED",
-    "scripts/enrich_all.py": "RETIRED",
-    "scripts/fix_add_two_numbers_wrapper.py": "RETIRED",
-    "scripts/fix_seed_data.py": "RETIRED",
 }
 
 
@@ -337,19 +290,10 @@ def test_every_reviewed_writer_uses_the_pre_image_and_the_choke_point(
     assert "require_content_writable(" in source, relative
 
 
-@pytest.mark.parametrize("relative", sorted(
-    module for module, kind in WRITER_INVENTORY.items() if kind == "RETIRED"))
-def test_every_retired_writer_says_so(relative):
-    source = (BACKEND / relative).read_text(encoding="utf-8")
-    assert "QP-G88" in source and "retired" in source.lower(), relative
-
-
-@pytest.mark.parametrize("relative", sorted(
-    module for module, kind in WRITER_INVENTORY.items() if kind == "CREATES"))
-def test_a_creating_writer_never_updates_an_existing_row(relative):
-    source = (BACKEND / relative).read_text(encoding="utf-8")
-    for overwrite in ("update_or_create", ".update(", "bulk_update"):
-        assert overwrite not in source, (relative, overwrite)
+def test_every_inventoried_writer_exists_and_has_a_known_kind():
+    for relative, kind in WRITER_INVENTORY.items():
+        assert (BACKEND / relative).is_file(), relative
+        assert kind in ("REVIEWED", "LIBRARY", "NOT_GRADED"), relative
 
 
 # ═════════════════════════════════════════════════════════════

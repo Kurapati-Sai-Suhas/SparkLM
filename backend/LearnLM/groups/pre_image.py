@@ -157,8 +157,9 @@ def content_write_problems(question, action_class, suite=None):
        while it stays trusted: its approval, Oracle evidence and quality run
        describe the content as it was, and the learner model keeps learning
        from verdicts against content nobody verified. The documented order is
-       demote, repair, re-verify, promote. (The D-core branch enforces the same
-       rule with a database trigger, audit F1; this line has no such trigger.)
+       demote, repair, re-verify, promote. Since QP-G89 the database enforces
+       it too (D-core `groups_question_trusted_content_trg`, migration 0058,
+       audit F1); this check runs first and names the remedy.
     2. GR-98. A suite write may not store a case tagged `llm_unverified`: an
        LLM-proposed answer is not grading truth. `remediate_hidden_tests` is
        how a reviewed replacement clears the tag.
@@ -462,6 +463,29 @@ def differing_fields(record, question):
                  if captured[name] != live[name])
 
 
+#: The captured fields D-core's trusted-content trigger protects (0058):
+#: everything graded. `status` and `trust_state` are not among them.
+TRUSTED_CONTENT_FIELDS = ("content", "execution_contract_version",
+                          "boilerplate_code", "hidden_wrapper_code",
+                          "hidden_test_cases")
+
+
+def trusted_restore_fields(record, question):
+    """
+    The graded fields a restore of `record` would change while `question`
+    stays ORACLE_VERIFIED — () if none. Mirrors the trigger's own condition
+    exactly: trusted before (live) AND after (captured), and graded content
+    differs. A restore that also ends the trust (captured UNVERIFIED) is not
+    refused by the trigger and is not refused here.
+    """
+    if (question.trust_state != Question.TRUST_ORACLE_VERIFIED
+            or record.captured_state()["trust_state"]
+            != Question.TRUST_ORACLE_VERIFIED):
+        return ()
+    return tuple(name for name in differing_fields(record, question)
+                 if name in TRUSTED_CONTENT_FIELDS)
+
+
 class RollbackTarget:
     """One question's restore plan: what would be written, and what stops it."""
 
@@ -593,6 +617,52 @@ def _rollback(batch, actor, questions, allow_divergence, using):
                   .order_by("-applied_at", "-pk").first())
         if latest is not None and live_digest(question) != latest.post_digest:
             divergent.append(question.pk)
+
+    # A restore that keeps a question ORACLE_VERIFIED while changing its
+    # graded content is refused by D-core's trusted-content trigger (0058).
+    # Refused HERE, before anything is written, with the remedy — not as a
+    # database error halfway through the restore (QP-G89, Agent C finding 1).
+    trusted = {}
+    for pre_image in pre_images:
+        question = Question.objects.using(using).get(pk=pre_image.question_id)
+        fields = trusted_restore_fields(pre_image, question)
+        if fields:
+            trusted[question.pk] = fields
+    if trusted:
+        raise ContentWriteRefused(
+            "refusing this rollback: "
+            + "; ".join(f"question {pk} is ORACLE_VERIFIED and the restore "
+                        f"would change {', '.join(fields)} while it stays "
+                        f"trusted" for pk, fields in sorted(trusted.items()))
+            + ". Demote it first (question_demote), then roll back, "
+              "re-verify and promote again.")
+
+    # Nor is a rollback a back door around D-core's terminal status or the
+    # promotion chain (QP-G89, Agent E M1; GR-117): it may not bring a RETIRED
+    # question back, and it may not make a question ORACLE_VERIFIED again —
+    # trust is granted only by `question_promote`, which re-checks the
+    # reviews, the approval and the quality run. Refused before any write.
+    bypass = {}
+    for pre_image in pre_images:
+        question = Question.objects.using(using).get(pk=pre_image.question_id)
+        captured = pre_image.captured_state()
+        if (question.status == Question.STATUS_RETIRED
+                and captured["status"] != Question.STATUS_RETIRED):
+            bypass[question.pk] = (
+                f"is RETIRED (withdrawn for good); the restore would make it "
+                f"{captured['status']} again")
+        elif (captured["trust_state"] == Question.TRUST_ORACLE_VERIFIED
+                and question.trust_state != Question.TRUST_ORACLE_VERIFIED):
+            bypass[question.pk] = (
+                "is not ORACLE_VERIFIED; the restore would make it trusted "
+                "without the promotion chain")
+    if bypass:
+        raise ContentWriteRefused(
+            "refusing this rollback: "
+            + "; ".join(f"question {pk} {why}"
+                        for pk, why in sorted(bypass.items()))
+            + ". Retirement is final, and trust is granted only by "
+              "question_promote.")
 
     if divergent and not allow_divergence:
         raise DigestMismatch(

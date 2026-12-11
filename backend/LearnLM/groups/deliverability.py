@@ -33,7 +33,9 @@ own declared contract, is `STRUCTURAL_TYPE` or `STRUCTURAL_UNSUPPORTED`.
   * NOT a status filter and NOT a trust filter. A deliverable DRAFT question
     stays servable as practice, exactly as before; PUBLISHED questions are
     judged by the same rule and none of the six is structural. Adaptive
-    eligibility, Elo and mastery are not read or changed here.
+    eligibility, Elo and mastery are not read or changed here. The status
+    withholding (RETIRED, and since QP-G90 GR-124 BLOCKED) lives beside this
+    rule in `coding_views._servable_questions`, not in this module.
 
   * A migrated question returns on its own. Under v2 a `TreeNode` signature is
     READY, so the rule stops firing the moment `migrate_contract_v2` lands —

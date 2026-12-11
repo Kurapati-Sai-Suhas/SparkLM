@@ -27,7 +27,7 @@ commands. Nothing here is imported by a view, and
 and builds an HTTP response.
 """
 
-from groups import execution_status
+from groups import execution_status, judge0_diagnostics
 from groups.models import ReferenceSolution
 from groups.services import GradingService
 from groups.utils import normalize_output
@@ -42,13 +42,78 @@ class OracleError(Exception):
 
 
 class OracleUnavailable(OracleError):
-    """The execution service could not be reached. Transient; retry later."""
+    """
+    No result attributable to the reference came back: the provider failed,
+    or the result is ambiguous. Creates NO negative evidence about the
+    reference and certifies nothing (GR-121 / GR-50, QP-G90).
+
+    `kind` separates the causes; `outcome` is the execution_status outcome
+    when there is one; `retryable` says whether trying later can help. No
+    retry is performed here: one execution, one classification.
+    """
+
+    kind = "provider_failure"
+
+    def __init__(self, message="", *, outcome=None, retryable=None):
+        super().__init__(message)
+        self.outcome = outcome
+        self.retryable = retryable
+
+
+class OracleProtocolFailure(OracleUnavailable):
+    """
+    The provider answered with something that is not a usable result: not a
+    dict, no status, a status SparkLM never requested (Judge0 4) or an
+    unknown id. A protocol fault, not the reference's.
+    """
+
+    kind = "invalid_response"
+
+
+class OracleContention(OracleUnavailable):
+    """
+    An attributable status that a loaded provider also produces: a time
+    limit, or Judge0's "Runtime Error (Other)" (status 12 — SIGKILL, which is
+    what a host under memory pressure delivers). The reference is NOT blamed:
+    blocking a human-approved reference for the provider's load is the
+    GR-121 defect. Nothing is certified either; the operator re-runs later,
+    and a reference that times out on every run stays uncertified (never
+    BLOCKED automatically) until a human looks at it.
+    """
+
+    kind = "contention"
+
+
+#: Judge0 runtime-error ids that are ambiguous between the program and the
+#: provider. 7-11 are signals the PROGRAM raised (SIGSEGV, SIGXFSZ, SIGFPE,
+#: SIGABRT, a non-zero exit); 12 "Other" is mostly SIGKILL from outside.
+AMBIGUOUS_RUNTIME_STATUS_IDS = frozenset({12})
+
+
+def is_possible_contention(run):
+    """
+    Whether an attributable, non-completed `RunStatus` may be the provider's
+    load rather than the program: a time limit, or an ambiguous kill. The
+    ONE rule the Oracle and the reseed example check share.
+    """
+    if run.outcome == execution_status.TIME_LIMIT:
+        return True
+    return (run.outcome == execution_status.RUNTIME_ERROR
+            and run.provider_status_id in AMBIGUOUS_RUNTIME_STATUS_IDS)
+
+
+#: Non-attributable outcomes that are a protocol fault, not an outage.
+_INVALID_RESPONSE_OUTCOMES = frozenset({
+    execution_status.INVALID_PROVIDER_RESPONSE,
+    execution_status.UNKNOWN_PROVIDER_STATUS})
 
 
 class OracleFailed(OracleError):
     """
-    The reference solution did not run cleanly — compile error, crash, or
-    timeout. The problem must be BLOCKED: a reference that cannot execute
+    The reference solution did not run cleanly — a compile error, a crash
+    the program itself raised, or a memory limit. A time limit or an outside
+    kill is NOT this: it may be provider contention (`OracleContention`,
+    GR-121). The problem must be BLOCKED: a reference that cannot execute
     cannot define the answer, and generating tests from it would bake its
     failure into grading truth.
     """
@@ -187,10 +252,20 @@ class OracleService:
         # with the grader; a duplicated rule agrees only until one side is
         # edited. An answer key minted under different input semantics from the
         # grading is the exact failure this module exists to prevent.
-        verdict = self._runner(
-            executable, reference.language,
-            GradingService.prepare_stdin(question, reference.language, stdin)
-        )
+        prepared = GradingService.prepare_stdin(question, reference.language,
+                                                stdin)
+        try:
+            verdict = self._runner(executable, reference.language, prepared)
+        except Exception as exc:                              # noqa: BLE001
+            # A runner that raises is the execution service failing, not the
+            # reference (GR-121). It used to escape as a raw exception and
+            # end the operator command. Sanitized: this text is stored as
+            # the case detail of an OracleExecution row.
+            raise OracleUnavailable(
+                f"the runner raised {type(exc).__name__}: "
+                f"{judge0_diagnostics.sanitize(str(exc))}",
+                outcome=execution_status.PROVIDER_UNAVAILABLE,
+                retryable=True) from None
 
         # Classified by the one state machine (D-core Phase 0). A provider
         # fault — no status, queued, processing, internal error, exec-format
@@ -199,9 +274,25 @@ class OracleService:
         # provider, not the reference: unavailable, retry later.
         run = execution_status.classify_judge0(verdict)
         if not run.attributable:
-            raise OracleUnavailable(run.describe())
+            failure = (OracleProtocolFailure
+                       if run.outcome in _INVALID_RESPONSE_OUTCOMES
+                       else OracleUnavailable)
+            raise failure(run.describe(), outcome=run.outcome,
+                          retryable=run.retryable)
+
+        if not run.ran_to_completion and is_possible_contention(run):
+            # GR-121: a time limit or an outside kill may be the provider's
+            # load. Not the reference's defect, and not a certification.
+            raise OracleContention(
+                f"reference solution for question {question.pk} did not "
+                f"finish ({run.describe()}); this may be provider contention "
+                f"rather than the reference, so nothing is blamed or "
+                f"certified; re-run later",
+                outcome=run.outcome, retryable=True)
 
         if not run.ran_to_completion:
+            # A reference-program defect: compile error, a signal the program
+            # raised, a non-zero exit, a memory limit.
             raise OracleFailed(
                 f"reference solution for question {question.pk} did not run "
                 f"cleanly on {stdin!r}: status={verdict.get('status')!r} "

@@ -50,6 +50,14 @@ KINDS = (FUNCTION, IN_PLACE, OPERATIONS, IO_STREAM)
 
 RESULT_MARKER = "@@SPARKLM_RESULT@@"
 
+#: The name of the canonical wire contract (Phase 5, owner default D7): the
+#: harness owns `main` and I/O, reads the encoded case and writes
+#: RESULT_MARKER then the graded value. Recorded on version manifests and
+#: certification headers; NEVER written into
+#: `Question.execution_contract_version` (GR-94), which names legacy
+#: contracts only.
+CANONICAL_WIRE_CONTRACT = "canonical-1"
+
 _IDENTIFIER = re.compile(r"^[a-z][A-Za-z0-9]*$")
 _CLASS_NAME = re.compile(r"^[A-Z][A-Za-z0-9]*$")
 

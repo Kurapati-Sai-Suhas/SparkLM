@@ -167,7 +167,7 @@ class GateFailure(CommandError):
     """A gate refused. Nothing has been written."""
 
 
-def resolve_operator(username):
+def resolve_operator(username, alias=None):
     """
     The acting staff operator.
 
@@ -176,7 +176,7 @@ def resolve_operator(username):
     self-assignable on an AllowAny registration endpoint). A second
     authorization scheme would mean two definitions of "operator" that drift.
     """
-    return trust.resolve_operator(username)
+    return trust.resolve_operator(username, alias)
 
 
 def database_identity(alias):
@@ -270,6 +270,15 @@ CONTRACT_REPAIR_PROBE = (
 BOILERPLATE_REPAIR_PROBE = (
     ("groups_question", "boilerplate_code", "UPDATE"),)
 
+#: GR-106 (QP-G90): the operator-identity mapping decides who an operator IS.
+#: No technical role may create, change, remove or truncate it: a role that
+#: could map its own login to another staff account would defeat the check.
+OPERATOR_IDENTITY_FORBIDDEN = tuple(
+    (table, None, privilege)
+    for table in ("groups_operatoridentity", "groups_operatoridentitypolicy")
+    for privilege in ("INSERT", "UPDATE", "DELETE", "TRUNCATE"))
+
+
 #: Privileges the operation must NOT hold. Checked at the same moment as the
 #: required ones, so an over-granted role is refused rather than trusted.
 #: Policy becomes a runtime check instead of a comment.
@@ -283,7 +292,7 @@ STATEMENT_REPAIR_FORBIDDEN = (
     ("groups_question", "execution_contract_version", "UPDATE"),
     ("groups_question", "boilerplate_code", "UPDATE"),
     ("groups_question", "hidden_wrapper_code", "UPDATE"),
-)
+) + OPERATOR_IDENTITY_FORBIDDEN
 
 #: The mirror image for hidden-test repair: `content` becomes forbidden and
 #: `hidden_test_cases` becomes the one permitted write.
@@ -297,7 +306,7 @@ HIDDEN_TEST_REPAIR_FORBIDDEN = (
     ("groups_question", "execution_contract_version", "UPDATE"),
     ("groups_question", "boilerplate_code", "UPDATE"),
     ("groups_question", "hidden_wrapper_code", "UPDATE"),
-)
+) + OPERATOR_IDENTITY_FORBIDDEN
 
 
 #: And the third mirror: the contract role may change which harness runs, and
@@ -312,7 +321,7 @@ CONTRACT_REPAIR_FORBIDDEN = (
     ("groups_question", "trust_state", "UPDATE"),
     ("groups_question", "boilerplate_code", "UPDATE"),
     ("groups_question", "hidden_wrapper_code", "UPDATE"),
-)
+) + OPERATOR_IDENTITY_FORBIDDEN
 
 #: Boilerplate repair's mirror: the starter becomes the one permitted write and
 #: everything it might be used to reach — the statement, the keys, the contract
@@ -327,7 +336,7 @@ BOILERPLATE_REPAIR_FORBIDDEN = (
     ("groups_question", "trust_state", "UPDATE"),
     ("groups_question", "execution_contract_version", "UPDATE"),
     ("groups_question", "hidden_wrapper_code", "UPDATE"),
-)
+) + OPERATOR_IDENTITY_FORBIDDEN
 
 
 #: A status transition writes ONE column of the question.
@@ -385,7 +394,7 @@ STATUS_TRANSITION_FORBIDDEN = (
     ("groups_educationalreview", None, "UPDATE"),
     ("groups_educationalreview", None, "DELETE"),
     ("groups_educationalreview", None, "TRUNCATE"),
-)
+) + OPERATOR_IDENTITY_FORBIDDEN
 
 #: The COMPLETE production grant list for `learnlm_status_rw` (M2 P2.7h-8).
 #:
@@ -412,6 +421,10 @@ STATUS_ROLE_GRANTS = (
     # re-validated exactly as promotion re-validates them. Read, never written.
     "GRANT SELECT ON groups_qualityrun TO {role}",
     "GRANT SELECT ON groups_questionreview TO {role}",
+    # GR-115 (QP-G90): the exact QuestionVersion the evidence binds is
+    # READ (never written) to resolve the live version.
+    "GRANT SELECT ON groups_questionversion TO {role}",
+    "GRANT SELECT ON groups_educationalreview TO {role}",
 )
 
 
@@ -449,7 +462,7 @@ ORACLE_FORBIDDEN = (
     ("groups_referencesolution", None, "DELETE"),
     ("groups_oracleexecution", None, "UPDATE"),
     ("groups_oracleexecution", None, "DELETE"),
-)
+) + OPERATOR_IDENTITY_FORBIDDEN
 
 #: Recording a human's approval writes ONE table.
 APPROVAL_PROBE = (("groups_questionapproval", None, "INSERT"),)
@@ -502,6 +515,10 @@ APPROVAL_ROLE_GRANTS = (
     # manufacture either (GR-102, GR-104).
     "GRANT SELECT ON groups_qualityrun TO {role}",
     "GRANT SELECT ON groups_questionreview TO {role}",
+    # GR-115 (QP-G90): the exact QuestionVersion the evidence binds is
+    # READ (never written) to resolve the live version.
+    "GRANT SELECT ON groups_questionversion TO {role}",
+    "GRANT SELECT ON groups_educationalreview TO {role}",
 )
 
 #: Recording a quality-gate run writes ONE table (QP-G87, GR-102).
@@ -526,6 +543,9 @@ QUALITY_RUN_ROLE_GRANTS = (
     "GRANT SELECT ON groups_referencesolution TO {role}",
     "GRANT SELECT (id) ON groups_user TO {role}",
     "GRANT SELECT, INSERT ON groups_qualityrun TO {role}",
+    # GR-115 (QP-G90): the exact QuestionVersion the evidence binds is
+    # READ (never written) to resolve the live version.
+    "GRANT SELECT ON groups_questionversion TO {role}",
 )
 
 #: Recording a review writes ONE table (QP-G87, GR-104).
@@ -547,6 +567,9 @@ REVIEW_RECORD_ROLE_GRANTS = (
     "GRANT SELECT ON groups_qualityrun TO {role}",
     "GRANT SELECT (id) ON groups_user TO {role}",
     "GRANT SELECT, INSERT ON groups_questionreview TO {role}",
+    # GR-115 (QP-G90): the exact QuestionVersion the evidence binds is
+    # READ (never written) to resolve the live version.
+    "GRANT SELECT ON groups_questionversion TO {role}",
 )
 
 #: Promotion writes ONE column of the question and TWO of the approval.
@@ -596,7 +619,7 @@ ACTION_RECORDING_FORBIDDEN = (
     (ACTION_RECORDING_APPEND, None, "UPDATE"),
     (ACTION_RECORDING_APPEND, None, "DELETE"),
     (ACTION_RECORDING_APPEND, None, "TRUNCATE"),
-)
+) + OPERATOR_IDENTITY_FORBIDDEN
 
 #: Demotion writes ONE column and stamps nothing (M2 P2.7h-35).
 #:
@@ -655,7 +678,7 @@ APPROVAL_FORBIDDEN = (
     ("groups_educationalreview", None, "UPDATE"),
     ("groups_educationalreview", None, "DELETE"),
     ("groups_educationalreview", None, "TRUNCATE"),
-)
+) + OPERATOR_IDENTITY_FORBIDDEN
 
 #: What `quality_gate --record` must NOT be able to do: everything the oracle
 #: role may not, plus rewriting a recorded run or authoring a review.
@@ -732,7 +755,7 @@ PROMOTION_FORBIDDEN = (
     ("groups_educationalreview", None, "UPDATE"),
     ("groups_educationalreview", None, "DELETE"),
     ("groups_educationalreview", None, "TRUNCATE"),
-)
+) + OPERATOR_IDENTITY_FORBIDDEN
 
 #: The COMPLETE production grant list for `learnlm_promote_rw` (M2 P2.7h-7).
 #:
@@ -784,6 +807,10 @@ PROMOTION_ROLE_GRANTS = (
     # review against live state, so it reads both — and writes neither.
     "GRANT SELECT ON groups_qualityrun TO {role}",
     "GRANT SELECT ON groups_questionreview TO {role}",
+    # GR-115 (QP-G90): the exact QuestionVersion the evidence binds is
+    # READ (never written) to resolve the live version.
+    "GRANT SELECT ON groups_questionversion TO {role}",
+    "GRANT SELECT ON groups_educationalreview TO {role}",
 )
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -882,7 +909,7 @@ RESEED_LEDGER_FORBIDDEN = (
     ("groups_codesubmission", None, "INSERT"),
     ("groups_codesubmission", None, "UPDATE"),
     ("groups_codesubmission", None, "DELETE"),
-)
+) + OPERATOR_IDENTITY_FORBIDDEN
 
 #: The COMPLETE proposed grant list for `learnlm_reseed_rw`.
 #:
@@ -1071,7 +1098,12 @@ def run_gates(alias, operator_name, *, action, confirmed, require_production,
     Returns (operator, identity). Raises `GateFailure` otherwise — and a raise
     means nothing has been written, because every gate runs first.
     """
-    operator = resolve_operator(operator_name)
+    try:
+        operator = resolve_operator(operator_name, alias)
+    except GateFailure:
+        raise
+    except CommandError as exc:
+        raise GateFailure(str(exc)) from exc
     identity = gate_production_target(alias, require_production=require_production)
     if needs_write:
         # The ALLOW-list applies to production only. On a local or test

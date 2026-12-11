@@ -30,6 +30,7 @@ from django.db import DEFAULT_DB_ALIAS, connection, connections, transaction
 from django.db.utils import ProgrammingError, load_backend
 from django.utils import timezone
 
+from groups.conftest import bypassing_append_only
 from groups import provenance, question_artifact
 from groups.conftest import bound_approval, staff_account
 from groups.management.commands import _preimage_ops as ops
@@ -412,8 +413,9 @@ def test_promotion_refuses_a_changed_reference_hash(question, reference,
                                                     evidence, approval,
                                                     operator):
     approval.reference_source_hash = "0" * 64
-    QuestionApproval.objects.filter(pk=approval.pk).update(
-        reference_source_hash="0" * 64)
+    with bypassing_append_only():  # GR-110 test-only
+        QuestionApproval.objects.filter(pk=approval.pk).update(
+            reference_source_hash="0" * 64)
     with pytest.raises(CommandError, match="source hash has changed"):
         promote(DEFAULT_DB_ALIAS, question, operator)
 
@@ -421,10 +423,11 @@ def test_promotion_refuses_a_changed_reference_hash(question, reference,
 @pytest.mark.django_db
 def test_promotion_refuses_a_frozen_failing_quality_verdict(
         question, reference, evidence, approval, operator):
-    QuestionApproval.objects.filter(pk=approval.pk).update(
-        quality_outcome={"tier1_kill_rate": 0.5, "tier2_kill_rate": 1.0,
-                         "blockers": ["a Tier-1 mutant survived"],
-                         "mutant_identifiers": ["t1-a"]})
+    with bypassing_append_only():  # GR-110 test-only
+        QuestionApproval.objects.filter(pk=approval.pk).update(
+            quality_outcome={"tier1_kill_rate": 0.5, "tier2_kill_rate": 1.0,
+                             "blockers": ["a Tier-1 mutant survived"],
+                             "mutant_identifiers": ["t1-a"]})
     with pytest.raises(CommandError, match="FAILING quality verdict"):
         promote(DEFAULT_DB_ALIAS, question, operator)
 
@@ -895,8 +898,9 @@ def test_an_approval_stamped_under_the_lock_is_not_stamped_twice(
     marker = timezone.now() - timedelta(days=1)
 
     def interfere():
-        QuestionApproval.objects.filter(pk=approval.pk).update(
-            promoted_at=marker, promoted_by_id=operator.pk)
+        with bypassing_append_only():  # GR-110 test-only
+            QuestionApproval.objects.filter(pk=approval.pk).update(
+                promoted_at=marker, promoted_by_id=operator.pk)
 
     with pytest.raises(CommandError, match="stamp it twice"):
         promote_with_interference(question, operator, interfere)

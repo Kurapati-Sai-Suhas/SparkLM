@@ -71,7 +71,7 @@ class Command(BaseCommand):
         alias = options["alias"]
         writing = options["apply"]
 
-        operator = ops.resolve_operator(options["operator"])
+        operator = ops.resolve_operator(options["operator"], alias)
         identity = ops.gate_production_target(
             alias, require_production=not options["local"])
 

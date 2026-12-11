@@ -70,7 +70,7 @@ class Command(BaseCommand):
 
     def handle(self, *args, **options):
         alias = options["alias"]
-        reviewer = trust.resolve_operator(options["operator"])
+        reviewer = trust.resolve_operator(options["operator"], alias)
         decision = DECISIONS[options["decision"]]
         findings = (options["findings"] or "").strip()
 
@@ -126,8 +126,11 @@ class Command(BaseCommand):
                 "refusing to record this review:\n  • "
                 + "\n  • ".join(problems))
 
+        # GR-115: the review names the recorded version it covered.
+        version = evidence.live_version(question, using=alias)
         with transaction.atomic(using=alias):
             review = QuestionReview(
+                question_version=version,
                 # Objects read through `alias`, so the row is bound to that
                 # connection and `full_clean` validates its foreign keys
                 # there, not on `default`.

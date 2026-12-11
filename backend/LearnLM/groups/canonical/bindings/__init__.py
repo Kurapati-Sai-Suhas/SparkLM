@@ -132,19 +132,45 @@ _GENERATOR_MODULES = ("groups.canonical.types", "groups.canonical.kinds",
                       "groups.canonical.bindings.cpp")
 
 
-def generator_digest():
+#: The five languages a binding exists for (Phase 5).
+CERTIFIABLE_LANGUAGES = ("python", "javascript", "java", "c", "cpp")
+
+#: Modules every language's starter and harness depend on. A change here
+#: stales EVERY language's certification.
+SHARED_GENERATOR_MODULES = ("groups.canonical.types",
+                            "groups.canonical.kinds",
+                            "groups.canonical.bindings",
+                            "groups.canonical.bindings.profiles")
+
+
+def generator_digest(language=None):
     """
     A digest of the code that GENERATES canonical starters and harnesses
     (D-core rule L3). Certification is keyed to it, so a generator change —
-    an environment change that creates no question version — makes every
+    an environment change that creates no question version — makes a
     certification STALE until it is re-earned (audit F9).
+
+    Per language since Phase 5 (S1): `generator_digest("java")` covers the
+    shared modules plus `bindings.java` only, so an edit to the Java binding
+    stales Java and nothing else, while an edit to a shared module stales
+    all five. `generator_digest()` (no language) keeps the all-modules
+    digest that version manifests record.
     """
     import hashlib
     import importlib
     import inspect
 
+    if language is None:
+        names = _GENERATOR_MODULES
+    else:
+        if language not in CERTIFIABLE_LANGUAGES:
+            raise LanguageUnsupported(language, ["no binding exists"])
+        names = SHARED_GENERATOR_MODULES + (
+            f"groups.canonical.bindings.{language}",)
     hasher = hashlib.sha256()
-    for name in _GENERATOR_MODULES:
+    if language is not None:
+        hasher.update(b"per-language\0" + language.encode() + b"\0")
+    for name in names:
         source = inspect.getsource(importlib.import_module(name))
         hasher.update(name.encode() + b"\0" + source.encode("utf-8") + b"\0")
     return hasher.hexdigest()

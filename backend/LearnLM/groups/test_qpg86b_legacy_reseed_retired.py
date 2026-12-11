@@ -82,6 +82,7 @@ from django.db import IntegrityError, connections, transaction
 from django.test.utils import CaptureQueriesContext
 from django.utils.connection import BaseConnectionHandler
 
+from groups.conftest import bypassing_append_only
 from groups import (
     ai_services, coding_views, content_quarantine, hidden_test_quality,
     oracle, oracle_pipeline, p27_route, pre_image, question_artifact,
@@ -1503,6 +1504,9 @@ def _walk_the_chain(tmp_path, topic, staff, monkeypatch):
     call_command("oracle_execute", "--question", str(question.pk),
                  "--execute", "--operator", staff.username,
                  stdout=StringIO())
+    # GR-115 (QP-G90): the evidence binds a recorded version of the content.
+    from groups import question_versions
+    question_versions.snapshot_legacy(question, label="test-g86b-chain")
     spec = tmp_path / "chain-spec.json"
     spec.write_text(json.dumps({
         "question": question.pk, "input_contract": {"description": "n"},
@@ -1601,11 +1605,17 @@ def test_publication_re_checks_the_reference_the_evidence_and_the_bound_evidence
     assert any("no successful oracle execution" in b for b in blockers())
 
     _evidence(question, reference, staff)
-    QuestionApproval.objects.filter(pk=approval.pk).update(review=None)
+    with bypassing_append_only():  # GR-110 test-only
+        # question_version too: since GR-115 a version-bound approval must
+        # rest on a run and a review (CHECK), so the tampered row is shaped
+        # like the pre-QP-G87 row it imitates.
+        QuestionApproval.objects.filter(pk=approval.pk).update(
+            review=None, question_version=None)
     assert any("names no recorded review" in b for b in blockers())
 
-    QuestionApproval.objects.filter(pk=approval.pk).update(
-        review=approval.review, quality_run=None)
+    with bypassing_append_only():  # GR-110 test-only
+        QuestionApproval.objects.filter(pk=approval.pk).update(
+            review=approval.review, quality_run=None)
     assert any("names no recorded quality run" in b for b in blockers())
 
     reference.deactivate()

@@ -223,9 +223,13 @@ def test_the_forbidden_set_covers_every_grading_truth_field():
                        "execution_contract_version", "boilerplate_code",
                        "hidden_wrapper_code"}
 
-    table_level = {privilege for _t, column, privilege
-                   in ops.STATEMENT_REPAIR_FORBIDDEN if column is None}
+    table_level = {privilege for table, column, privilege
+                   in ops.STATEMENT_REPAIR_FORBIDDEN
+                   if column is None and table == "groups_question"}
     assert table_level == {"INSERT", "DELETE", "TRUNCATE"}
+    # QP-G90 GR-106: the operator-identity mapping tables join every list.
+    assert set(ops.OPERATOR_IDENTITY_FORBIDDEN) <= set(
+        ops.STATEMENT_REPAIR_FORBIDDEN)
 
 
 def test_capture_still_probes_its_own_operation():

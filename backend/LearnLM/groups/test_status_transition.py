@@ -31,6 +31,7 @@ from django.db import DEFAULT_DB_ALIAS, connections, transaction
 from django.db.utils import ProgrammingError, load_backend
 from django.utils import timezone
 
+from groups.conftest import bypassing_append_only
 from groups import pre_image, provenance, question_artifact
 from groups.conftest import bound_approval, staff_account
 from groups.management.commands import _preimage_ops as ops
@@ -389,8 +390,9 @@ def test_publishing_without_an_approval_is_refused(pending, batch, reference,
 def test_publishing_an_unpromoted_approval_is_refused(pending, batch,
                                                       reference, evidence,
                                                       approval, operator):
-    QuestionApproval.objects.filter(pk=approval.pk).update(
-        promoted_at=None, promoted_by_id=None)
+    with bypassing_append_only():  # GR-110 test-only
+        QuestionApproval.objects.filter(pk=approval.pk).update(
+            promoted_at=None, promoted_by_id=None)
     Question.objects.filter(pk=pending.pk).update(
         trust_state=Question.TRUST_ORACLE_VERIFIED, verified_language="python")
     pending.refresh_from_db()
@@ -402,8 +404,9 @@ def test_publishing_an_unpromoted_approval_is_refused(pending, batch,
 def test_publishing_a_drifted_artifact_is_refused(pending, batch, reference,
                                                   evidence, approval,
                                                   operator):
-    QuestionApproval.objects.filter(pk=approval.pk).update(
-        artifact_digest="c" * 64)
+    with bypassing_append_only():  # GR-110 test-only
+        QuestionApproval.objects.filter(pk=approval.pk).update(
+            artifact_digest="c" * 64)
     Question.objects.filter(pk=pending.pk).update(
         trust_state=Question.TRUST_ORACLE_VERIFIED, verified_language="python")
     pending.refresh_from_db()
@@ -687,7 +690,11 @@ def test_the_documented_grant_list_is_sufficient(question, batch, operator):
     and "referencesolution" not in grant
     and "oracleexecution" not in grant
     and "qualityrun" not in grant
-    and "questionreview" not in grant])
+    and "questionreview" not in grant
+    # GR-115 (QP-G90): the version and educational reads are publication-
+    # only as well; 	est_publication_needs_each_evidence_read covers them.
+    and "questionversion" not in grant
+    and "educationalreview" not in grant])
 def test_every_documented_grant_is_necessary(dropped, question, batch,
                                              operator):
     remaining = [g for g in ops.STATUS_ROLE_GRANTS if g != dropped]
@@ -722,7 +729,10 @@ def test_publication_needs_the_approval_reads(question, batch, reference,
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("table", ["groups_qualityrun",
-                                   "groups_questionreview"])
+                                   "groups_questionreview",
+                                   # GR-115 (QP-G90)
+                                   "groups_questionversion",
+                                   "groups_educationalreview"])
 def test_publication_needs_each_evidence_read(question, batch, reference,
                                               evidence, approval, operator,
                                               table):
@@ -1103,8 +1113,9 @@ def test_publishing_a_reference_that_changed_since_approval_is_refused(
     is not the implementation anyone vouched for — and every oracle execution
     on record was produced by the old one.
     """
-    QuestionApproval.objects.filter(pk=approval.pk).update(
-        reference_source_hash="f" * 64)
+    with bypassing_append_only():  # GR-110 test-only
+        QuestionApproval.objects.filter(pk=approval.pk).update(
+            reference_source_hash="f" * 64)
 
     with pytest.raises(ops.GateFailure, match="has changed since approval"):
         move(publishable, batch, operator, Question.STATUS_PUBLISHED)

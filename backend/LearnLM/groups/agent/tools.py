@@ -371,10 +371,15 @@ def get_problem_context(session, question_id):
     """
     question_id = _as_id(question_id)
     session.require_offered(question_id)
-    question = Question.objects.select_related("topic").filter(
-        pk=question_id).first()
-    if question is None:
+    # Servable NOW, not merely offered earlier (GR-124, QP-G90): a question
+    # blocked or retired after it was offered is no longer shown.
+    from groups.coding_views import _servable_question
+
+    if not Question.objects.filter(pk=question_id).exists():
         raise ToolError(f"no such question: {question_id}")
+    question = _servable_question(question_id)
+    if question is None:
+        raise ToolError(f"question {question_id} is not available")
 
     return {
         "question_id": question.pk,
@@ -404,9 +409,15 @@ def get_tutor_context(session, question_id):
         .order_by("-id")
         .values("status", "language", "execution_time_ms")[:5])
 
-    question = Question.objects.filter(pk=question_id).first()
-    if question is None:
+    # Servable NOW (GR-124, QP-G90): a blocked or retired question's
+    # statement is not shown again, even to explain a past attempt.
+    from groups.coding_views import _servable_question
+
+    if not Question.objects.filter(pk=question_id).exists():
         raise ToolError(f"no such question: {question_id}")
+    question = _servable_question(question_id)
+    if question is None:
+        raise ToolError(f"question {question_id} is not available")
 
     return {
         "question_id": question_id,
@@ -431,9 +442,21 @@ def grade_submission(session, question_id, language, source, commit=False,
     """
     question_id = _as_id(question_id)
     session.require_offered(question_id)
-    question = Question.objects.filter(pk=question_id).first()
+    # Re-fetched through the ONE serving predicate, not a bare `filter(pk=)`
+    # (GR-85, QP-G90). The offered set records what WAS servable; a question
+    # retired, emptied or made undeliverable after the offer must not be
+    # graded, let alone persisted with commit=True. The predicate is reused
+    # as is: its semantics (incl. the open BLOCKED policy) are not decided
+    # here.
+    from groups.coding_views import _servable_question
+
+    question = _servable_question(question_id)
     if question is None:
-        raise ToolError(f"no such question: {question_id}")
+        if not Question.objects.filter(pk=question_id).exists():
+            raise ToolError(f"no such question: {question_id}")
+        # Names nothing hidden — not which exclusion applied, not the suite.
+        raise ToolError("this question cannot be graded right now: it is no "
+                        "longer available")
     if not isinstance(source, str) or not source.strip():
         raise ToolError("grade_submission needs source code")
 

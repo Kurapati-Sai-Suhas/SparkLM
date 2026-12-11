@@ -87,7 +87,7 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         alias = options["alias"]
         dry_run = options["dry_run"]
-        operator = trust.resolve_operator(options["operator"])
+        operator = trust.resolve_operator(options["operator"], alias)
 
         # Every reason promotion would be refused, collected rather than
         # raised one at a time. `--dry-run` prints the whole list; the write
@@ -267,6 +267,13 @@ class Command(BaseCommand):
             # value being trusted is the value under lock (QP-G87, GR-102).
             drift = evidence.quality_run_problems(run, locked,
                                                   locked_reference)
+            # GR-115, under the lock: the approved version is still the live
+            # one, and no educational REJECT/REVISE of it landed meanwhile
+            # (0065: a concurrent insert waits for this advisory lock).
+            evidence.lock_version_for_educational_review(
+                stamped.question_version_id, using=alias)
+            drift = drift + evidence.approval_version_problems(
+                stamped, locked, using=alias)
             if drift:
                 raise CommandError(
                     "the quality evidence stopped describing this question "

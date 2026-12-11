@@ -101,7 +101,7 @@ class Command(BaseCommand):
 
         # ── Every check runs before any write. A partially-validated insert
         # would leave a row that later commands must special-case.
-        operator = trust.resolve_operator(options["operator"])
+        operator = trust.resolve_operator(options["operator"], alias)
         # Which database this IS, rather than which one was demanded: the
         # production contract applies on production, and this command is also
         # run against throwaway databases by its own tests.

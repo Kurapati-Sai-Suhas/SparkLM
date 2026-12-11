@@ -19,7 +19,7 @@ from groups.models import Question, QualityRun, QuestionReview
 from groups.oracle import canonical_reference, canonical_reference_problem
 
 
-def resolve_operator(username):
+def resolve_operator(username, alias=None):
     """
     The acting staff user, or a CommandError.
 
@@ -30,6 +30,11 @@ def resolve_operator(username):
     deliberately not `is_superuser`, which would silently make the approving
     population smaller than the operator population that already approves
     references.
+
+    `alias` is the connection the command writes through. With operator
+    identity enforcement on (GR-106, QP-G90), the authenticated database
+    login of THAT connection must be mapped to this staff account; without
+    an alias the operator is refused (`groups.operator_identity`).
     """
     if not username:
         raise CommandError("--operator is required")
@@ -42,6 +47,9 @@ def resolve_operator(username):
         raise CommandError(
             f"{username} is not staff; question approval is an operator "
             f"action")
+    from groups import operator_identity
+
+    operator_identity.verify(user, alias)
     return user
 
 

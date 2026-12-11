@@ -164,9 +164,18 @@ a write-capable role.
 | `TEST_POSTGRES_USER` | Test role. Default `postgres`, per `docker-compose.yml`. | Needs CREATE DATABASE locally; a read-only role cannot run the suite. |
 | `TEST_POSTGRES_PASSWORD` | Password for the local test role. Default is the committed docker-compose value — not a secret. | Never put a production credential here. |
 | `TEST_POSTGRES_PORT` | Default `5432`. | — |
+| `SPARKLM_MIGRATION_PROBE` | QP-G90: set to `1` to run the opt-in migration probes in `backend/LearnLM/migration_probes/` (they migrate the schema backwards and forwards). Unset, every probe is skipped. | The probes refuse a non-local host and any database not named `learnlm_g90_probe*`; never set it in Render. |
+| `SPARKLM_PROBE_DB` | QP-G90: the probe's own database. Default `learnlm_g90_probe_migrations`; the name must start with `learnlm_g90_probe`. | A shared database would be migrated backwards; the prefix check refuses anything else. |
 
-**These are test-only.** They are read by `sparklm_test_isolation.py` and
-`conftest.py`, never by application code, and they are not set in Render.
+**These are test-only.** They are read by `sparklm_test_isolation.py`,
+`conftest.py` and `migration_probes/conftest.py`, never by application code,
+and they are not set in Render.
+
+## Operator identity (QP-G90, GR-106)
+
+| Variable | What it does | Risk if wrong |
+|---|---|---|
+| `SPARKLM_OPERATOR_IDENTITY` | Set to `enforce` to require, for every operator command, that the database login behind the connection maps to the `--operator` staff account (`groups/operator_identity.py`, `docs/OPERATOR_IDENTITY.md`). It can only turn enforcement ON: the authoritative switch is the `groups_operatoridentitypolicy` row, which the database triggers read. Any other value, or unset, defers to that row. | Unset in Render today (production activation is NOT authorized). Setting it without per-person login roles and mappings makes every operator command refuse — fail-closed, not unsafe. |
 
 ## Known gap — media storage is ephemeral
 

@@ -302,22 +302,38 @@ def check_example(question, reference, arguments, claimed_output, runner, *,
     prepared = GradingService.prepare_stdin(
         question, reference.language, stdin)
 
+    from groups import judge0_diagnostics
+    from groups.oracle import is_possible_contention
+
     try:
         verdict = runner(executable, reference.language, prepared)
     except Exception as exc:                                  # noqa: BLE001
+        # The execution service failing, not the reference. Sanitized: the
+        # exception text may carry a URL, host or token (GR-121).
         record["verdict"] = EXAMPLE_UNRESOLVED
-        record["detail"] = f"the runner failed: {type(exc).__name__}: {exc}"
+        record["detail"] = (f"the runner failed: {type(exc).__name__}: "
+                            f"{judge0_diagnostics.sanitize(str(exc))}")
+        return record
+
+    # Classified FIRST (GR-121): a non-dict response used to crash on
+    # `verdict.get`, and a provider failure's stderr — provider text, not
+    # the program's — used to be copied into the record.
+    run = execution_status.classify_judge0(verdict)
+    if not run.attributable:
+        # A provider fault says nothing about the reference (D-core Phase 0).
+        record["verdict"] = EXAMPLE_UNRESOLVED
+        record["detail"] = f"execution unavailable: {run.describe()}"
         return record
 
     record["status_id"] = verdict.get("status_id")
     record["stderr"] = (verdict.get("stderr") or "")[:400]
 
-    # A provider fault says nothing about the reference (D-core Phase 0); it
-    # used to be filed as the reference's runtime error.
-    run = execution_status.classify_judge0(verdict)
-    if not run.attributable:
+    if not run.ran_to_completion and is_possible_contention(run):
+        # A time limit or an outside kill may be the provider's load: the
+        # same rule as the Oracle. Unresolved, never the reference's error.
         record["verdict"] = EXAMPLE_UNRESOLVED
-        record["detail"] = f"execution unavailable: {run.describe()}"
+        record["detail"] = (f"inconclusive: {run.describe()} may be provider "
+                            f"contention, not the reference; re-run later")
         return record
 
     if not run.ran_to_completion:

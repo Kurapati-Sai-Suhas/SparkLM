@@ -10,6 +10,7 @@ from sklearn.ensemble import RandomForestClassifier
 from sklearn.metrics import brier_score_loss, roc_auc_score
 from sklearn.model_selection import train_test_split
 
+from groups import execution_status
 from groups.hybrid_router import RoutingClassifier
 from groups.models import RecommendationLog, UserCodingProfile
 from learning.router import FEATURES_V2, outcome_stats
@@ -62,9 +63,19 @@ def build_outcome_dataset(logs):
         statuses = list(
             # adaptive_eligible only (M2 P2.7c): this is classifier TRAINING
             # DATA. An unverified label teaches the router a falsehood.
+            #
+            # Knowledge evidence only (GR-119, QP-G90): the SAME rule serving
+            # applies (`hybrid_router.compute_routing_telemetry`, GR-83). A
+            # compile, runtime, time or memory-limit verdict says nothing
+            # about the learner's algorithm: it is neither a success nor a
+            # failure and does not occupy a window slot. Counting it as a
+            # failure here trained the router on features it never sees at
+            # serve time. Read at call time from the one shared definition;
+            # nothing stored is rewritten.
             CodeSubmission.objects.filter(
                 user=log.user, submitted_at__lt=log.created_at,
                 adaptive_eligible=True,
+                status__in=execution_status.KNOWLEDGE_EVIDENCE_STATUSES,
             ).order_by('-submitted_at').values_list('status', flat=True)[:OUTCOME_WINDOW]
         )
         if statuses:

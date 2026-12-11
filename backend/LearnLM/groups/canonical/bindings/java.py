@@ -22,6 +22,8 @@ from groups.canonical.bindings import mangle, ordered_dependencies, types_used
 NAME = "java"
 
 IMPORTS = """import java.util.*;
+import java.util.function.*;
+import java.util.stream.*;
 import java.io.*;
 import java.math.*;
 import java.nio.charset.StandardCharsets;

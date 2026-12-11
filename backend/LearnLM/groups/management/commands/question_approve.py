@@ -75,7 +75,7 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         alias = options["alias"]
         dry_run = options["dry_run"]
-        operator = trust.resolve_operator(options["operator"])
+        operator = trust.resolve_operator(options["operator"], alias)
 
         # Which database this IS, so the production contract applies on
         # production while the command stays usable on a test database.
@@ -171,6 +171,28 @@ class Command(BaseCommand):
         problems.extend(evidence.rejection_problems(question, recomputed,
                                                     using=alias))
 
+        # ── GR-115: the exact version ───────────────────────────────────
+        #
+        # The approval binds the recorded version whose content is what the
+        # question holds now (the D-core legacy snapshot). The run and the
+        # review must name that same version, and no EducationalReview may
+        # have REJECTED or REVISED it. A separate stage: an ACCEPTING
+        # technical review does not satisfy the educational one, nor the
+        # reverse.
+        version = evidence.live_version(question, using=alias)
+        if version is None:
+            problems.append(
+                f"question {question.pk}'s live content is not a recorded "
+                f"QuestionVersion (GR-115): an approval binds an exact "
+                f"version. Snapshot it (question_versions --question "
+                f"{question.pk} --apply), re-run the gate and re-review on "
+                f"that version, then approve.")
+        else:
+            problems.extend(evidence.evidence_version_problems(
+                version, run, review))
+            problems.extend(evidence.educational_problems(
+                version.pk, using=alias, approver_id=operator.pk))
+
         # ── Already approved ────────────────────────────────────────────
         #
         # Scoped to THIS digest, not to the question. The model is append-only
@@ -205,7 +227,17 @@ class Command(BaseCommand):
                 "refusing to approve:\n  • " + "\n  • ".join(problems))
 
         with transaction.atomic(using=alias):
+            # An educational REJECT recorded while this command ran is seen
+            # here or waits for this commit (0065 advisory lock, GR-115).
+            evidence.lock_version_for_educational_review(version.pk,
+                                                         using=alias)
+            late = evidence.educational_problems(version.pk, using=alias,
+                                                 approver_id=operator.pk)
+            if late:
+                raise CommandError(
+                    "refusing to approve:\n  • " + "\n  • ".join(late))
             approval = QuestionApproval(
+                question_version_id=version.pk,
                 question=question,
                 reference=reference,
                 reference_source_hash=reference.source_hash,

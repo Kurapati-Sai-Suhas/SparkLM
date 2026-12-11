@@ -51,7 +51,10 @@ from groups.utils import normalize_output
 #: instead of being reinterpreted under the new ones. The thresholds are
 #: framed into the binding as well, so changing either number invalidates
 #: every outstanding run even if nobody remembers to bump this.
-QUALITY_POLICY_VERSION = "quality-gate/v1"
+#:
+#: v2 since QP-G90 (Agent B, GR-120): how mutant kills are attributed
+#: changed, so a v1 run measured something the gate no longer means.
+QUALITY_POLICY_VERSION = "quality-gate/v2"
 
 #: Outcomes a stored mutant result may carry. Anything else is malformed.
 KNOWN_OUTCOMES = frozenset({gate.KILLED, gate.SURVIVED, gate.EQUIVALENT,
@@ -113,11 +116,18 @@ def _case_frames(case):
 
 
 def _suite_frames(question):
+    """
+    The suite IN STORED ORDER (binding v3, GR-112). v2 sorted the encoded
+    cases, so a reordered suite kept its binding although the gate (and a
+    learner) meets the cases in order: the first failing case is what a
+    submission reports, and an order change is a content change.
+    """
     cases = question.hidden_test_cases
     cases = cases if isinstance(cases, list) else []
-    encoded = sorted((b"".join(_case_frames(case)) for case in cases))
     yield _frame("case_count", len(cases))
-    yield from encoded
+    for index, case in enumerate(cases):
+        yield _frame("case_index", index)
+        yield b"".join(_case_frames(case))
 
 
 def suite_digest(question):
@@ -131,10 +141,45 @@ def case_identities(question):
             if isinstance(case, dict) else None for case in cases]
 
 
+def harness_identity(question, reference):
+    """
+    The digest of the harness the gate's executions ran inside: the one that
+    wraps code in the REFERENCE's language (GR-112). "" when there is no
+    reference; `UNBUILDABLE:<error>` when the harness cannot be built — a
+    question whose harness cannot be built is bound AS such, never skipped.
+    """
+    from groups import execution_identity
+
+    language = (getattr(reference, "language", "") or "").strip().lower()
+    if not language:
+        return ""
+    try:
+        return execution_identity.harness_digest(question, language)
+    except Exception as exc:                                 # noqa: BLE001
+        return f"UNBUILDABLE:{type(exc).__name__}"
+
+
+def grader_identity():
+    """
+    The digest of the code that builds harnesses AND compares output
+    (`execution_identity.harness_generator_digest` covers the templates,
+    `_build_executable`, `GradingService.grade`, `normalize_output` and the
+    status machine). A comparator change stales every run (GR-112).
+    """
+    from groups import execution_identity
+
+    return execution_identity.harness_generator_digest()
+
+
 def binding_frames(question, reference):
     """
     Everything a quality verdict depends on, in the ONE order that defines
     binding version `QUALITY_BINDING_VERSION`.
+
+    v3 (GR-112): the ordered case list, the harness of the reference
+    language, the harness-generator/comparator digest and the execution
+    contract version. The version row's pk is NOT a frame: content is bound,
+    so the run is reusable exactly when what it measured is unchanged.
     """
     yield _frame("binding_version", QUALITY_BINDING_VERSION)
     yield _frame("question_id", question.pk)
@@ -142,6 +187,8 @@ def binding_frames(question, reference):
     yield _frame("starters", starter_digest(question))
     yield _frame("execution_contract_version", _contract(question))
     yield _frame("suite", suite_digest(question))
+    yield _frame("harness", harness_identity(question, reference))
+    yield _frame("grader", grader_identity())
     yield _frame("reference_id", reference.pk if reference else None)
     yield _frame("reference_language",
                  reference.language if reference else None)
@@ -213,14 +260,18 @@ def _result_rows(report, mutant_sources):
 
 
 def build_quality_run(question, reference, report, *, spec_bytes,
-                      recorded_by_id, recorded_at, mutant_sources):
+                      recorded_by_id, recorded_at, mutant_sources,
+                      question_version=None):
     """
     The unsaved row for one gate execution. The caller saves it, on its own
-    alias, inside its own transaction.
+    alias, inside its own transaction. `question_version` is the recorded
+    version whose content was measured (GR-115); None only when the live
+    content is not a recorded version, and such a run supports no approval.
     """
     from groups import pre_image
 
     return QualityRun(
+        question_version=question_version,
         # Objects, not ids: assigning the question read through the
         # operator's alias binds the new row to THAT connection, so
         # `full_clean` validates every foreign key on the connection the row
@@ -493,6 +544,222 @@ def rejection_problems(question, artifact_digest, *, using):
 
 
 # ═════════════════════════════════════════════════════════════
+# GR-115: the exact version, and the educational stage
+# ═════════════════════════════════════════════════════════════
+
+#: Advisory-lock namespace shared with the EducationalReview INSERT trigger
+#: (migration 0065). Publication and promotion hold it for the version they
+#: act on, so a REJECT/REVISE either commits first (and is seen) or waits.
+EDUCATIONAL_LOCK_NAMESPACE = 47033
+
+
+def same_content_version_ids(version_id, *, using):
+    """
+    `version_id` and every other version of the same question with the same
+    content digest, ascending. An educational REJECT/REVISE judges CONTENT:
+    reverting to byte-identical content under a new version number must not
+    escape it (QP-G90 review D-02), as a technical REJECT of an artifact
+    digest already cannot.
+    """
+    from groups.models import QuestionVersion
+
+    if version_id is None:
+        return []
+    row = (QuestionVersion.objects.using(using).filter(pk=version_id)
+           .values("question_id", "digest").first())
+    if row is None:
+        return [version_id]
+    return sorted(set(QuestionVersion.objects.using(using)
+                      .filter(question_id=row["question_id"],
+                              digest=row["digest"])
+                      .values_list("pk", flat=True)) | {version_id})
+
+
+def lock_version_for_educational_review(version_id, *, using):
+    """
+    Serialise with EducationalReview inserts (0065 locks the reviewed
+    version) on `version_id` AND its identical-content siblings, in
+    ascending order, since a REJECT of any of them blocks this one.
+    """
+    from django.db import connections
+
+    if version_id is None:
+        return
+    with connections[using].cursor() as cursor:
+        for sibling in same_content_version_ids(version_id, using=using):
+            cursor.execute("SELECT pg_advisory_xact_lock(%s, %s)",
+                           [EDUCATIONAL_LOCK_NAMESPACE, int(sibling)])
+
+
+def live_version(question, *, using):
+    """The recorded version the question's live content IS, or None."""
+    from groups import question_versions
+
+    return question_versions.bound_version(question, using=using)
+
+
+def educational_problems(version_id, *, using, require_accept=False,
+                         approver_id=None):
+    """
+    GR-115: an EducationalReview REJECT or REVISE of THIS exact version —
+    or of any version of the question with byte-identical content (review
+    D-02) — blocks approval, promotion and publication of it; only NEW
+    content, reviewed again, resolves it. `require_accept` (owner default
+    D4, for canonical PIPELINE versions) additionally demands an ACCEPT of
+    this exact version whose rubric affirms every key. Separate from
+    QuestionReview: neither substitutes for the other.
+    """
+    from groups.models import EducationalReview
+
+    if version_id is None:
+        return []
+    reviews = list(EducationalReview.objects.using(using)
+                   .filter(version_id=version_id).order_by("pk"))
+    blocking = (EducationalReview.objects.using(using)
+                .filter(version_id__in=same_content_version_ids(
+                            version_id, using=using),
+                        decision__in=(EducationalReview.DECISION_REJECT,
+                                      EducationalReview.DECISION_REVISE))
+                .order_by("pk"))
+    problems = [
+        f"educational review {review.pk} (user {review.reviewer_id}) "
+        f"decided {review.decision} on version {review.version_id}"
+        f"{'' if review.version_id == version_id else ' (identical content)'}"
+        f": {(review.notes or '').strip()[:200]}. A {review.decision} blocks "
+        f"this content (GR-115); change the content, create a new version, "
+        f"have it reviewed, and approve that one."
+        for review in blocking]
+    if approver_id is not None:
+        # Four eyes across the two stages (QP-G90 review D-03): whoever
+        # recorded the educational review of this content does not approve
+        # it, whichever of the two was recorded first.
+        problems.extend(
+            f"user {approver_id} recorded educational review {review.pk} of "
+            f"version {review.version_id}; the approver must be a different "
+            f"person from the educational reviewer"
+            for review in EducationalReview.objects.using(using).filter(
+                version_id__in=same_content_version_ids(version_id,
+                                                        using=using),
+                reviewer_id=approver_id).order_by("pk"))
+    if require_accept and not problems:
+        complete = [review for review in reviews
+                    if review.decision == EducationalReview.DECISION_ACCEPT
+                    and all((review.rubric or {}).get(key) is True
+                            for key in EducationalReview.RUBRIC_KEYS)]
+        if not complete:
+            problems.append(
+                f"version {version_id} has no educational ACCEPT with a "
+                f"complete rubric {list(EducationalReview.RUBRIC_KEYS)}; a "
+                f"canonical version is not promoted without one (D4).")
+    return problems
+
+
+def current_canonical_version(question, using="default"):
+    """
+    The canonical version that is current for `question`: the latest
+    VersionActivation's version when one exists (None when that activation
+    selected legacy content), else the newest PIPELINE version. None for a
+    question with no canonical version. Agrees with
+    `trust_derivation.current_version_id` (QP-G90 review D-10).
+    """
+    from groups.models import QuestionVersion, VersionActivation
+
+    activation = (VersionActivation.objects.using(using)
+                  .filter(question_id=question.pk)
+                  .order_by("-created_at", "-pk").first())
+    if activation is not None:
+        if activation.version_id is None:
+            return None
+        return QuestionVersion.objects.using(using).get(
+            pk=activation.version_id)
+    return (QuestionVersion.objects.using(using)
+            .filter(question_id=question.pk,
+                    origin=QuestionVersion.ORIGIN_PIPELINE)
+            .order_by("-number").first())
+
+
+def _is_canonical(version):
+    from groups.models import QuestionVersion
+
+    return version is not None and \
+        version.origin == QuestionVersion.ORIGIN_PIPELINE
+
+
+def evidence_version_problems(version, run, review):
+    """The run and the review must name exactly `version` (GR-115)."""
+    if version is None:
+        return []
+    problems = []
+    if run is not None and run.question_version_id != version.pk:
+        problems.append(
+            f"quality run {run.pk} measured "
+            + (f"version {run.question_version_id}"
+               if run.question_version_id else "no recorded version")
+            + f", not version {version.number} (id {version.pk}) being "
+              f"approved. Re-run the gate on version {version.number}.")
+    if review is not None and review.question_version_id != version.pk:
+        problems.append(
+            f"review {review.pk} covered "
+            + (f"version {review.question_version_id}"
+               if review.question_version_id else "no recorded version")
+            + f", not version {version.number} (id {version.pk}). Re-review "
+              f"on version {version.number}.")
+    return problems
+
+
+def approval_version_problems(approval, question, *, using):
+    """
+    Every GR-115 reason `approval` does not bind what would be promoted or
+    published. Fails closed on a pre-GR-115 approval (no version): it is
+    KEPT, never rewritten, and never grandfathered.
+    """
+    from groups.models import QuestionVersion
+
+    live = live_version(question, using=using)
+    target = (f"version {live.number}" if live is not None else
+              "a recorded version (snapshot the question first)")
+    if approval.question_version_id is None:
+        return [f"approval {approval.pk} predates version binding (GR-115) "
+                f"and names no QuestionVersion; it is kept but cannot be "
+                f"promoted or published. Re-review and re-approve on "
+                f"{target}."]
+    version = (QuestionVersion.objects.using(using)
+               .filter(pk=approval.question_version_id).first())
+    if version is None or version.question_id != question.pk:
+        return [f"approval {approval.pk} names version "
+                f"{approval.question_version_id}, which is not a version of "
+                f"question {question.pk}"]
+    problems = []
+    if _is_canonical(version):
+        latest = current_canonical_version(question, using=using)
+        if latest is None:
+            problems.append(
+                f"STALE APPROVAL: approval {approval.pk} vouches for "
+                f"canonical version {version.number} (id {version.pk}), but "
+                f"no canonical version is current for question "
+                f"{question.pk} (the latest activation selected legacy "
+                f"content).")
+        elif latest.pk != version.pk:
+            problems.append(
+                f"STALE APPROVAL: approval {approval.pk} vouches for "
+                f"canonical version {version.number} (id {version.pk}), but "
+                f"the current canonical version is {latest.number} (id "
+                f"{latest.pk}). A new version needs its own review and "
+                f"approval (GR-115, D1).")
+    elif live is None or live.pk != version.pk:
+        problems.append(
+            f"STALE APPROVAL: approval {approval.pk} vouches for version "
+            f"{version.number} (id {version.pk}), but the live content is "
+            + (f"version {live.number} (id {live.pk})" if live else
+               "not a recorded version")
+            + f". Re-review and re-approve on {target}.")
+    problems.extend(educational_problems(
+        version.pk, using=using, require_accept=_is_canonical(version),
+        approver_id=approval.approved_by_id))
+    return problems
+
+
+# ═════════════════════════════════════════════════════════════
 # What an approval rests on, re-validated (promotion and publication)
 # ═════════════════════════════════════════════════════════════
 
@@ -540,6 +807,18 @@ def approval_evidence_problems(approval, question, reference, quality, *,
         review, question=question, reference=reference,
         artifact_digest=approval.artifact_digest, run=run,
         approver_id=approval.approved_by_id))
+
+    # GR-115: the exact version, its run and review, and no educational
+    # objection to it.
+    version_problems = approval_version_problems(approval, question,
+                                                 using=using)
+    problems.extend(version_problems)
+    if approval.question_version_id is not None:
+        from groups.models import QuestionVersion
+
+        version = (QuestionVersion.objects.using(using)
+                   .filter(pk=approval.question_version_id).first())
+        problems.extend(evidence_version_problems(version, run, review))
     return run, problems
 
 

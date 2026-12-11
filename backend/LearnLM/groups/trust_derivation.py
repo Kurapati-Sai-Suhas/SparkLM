@@ -186,9 +186,14 @@ def canonical_correctness(case_ids, expected_digests, runs, adequacy,
 
 def language_certification(supported, support_reasons, evidence, case_ids,
                            *, harness_digest, generator_digest,
-                           runtime_identity_id, risk_tier):
+                           runtime_identity_id, risk_tier,
+                           require_reference=False):
     """`evidence`: dicts {probe, case_id, outcome, harness_digest,
-    generator_digest, runtime_identity_id} for one (version, language)."""
+    generator_digest, runtime_identity_id} for one (version, language).
+    `require_reference` (cert-policy-1, owner default D2): a passing
+    LANGUAGE_REFERENCE per case whatever the risk tier."""
+    if require_reference:
+        risk_tier = 3
     if not supported:
         return Derived(UNSUPPORTED, list(support_reasons))
     if runtime_identity_id is None:
@@ -322,7 +327,124 @@ def _current_binding(spec, language):
             generator)
 
 
-def derive(version, language, using=None, now=None, policy=POLICY):
+#: The certification policy whose headers `certification_state` reads.
+CERT_POLICY_VERSION = "cert-policy-1"
+
+#: The digests a LanguageCertification header binds (content address).
+HEADER_DIGESTS = ("graded_spec_digest", "suite_digest", "wire_contract",
+                  "starter_digest", "harness_digest", "generator_digest",
+                  "grader_digest")
+
+
+def certification_state(version, language, runtime_identity, using=None):
+    """
+    Phase 5 (S6): the certification of (`version`, `language`) on
+    `runtime_identity`, read from LanguageCertification HEADERS.
+
+    Content-addressed reuse: a PASS header of ANY version of the same
+    question counts when every bound digest equals this version's CURRENT
+    value (graded spec, ordered suite, wire contract, starter and harness
+    artifacts of this version, the per-language generator digest, the grader
+    digest) and the runtime is the same. Its own probe rows (detail.run_id)
+    are then re-derived under cert-policy-1. Anything else is excluded,
+    with the first differing digest as the reason. Read-only.
+    """
+    from groups import certification, question_versions
+    from groups.models import CertificationEvidence, LanguageCertification
+
+    alias = using or "default"
+    spec, problem = question_versions.spec_for(version, alias)
+    if spec is None:
+        return Derived(NOT_CERTIFIED, [problem or "a legacy snapshot is not "
+                                                  "certifiable"])
+    supported, reasons = spec.language_support()[language]
+    if not supported:
+        return Derived(UNSUPPORTED, list(reasons))
+    if runtime_identity is None:
+        return Derived(NOT_CERTIFIED, ["no runtime identity to certify on"])
+    drift = certification.binding_problems(version, spec, language, alias)
+    if drift:
+        return Derived(NOT_CERTIFIED, drift)
+    current = certification.current_digests(version, spec, language, alias)
+    # The reference in force now is part of the content address (review
+    # D-01): a header measured against a retired or replaced reference, or
+    # with no reference in force at all, no longer certifies.
+    reference = certification.reference_for(version.question_id, language,
+                                            alias)
+    headers = list(LanguageCertification.objects.using(alias)
+                   .filter(version__question_id=version.question_id,
+                           language=language,
+                           runtime_identity=runtime_identity,
+                           policy_version=CERT_POLICY_VERSION)
+                   .order_by("-created_at", "-pk"))
+    excluded = []
+    for header in headers:
+        differing = [key for key in HEADER_DIGESTS
+                     if getattr(header, key) != current[key]]
+        if differing:
+            excluded.append(f"certification {header.pk} (version "
+                            f"{header.version_id}) is stale: {differing[0]} "
+                            f"changed")
+            continue
+        if (header.verdict == LanguageCertification.VERDICT_PASS
+                and not certification.reference_matches(header, reference)):
+            excluded.append(
+                f"certification {header.pk} (version {header.version_id}) "
+                f"is stale: the {language} reference it measured is no "
+                f"longer the approved, active reference"
+                if reference is not None else
+                f"certification {header.pk} (version {header.version_id}) "
+                f"cannot stand: no approved, active {language} reference")
+            continue
+        if header.verdict != LanguageCertification.VERDICT_PASS:
+            rows = CertificationEvidence.objects.using(alias).filter(
+                version_id=header.version_id, language=language,
+                detail__run_id=str(header.run_id))
+            if rows.filter(outcome="FAIL").exists():
+                return Derived(FAILED, list(header.blockers or [])
+                               or [f"certification {header.pk} failed"])
+            excluded.append(f"certification {header.pk} did not pass: "
+                            f"{(header.blockers or ['?'])[0]}")
+            continue
+        evidence = [
+            {"probe": e.probe, "case_id": e.case_id, "outcome": e.outcome,
+             "harness_digest": e.harness_digest,
+             "generator_digest": e.generator_digest,
+             "runtime_identity_id": e.runtime_identity_id,
+             "created_at": e.created_at}
+            for e in CertificationEvidence.objects.using(alias).filter(
+                version_id=header.version_id, language=language,
+                detail__run_id=str(header.run_id))]
+        state = language_certification(
+            True, [], evidence, [c.id for c in spec.cases],
+            harness_digest=current["harness_digest"],
+            generator_digest=current["generator_digest"],
+            runtime_identity_id=runtime_identity.pk, risk_tier=None,
+            require_reference=True)
+        if state.state == CERTIFIED:
+            return state
+        excluded.append(f"certification {header.pk}: {state.reasons[:1]}")
+    return Derived(NOT_CERTIFIED, excluded or [
+        f"no {CERT_POLICY_VERSION} certification of {language} on runtime "
+        f"{runtime_identity.pk}"])
+
+
+def current_version_id(question, alias):
+    """VersionActivation's latest row wins; else the legacy content match."""
+    from groups import question_versions
+    from groups.models import VersionActivation
+
+    activation = (VersionActivation.objects.using(alias)
+                  .filter(question_id=question.pk)
+                  .order_by("-created_at", "-pk").first())
+    if activation is not None:
+        return activation.version_id
+    served = question_versions.version_for_graded_content(question, alias)
+    return None if served is None else served.pk
+
+
+def derive(version, language, using=None, now=None, policy=POLICY,
+           runtime_identity=None):
     """
     All five dimensions for (`version`, `language`), from the database.
     Read-only. For a legacy snapshot every technical dimension is
@@ -395,14 +517,34 @@ def derive(version, language, using=None, now=None, policy=POLICY):
                                             certified_bindings=certified)
 
     # The runtime that GRADES this language now (F7): configured provider,
-    # host and language id — not any observation for the language.
-    observation = ei.latest_observation(language, alias)
-    identity = None if observation is None else observation.identity
+    # host and language id — not any observation for the language. A caller
+    # may name another runtime (Phase 5: the labelled local stand-in); its
+    # own observation decides assurance, and a stand-in is UNKNOWN.
+    if runtime_identity is None:
+        observation = ei.latest_observation(language, alias)
+    else:
+        from groups.models import RuntimeObservation
+
+        observation = (RuntimeObservation.objects.using(alias)
+                       .select_related("identity")
+                       .filter(identity=runtime_identity)
+                       .order_by("-observed_at").first())
+    identity = runtime_identity or (
+        None if observation is None else observation.identity)
     assurance = execution_assurance(
         identity, None if observation is None else observation.observed_at,
         now)
-    certification = certification_for(
-        language, None if identity is None else identity.pk)
+    from groups.models import LanguageCertification
+
+    if spec is not None and identity is not None and \
+            LanguageCertification.objects.using(alias).filter(
+                version__question_id=version.question_id,
+                language=language).exists():
+        certification = certification_state(version, language, identity,
+                                            using=alias)
+    else:
+        certification = certification_for(
+            language, None if identity is None else identity.pk)
 
     reviews = [{"decision": r.decision, "rubric": r.rubric,
                 "created_at": r.created_at}
@@ -414,9 +556,10 @@ def derive(version, language, using=None, now=None, policy=POLICY):
     # Current means SERVED (R2, audit F8): the version whose content is what
     # a learner is graded against right now — not merely the newest row. A
     # question edited after its last snapshot has no current version at all.
+    # Phase 5 (G4): an activated version is current; with no activation,
+    # the legacy content match decides as before.
     question = Question.objects.using(alias).get(pk=version.question_id)
-    served = question_versions.version_for_graded_content(question, alias)
-    is_current = served is not None and served.pk == version.pk
+    is_current = current_version_id(question, alias) == version.pk
     eligibility = adaptive_eligibility(
         published=question.status == Question.STATUS_PUBLISHED,
         is_current=is_current, correctness=correctness,

@@ -218,6 +218,12 @@ class Pipeline:
                   "--execute", "--operator", self.operator.username)
 
     def quality(self, mutants=None):                                # 9
+        # GR-115 (QP-G90): the gate, the review and the approval bind the
+        # recorded version of the content; the version writer records it.
+        from groups import question_versions
+        question_versions.snapshot_legacy(
+            Question.objects.get(pk=self.question.pk),
+            label="test-g89-pipeline")
         name = self.method_name()
         spec = self.tmp / "quality.json"
         spec.write_text(json.dumps({

@@ -50,9 +50,9 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         # Staff is required even to LOOK. The artifact discloses per-case
         # output digests and, with --show-source, the answer key itself.
-        trust.resolve_operator(options["operator"])
-
         alias = options["alias"]
+        trust.resolve_operator(options["operator"], alias)
+
         question = trust.resolve_question(options["question"], alias)
         reference = trust.resolve_reference(question)
         run = trust.load_quality_run(options["quality_run"], alias)

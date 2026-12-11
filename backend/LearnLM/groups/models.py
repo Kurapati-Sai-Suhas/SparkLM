@@ -1684,6 +1684,13 @@ class OracleExecution(models.Model):
     source_class = models.CharField(max_length=1, choices=SOURCE_CHOICES,
                                     blank=True, default="", db_default="")
 
+    #: The canonical case this run answered (Phase 5, spec section 1.6): the
+    #: `id` of a case in the version's ProblemSpec. Blank for legacy runs,
+    #: which are matched by `case_digest`. `db_default` for the same deploy
+    #: window reason as `source_class`. Immutable (0065 trigger v4).
+    case_id = models.CharField(max_length=64, blank=True, default="",
+                               db_default="")
+
     provenance_schema_version = models.PositiveSmallIntegerField(
         default=PROVENANCE_SCHEMA_VERSION)
 
@@ -1988,6 +1995,18 @@ class QuestionApproval(models.Model):
         "QuestionReview", on_delete=models.PROTECT, null=True, blank=True,
         related_name="approvals")
 
+    #: The EXACT QuestionVersion this approval vouches for (GR-115, QP-G90).
+    #: Set at INSERT (0063 makes the row append-only; only the promotion stamp
+    #: may be added later). A legacy question binds the D-core legacy
+    #: snapshot whose content is what the question holds; a canonical
+    #: question binds its PIPELINE version. NULL only on approvals recorded
+    #: before GR-115: they are KEPT (never rewritten or deleted) and refused
+    #: at promotion and publication with "re-review and re-approve on
+    #: version N" — never grandfathered.
+    question_version = models.ForeignKey(
+        "QuestionVersion", on_delete=models.PROTECT, null=True, blank=True,
+        related_name="approvals")
+
     #: Set by `question_promote`, never by approval. Records that this specific
     #: approval is the one trust was granted on.
     promoted_at = models.DateTimeField(null=True, blank=True)
@@ -2008,8 +2027,18 @@ class QuestionApproval(models.Model):
                          name="approval_source_hash_idx"),
             models.Index(fields=["artifact_digest"],
                          name="approval_digest_idx"),
+            models.Index(fields=["question_version"],
+                         name="approval_version_idx"),
         ]
         constraints = [
+            # GR-115: a version-bound approval always rests on a recorded
+            # quality run and a recorded review (the pre-QP-G87 shape, with
+            # neither, can only ever be a legacy NULL-version row).
+            models.CheckConstraint(
+                condition=(models.Q(question_version__isnull=True)
+                           | (models.Q(review__isnull=False)
+                              & models.Q(quality_run__isnull=False))),
+                name="approval_version_rests_on_evidence"),
             # Four-eyes, in the database (QP-G87, GR-104). An approval that
             # rests on a recorded review must name that reviewer, and the
             # reviewer may not be the approver. Pre-QP-G87 rows carry no
@@ -2079,7 +2108,13 @@ class QuestionApproval(models.Model):
 #: 2 since QP-G88 (review finding F-07): each case's RAW stdin is bound as
 #: well as its normalised identity, because the gate executes the raw bytes.
 #: A v1 run is refused ("Re-run the gate"), never reinterpreted.
-QUALITY_BINDING_VERSION = 2
+#:
+#: 3 since QP-G90 (GR-112, owner-approved): the case list is bound IN ORDER
+#: (v2 sorted it), and the harness of the reference language, the
+#: harness-generator / comparator digest and the execution-contract version
+#: are framed explicitly — for legacy questions and canonical versions
+#: alike. v2 rows are kept for history and refused ("Re-run the gate").
+QUALITY_BINDING_VERSION = 3
 
 
 class _AppendOnly(models.Model):
@@ -2170,6 +2205,14 @@ class QualityRun(_AppendOnly):
     blockers = models.JSONField(default=list, blank=True)
     verdict = models.CharField(max_length=8, choices=VERDICTS)
 
+    #: The exact QuestionVersion measured (GR-115/GR-112, QP-G90): the legacy
+    #: snapshot whose content the gate read, or a canonical version. NULL on
+    #: pre-QP-G90 rows only; an approval refuses a run that does not name
+    #: the version it approves ("re-run the gate on version N").
+    question_version = models.ForeignKey(
+        "QuestionVersion", on_delete=models.PROTECT, null=True, blank=True,
+        related_name="quality_runs")
+
     recorded_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
         related_name="quality_runs_recorded")
@@ -2182,6 +2225,8 @@ class QualityRun(_AppendOnly):
                          name="qualityrun_question_ts_idx"),
             models.Index(fields=["binding_digest"],
                          name="qualityrun_binding_idx"),
+            models.Index(fields=["question_version"],
+                         name="qualityrun_version_idx"),
         ]
         constraints = [
             models.CheckConstraint(
@@ -2243,6 +2288,11 @@ class QuestionReview(_AppendOnly):
         related_name="question_reviews_recorded")
     decision = models.CharField(max_length=8, choices=DECISIONS)
     findings = models.TextField(blank=True, default="")
+    #: The exact QuestionVersion reviewed (GR-115, QP-G90). NULL on
+    #: pre-QP-G90 rows; an approval refuses a review of another version.
+    question_version = models.ForeignKey(
+        "QuestionVersion", on_delete=models.PROTECT, null=True, blank=True,
+        related_name="technical_reviews")
     reviewed_at = models.DateTimeField()
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -2250,6 +2300,8 @@ class QuestionReview(_AppendOnly):
         indexes = [
             models.Index(fields=["question", "-reviewed_at"],
                          name="review_question_ts_idx"),
+            models.Index(fields=["question_version"],
+                         name="review_version_idx"),
         ]
         constraints = [
             models.CheckConstraint(
@@ -3204,4 +3256,177 @@ class EducationalReview(_AppendOnly):
                 condition=~(models.Q(decision__in=["REVISE", "REJECT"])
                             & models.Q(notes__regex=r"^\s*$")),
                 name="educational_review_revise_or_reject_has_notes"),
+        ]
+
+
+#: The five languages a canonical binding exists for (Phase 5).
+CERTIFIABLE_LANGUAGES = ("python", "javascript", "java", "c", "cpp")
+
+
+class LanguageCertification(_AppendOnly):
+    """
+    The header of ONE certification run of one version in one language on
+    one runtime (Phase 5, S2). Evidence, not approval: written by
+    `certify_language` after its `CertificationEvidence` probes, verdict
+    derived by `trust_derivation.language_certification` from those rows.
+
+    Content-addressed: every digest the verdict depends on is recorded, so a
+    later version whose digests are all equal may REUSE it (a LANGUAGE_BINDING
+    change in C++ leaves Java certified), and any change to any of them
+    excludes it. A PASS without a runtime is unrepresentable (CHECK): adapter
+    evidence with no runtime certifies nothing. A local stand-in runtime is
+    labelled by its RuntimeIdentity (provider `local-standin`, assurance
+    UNKNOWN) and is never eligible for serving.
+    """
+
+    VERDICT_PASS = "PASS"
+    VERDICT_FAIL = "FAIL"
+    VERDICTS = [(VERDICT_PASS, VERDICT_PASS), (VERDICT_FAIL, VERDICT_FAIL)]
+
+    version = models.ForeignKey(QuestionVersion, on_delete=models.PROTECT,
+                                related_name="language_certifications")
+    language = models.CharField(max_length=20)
+    runtime_identity = models.ForeignKey(
+        RuntimeIdentity, on_delete=models.PROTECT, null=True, blank=True,
+        related_name="language_certifications")
+    run_id = models.UUIDField(unique=True)
+    schema_version = models.PositiveSmallIntegerField(default=1)
+    policy_version = models.CharField(max_length=32)
+    graded_spec_digest = models.CharField(max_length=64)
+    suite_digest = models.CharField(max_length=64)
+    wire_contract = models.CharField(max_length=16)
+    starter_digest = models.CharField(max_length=64)
+    harness_digest = models.CharField(max_length=64)
+    generator_digest = models.CharField(max_length=64)
+    grader_digest = models.CharField(max_length=64)
+    comparator = models.JSONField(default=dict, blank=True)
+    reference = models.ForeignKey(
+        ReferenceSolution, on_delete=models.PROTECT, null=True, blank=True,
+        related_name="language_certifications")
+    reference_source_hash = models.CharField(max_length=64, blank=True,
+                                             default="")
+    probe_counts = models.JSONField(default=dict, blank=True)
+    evidence_digest = models.CharField(max_length=64)
+    verdict = models.CharField(max_length=4, choices=VERDICTS)
+    blockers = models.JSONField(default=list, blank=True)
+    recorded_by = models.ForeignKey(settings.AUTH_USER_MODEL,
+                                    on_delete=models.PROTECT,
+                                    related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["version", "language", "-created_at"],
+                         name="langcert_version_lang_idx"),
+            models.Index(fields=["graded_spec_digest", "language"],
+                         name="langcert_spec_lang_idx"),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(language__in=list(CERTIFIABLE_LANGUAGES)),
+                name="langcert_language_is_certifiable"),
+            models.CheckConstraint(
+                condition=models.Q(verdict__in=["PASS", "FAIL"]),
+                name="langcert_verdict_is_known"),
+            models.CheckConstraint(
+                condition=(models.Q(verdict="FAIL")
+                           | models.Q(runtime_identity__isnull=False)),
+                name="langcert_pass_requires_runtime"),
+        ]
+
+    def __str__(self):
+        return (f"certification v{self.version_id} {self.language} "
+                f"{self.verdict} rt={self.runtime_identity_id}")
+
+
+class VersionActivation(_AppendOnly):
+    """
+    Which version of a question is CURRENT (Phase 5, S2; spec section 1.4).
+    The latest row wins; `version` NULL means "serve the legacy columns".
+    Append-only: an activation is a recorded decision, superseded by a new
+    row, never edited. Written only by `activate_version` (S10, deferred).
+    """
+
+    question = models.ForeignKey(Question, on_delete=models.PROTECT,
+                                 related_name="version_activations")
+    version = models.ForeignKey(QuestionVersion, on_delete=models.PROTECT,
+                                null=True, blank=True,
+                                related_name="activations")
+    activated_by = models.ForeignKey(settings.AUTH_USER_MODEL,
+                                     on_delete=models.PROTECT,
+                                     related_name="+")
+    reason = models.TextField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["question", "-created_at"],
+                         name="activation_question_ts_idx"),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=~models.Q(reason__regex=r"^\s*$"),
+                name="activation_reason_not_blank"),
+        ]
+
+    def __str__(self):
+        return f"activation q{self.question_id} -> v{self.version_id}"
+
+
+class OperatorIdentity(models.Model):
+    """
+    GR-106 (QP-G90): which PERSONAL database login belongs to which staff
+    account. Read by `groups.operator_identity.verify` through the very
+    connection an operator command writes with.
+
+    A row may only ever be created for a login exactly one human holds.
+    `db_role` is unique for all time: a login name, once mapped, is never
+    re-pointed at another person (revoke it and create a new login instead),
+    so an old record can always be attributed. At most one ACTIVE login per
+    staff account. No technical role may write this table (deny-lists in
+    `_preimage_ops`): a role that could map its own login to another account
+    would defeat the check.
+    """
+
+    db_role = models.CharField(max_length=63, unique=True)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL,
+                             on_delete=models.PROTECT,
+                             related_name="operator_identities")
+    created_at = models.DateTimeField(auto_now_add=True)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+    note = models.TextField(blank=True, default="")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user"], condition=models.Q(revoked_at__isnull=True),
+                name="operator_identity_one_active_login_per_user"),
+            models.CheckConstraint(
+                condition=~models.Q(db_role__regex=r"^\s*$"),
+                name="operator_identity_role_is_named"),
+        ]
+
+    def __str__(self):
+        state = "revoked" if self.revoked_at else "active"
+        return f"{self.db_role} -> user {self.user_id} ({state})"
+
+
+class OperatorIdentityPolicy(models.Model):
+    """
+    GR-106 (QP-G90): whether operator identity is ENFORCED — decided in the
+    database, not by the operator's environment (an operator controls their
+    own environment and could switch an env-only flag off). One row, id = 1;
+    absent = not enforced. Only the table owner may write it (deny-lists in
+    `_preimage_ops`); the 0062 triggers and `groups.operator_identity` read it
+    through `groups_operator_identity_enforced()`.
+    """
+
+    enforced = models.BooleanField(default=False)
+    changed_at = models.DateTimeField(auto_now=True)
+    note = models.TextField(blank=True, default="")
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=models.Q(id=1),
+                                   name="operator_identity_policy_singleton"),
         ]

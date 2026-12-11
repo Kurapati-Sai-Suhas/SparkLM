@@ -574,6 +574,22 @@ def test_the_fixture_bank_is_the_one_the_baseline_saw():
     assert set(baseline["fixtures"]) == {f["title"] for f in FIXTURES}
 
 
+#: Serving changes the OWNER DECIDED after the baseline was taken. The
+#: baseline stays as recorded on the release candidate; each entry here is
+#: exact — the baseline must still hold the old value and the observation
+#: the new one — and every entry must actually occur, so this is a named
+#: list of decisions, not an exemption.
+#:   QP-G90 GR-124 (owner decision 2026-12-10): BLOCKED is never served.
+WITHHELD_SINCE_BASELINE = ("trust_verified_but_blocked",)
+DECIDED_CHANGES = {
+    "trust_verified_but_blocked.servable": (True, False),
+    "trust_verified_but_blocked.servable_single": (True, False),
+    # a dict field: only the named keys change, everything else is equal
+    "trust_verified_but_blocked.trust_summary": ({"servable": True},
+                                                 {"servable": False}),
+}
+
+
 def _field(observed, baseline, *names):
     mismatches = {}
     for title, expected in baseline["fixtures"].items():
@@ -582,7 +598,23 @@ def _field(observed, baseline, *names):
             if got[name] != expected[name]:
                 mismatches[f"{title}.{name}"] = {"baseline": expected[name],
                                                  "now": got[name]}
-    return mismatches
+    return _without_decided(mismatches, names)
+
+
+def _without_decided(mismatches, names):
+    """Drop exactly the decided changes; insist each one is present."""
+    left = dict(mismatches)
+    for key, (old, new) in DECIDED_CHANGES.items():
+        if key.rsplit(".", 1)[1] not in names:
+            continue
+        diff = left.pop(key, None)
+        assert diff is not None, f"decided change {key} no longer occurs"
+        if isinstance(old, dict):
+            assert all(diff["baseline"].get(k) == v for k, v in old.items())
+            assert diff["now"] == {**diff["baseline"], **new}, key
+        else:
+            assert (diff["baseline"], diff["now"]) == (old, new), key
+    return left
 
 
 @pytest.mark.django_db
@@ -594,7 +626,11 @@ def test_servable_ids_are_unchanged(observed):
 @pytest.mark.django_db
 def test_candidate_order_and_selection_are_unchanged(observed):
     baseline = load_baseline()
-    assert observed["candidates"] == baseline["candidates"]
+    assert all(title in baseline["candidates"]
+               for title in WITHHELD_SINCE_BASELINE)
+    assert observed["candidates"] == [
+        title for title in baseline["candidates"]
+        if title not in WITHHELD_SINCE_BASELINE]
     assert observed["selected_by_elo"] == baseline["selected_by_elo"]
 
 

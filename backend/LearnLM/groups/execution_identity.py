@@ -332,18 +332,34 @@ def submission_provenance(question, language, grade, limits_sent=None):
     Everything `CodeSubmission` records about how it was graded, except the
     question version (Phase 3). Never raises: a provenance defect leaves the
     field empty rather than failing the learner's submission.
+
+    Every computation is guarded (GR-126, QP-G90): the identity read and the
+    limits used to run OUTSIDE any try, so a failure there was an HTTP 500
+    after the provider had already been paid. A failed identity read records
+    no identity (UNKNOWN assurance — never a fabricated one); failed limits
+    record none. Each failure logs one line naming the field and the
+    exception TYPE only: its text may carry a DSN, a host or a query.
     """
-    identity, assurance = current_identity(language)
+    try:
+        identity, assurance = current_identity(language)
+    except Exception as exc:                                 # noqa: BLE001
+        _provenance_failed("runtime_identity", exc)
+        identity, assurance = None, ASSURANCE_UNKNOWN
+    try:
+        limits = effective_limits(
+            limits_sent, None if identity is None else
+            {name: entry.get("value") for name, entry in
+             (identity.limits or {}).items()
+             if entry.get("source") == LIMIT_PROVIDER_DEFAULT})
+    except Exception as exc:                                 # noqa: BLE001
+        _provenance_failed("limits", exc)
+        limits = None
     record = {
         "provenance_version": SUBMISSION_PROVENANCE_VERSION,
         "runtime_identity": identity,
         "execution_assurance": assurance,
         "execution_attributable": True,
-        "limits": effective_limits(
-            limits_sent, None if identity is None else
-            {name: entry.get("value") for name, entry in
-             (identity.limits or {}).items()
-             if entry.get("source") == LIMIT_PROVIDER_DEFAULT}),
+        "limits": limits,
         "case_results": list(getattr(grade, "case_records", None) or []),
         "question_content_digest": None,
         "harness_digest": None,
@@ -356,7 +372,8 @@ def submission_provenance(question, language, grade, limits_sent=None):
 
         record["question_version"] = \
             question_versions.version_for_graded_content(question)
-    except Exception:                                        # noqa: BLE001
+    except Exception as exc:                                 # noqa: BLE001
+        _provenance_failed("question_version", exc)
         record["question_version"] = None
     for key, compute in (
             ("question_content_digest",
@@ -365,6 +382,24 @@ def submission_provenance(question, language, grade, limits_sent=None):
             ("harness_generator_digest", harness_generator_digest)):
         try:
             record[key] = compute()
-        except Exception:                                    # noqa: BLE001
+        except Exception as exc:                             # noqa: BLE001
+            _provenance_failed(key, exc)
             record[key] = None
     return record
+
+
+def _provenance_failed(field_name, exc):
+    """
+    One safe operator line for a provenance field left empty (GR-126).
+
+    The exception TYPE only, never `str(exc)`: a failed database read can
+    carry a connection string, and this line goes to the application log.
+    `CodeSubmission` has no column for a provenance error (the record is
+    splatted into the model), so the empty field plus this line is the
+    signal; a counter would need a model change.
+    """
+    import logging
+
+    logging.getLogger(__name__).warning(
+        "submission provenance: %s left empty (%s)", field_name,
+        type(exc).__name__)

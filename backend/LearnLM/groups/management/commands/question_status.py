@@ -29,8 +29,10 @@ two roles are disjoint and each is explicitly denied the other's column.
 ── What the edges require ──────────────────────────────────────────────────
 
 DRAFT → PENDING_REVIEW carries no evidence requirement. It makes nothing
-visible (status does not gate delivery — `servable_questions` filters on
-content and hidden tests, never on status) and nothing eligible. Its only
+visible (status gates delivery only by withholding: `_servable_questions`
+filters on content and hidden tests and, since QP-G90 GR-124, excludes
+RETIRED and BLOCKED through `coding_views.NOT_SERVABLE_STATUSES`; DRAFT,
+PENDING_REVIEW and PUBLISHED are served alike) and nothing eligible. Its only
 effect is to satisfy the DRAFT/ORACLE_VERIFIED CHECK so promotion can run, and
 promotion independently re-derives the approval, the evidence, the quality
 verdict and the digest. Duplicating those checks here would put them in the one
@@ -347,6 +349,14 @@ class Command(BaseCommand):
             # fuller quality run or a new approval can be recorded after the
             # plan was checked without touching this row — so the two column
             # checks above cannot see it. (A no-op for every other target.)
+            # GR-115: hold the educational lock of the approved version, so a
+            # REJECT/REVISE either committed already (and is re-read below)
+            # or waits for this commit (0065 trigger).
+            if target == GATED_TARGET:
+                current = QuestionApproval.current_for(locked, using=alias)
+                if current is not None:
+                    authoring_evidence.lock_version_for_educational_review(
+                        current.question_version_id, using=alias)
             late, _evidence = self._publication_blockers(locked, alias,
                                                          target)
             if late:

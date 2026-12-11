@@ -999,9 +999,11 @@ class ProgressionService:
                     # Per-topic savepoint keeps one bad topic from failing
                     # the whole onboarding, as in the legacy loop.
                     with transaction.atomic():
+                        # Never a BLOCKED or RETIRED question (GR-124).
+                        from groups.coding_views import NOT_SERVABLE_STATUSES
                         question = Question.objects.filter(
                             topic__name__iexact=topic_name
-                        ).first()
+                        ).exclude(status__in=NOT_SERVABLE_STATUSES).first()
                         if question:
                             already_accepted = CodeSubmission.objects.filter(
                                 user=user, question=question, status='accepted'

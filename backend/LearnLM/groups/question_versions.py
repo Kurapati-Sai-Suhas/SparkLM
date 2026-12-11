@@ -264,6 +264,141 @@ def snapshot_legacy(question, *, label, created_by=None, using="default"):
 SPEC_ROLE = "problem_spec"
 
 
+# ═══════════════════════════════════════════════════════════════════════
+# Canonical versions (QP-G90 Phase 5, S3) — NEW canonical questions only
+# ═══════════════════════════════════════════════════════════════════════
+
+def canonical_parts(spec):
+    """(parts, unsupported) — the spec plus starter/harness per language."""
+    from groups.canonical import bindings
+
+    parts = [Part(SPEC_ROLE, "", Artifact.KIND_PROBLEM_SPEC,
+                  "application/json", spec.canonical_json())]
+    unsupported = {}
+    support = spec.language_support()
+    for language in bindings.CERTIFIABLE_LANGUAGES:
+        supported, reasons = support[language]
+        if not supported:
+            unsupported[language] = list(reasons)
+            continue
+        try:
+            starter, harness = bindings.generate(spec.kind, language)
+        except bindings.LanguageUnsupported as exc:
+            unsupported[language] = exc.reasons
+            continue
+        parts.append(Part("starter", language, Artifact.KIND_STARTER,
+                          "text/plain", starter))
+        parts.append(Part("harness", language, Artifact.KIND_HARNESS,
+                          "text/plain", harness))
+    return parts, unsupported
+
+
+def canonical_manifest(spec, parts, *, reference_language):
+    from groups.canonical import bindings
+    from groups.canonical.kinds import CANONICAL_WIRE_CONTRACT
+
+    languages_present = sorted({p.language for p in parts if p.language})
+    manifest = build_manifest(
+        parts, origin=QuestionVersion.ORIGIN_PIPELINE,
+        generator_digest=bindings.generator_digest(),
+        limits=dict(spec.limits))
+    manifest["generator_digests"] = {
+        language: bindings.generator_digest(language)
+        for language in languages_present}
+    manifest["wire_contract"] = CANONICAL_WIRE_CONTRACT
+    manifest["reference_language"] = reference_language
+    manifest["graded_spec_digest"] = spec.graded_digest()
+    return manifest
+
+
+def canonical_change(parent, parent_spec, manifest, spec):
+    """(classes, detail) of a canonical version against its parent."""
+    if parent is None or parent.origin != QuestionVersion.ORIGIN_PIPELINE \
+            or parent_spec is None:
+        return [change_impact.CANONICAL], {"from": "legacy" if parent
+                                           else "none"}
+    classes, detail = [], {}
+    if parent_spec.graded_digest() != spec.graded_digest():
+        classes.append(change_impact.TEST_SUITE
+                       if parent_spec.kind == spec.kind
+                       and parent_spec.comparator == spec.comparator
+                       else change_impact.CANONICAL)
+    if parent_spec.statement != spec.statement:
+        classes.append(change_impact.EDITORIAL)
+
+    def by_language(m):
+        out = {}
+        for entry in m.get("artifacts", []):
+            if entry["role"] in ("starter", "harness"):
+                out.setdefault(entry["language"], {})[entry["role"]] = \
+                    entry["digest"]
+        return out
+
+    old, new = by_language(parent.manifest), by_language(manifest)
+    changed = sorted(language for language in set(old) | set(new)
+                     if old.get(language) != new.get(language))
+    if changed and not classes:
+        classes.append(change_impact.LANGUAGE_BINDING)
+        detail["languages"] = changed
+    elif changed:
+        detail["languages"] = changed
+    return classes, detail
+
+
+def record_canonical(question, spec, *, label, created_by=None,
+                     reference_language="python", using="default"):
+    """
+    (version, created): a PIPELINE version whose manifest names the spec and
+    a generated starter + harness per supported language. Idempotent on the
+    manifest digest. The caller has validated the spec and refused
+    questions that need the S11 conversion route.
+    """
+    with transaction.atomic(using=using):
+        with connections[using].cursor() as cursor:
+            cursor.execute("SELECT pg_advisory_xact_lock(%s, %s)",
+                           [_LOCK_NAMESPACE, question.pk])
+        current = Question.objects.using(using).get(pk=question.pk)
+        latest = latest_version(current, using)
+        if latest is None:
+            # The legacy row is photographed first: a canonical version
+            # descends from what the question was (spec section 1.3).
+            latest, _ = snapshot_legacy(current, label=label,
+                                        created_by=created_by, using=using)
+        parts, _unsupported = canonical_parts(spec)
+        manifest = canonical_manifest(spec, parts,
+                                      reference_language=reference_language)
+        digest = manifest_digest(manifest)
+        if latest.digest == digest:
+            return latest, False
+        for part in parts:
+            Artifact.objects.using(using).get_or_create(
+                digest=part.digest,
+                defaults={"kind": part.kind, "media_type": part.media_type,
+                          "content": part.content,
+                          "size_bytes": len(part.content.encode("utf-8"))})
+        parent_spec, _problem = spec_for(latest, using)
+        classes, detail = canonical_change(latest, parent_spec, manifest,
+                                           spec)
+        version = QuestionVersion.objects.using(using).create(
+            question=current, number=latest.number + 1, parent=latest,
+            digest=digest, manifest=manifest,
+            origin=QuestionVersion.ORIGIN_PIPELINE, change_classes=classes,
+            change_detail=detail, created_by=created_by,
+            created_by_label=label[:64])
+        QuestionVersionArtifact.objects.using(using).bulk_create([
+            QuestionVersionArtifact(version=version, role=p.role,
+                                    language=p.language, artifact_id=p.digest)
+            for p in parts])
+        return version, True
+
+
+def version_artifact(version, role, language, using=None):
+    """The content of `version`'s `role` artifact in `language`, or None."""
+    return (QuestionVersionArtifact.objects.using(using or "default")
+            .filter(version=version, role=role, language=language)
+            .values_list("artifact__content", flat=True).first())
+
+
 def spec_for(version, using=None):
     """
     (ProblemSpec or None, problem) for `version`.
@@ -296,6 +431,21 @@ def parse_recorded_spec(content):
     if problems:
         return None, f"the recorded spec is invalid: {problems[:3]}"
     return spec, ""
+
+
+def bound_version(question, using=None):
+    """
+    The recorded LEGACY_SNAPSHOT whose content is exactly what `question`
+    holds now, or None — read-only, for the evidence writers that BIND a
+    version (GR-115: quality runs, reviews, approvals). Unlike
+    `version_for_graded_content` it does not swallow database errors: a
+    writer that cannot read the version table must fail, not bind nothing.
+    """
+    manifest, _parts = legacy_manifest(question)
+    return (QuestionVersion.objects.using(using or "default")
+            .filter(question_id=question.pk,
+                    digest=manifest_digest(manifest))
+            .order_by("-number").first())
 
 
 def version_for_graded_content(question, using=None):

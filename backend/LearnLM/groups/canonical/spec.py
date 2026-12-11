@@ -97,6 +97,25 @@ class ProblemSpec:
     def digest(self):
         return hashlib.sha256(self.canonical_json().encode()).hexdigest()
 
+    def graded_digest(self):
+        """
+        The digest of everything GRADING depends on — kind, comparator,
+        output order, constraints, limits and cases — and NOT the statement
+        (Phase 5, S1). An editorial change keeps certifications; any graded
+        change excludes them.
+        """
+        graded = self.to_json()
+        graded.pop("statement", None)
+        return hashlib.sha256(json.dumps(
+            graded, sort_keys=True, separators=(",", ":"),
+            ensure_ascii=True).encode()).hexdigest()
+
+    def suite_digest(self):
+        """The cases IN SPEC ORDER (GR-112: order is content)."""
+        return hashlib.sha256(json.dumps(
+            [case.to_json() for case in self.cases], sort_keys=True,
+            separators=(",", ":"), ensure_ascii=True).encode()).hexdigest()
+
     # ── validation ────────────────────────────────────────────────────
 
     def decoded_case(self, case):

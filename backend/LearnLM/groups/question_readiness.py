@@ -416,6 +416,14 @@ class _Facts:
     admitted_notes: dict      # language -> notes on admitted cases
     tf_respell: bool
     verdicts: dict            # language -> language_readiness.Readiness
+    #: The status (RETIRED, BLOCKED) that alone keeps otherwise deliverable
+    #: content from being served; "" when status is not the reason. QP-G90
+    #: GR-124: withholding by status is not a structural defect, so the
+    #: ladder reports it at the publication rung, not as CONTRACT_INVALID.
+    withheld_status: str = ""
+
+    def structurally_undeliverable(self):
+        return not self.servable and not self.withheld_status
 
     def served_refusals(self):
         """Non-contract reflection languages that are served AND mis-bind."""
@@ -478,6 +486,10 @@ def _facts(question, context):
         tf_respell=False,
         verdicts=verdicts,
     )
+    from groups.coding_views import NOT_SERVABLE_STATUSES
+    if (not facts.servable and question.status in NOT_SERVABLE_STATUSES
+            and not facts.authored_problems and blocker is None):
+        facts.withheld_status = question.status
     if facts.authored_problems:
         return facts
 
@@ -538,7 +550,7 @@ def _stage_and_blockers(question, facts, context):
         return UNAUTHORED, blockers
 
     structural = []
-    if not facts.servable:
+    if facts.structurally_undeliverable():
         structural.append(Blocker(
             STRUCTURAL_UNDELIVERABLE, STRUCTURALLY_VALID,
             f"deliverability: {facts.undeliverable_cause}"))
@@ -775,7 +787,7 @@ def _language_state(question, lang, facts, context):
         return stop(NOT_SUPPORTED, "CONTRACT_PYTHON_ONLY",
                     f"{version} is defined for Python only; the grader "
                     f"refuses a {lang.label} submission")
-    if not facts.servable:
+    if facts.structurally_undeliverable():
         return stop(CONTRACT_INVALID, STRUCTURAL_UNDELIVERABLE,
                     f"the question is not servable "
                     f"({facts.undeliverable_cause})")

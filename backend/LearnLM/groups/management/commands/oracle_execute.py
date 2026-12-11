@@ -77,7 +77,7 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         record = options["execute"]
         alias = options["alias"]
-        operator = self._resolve_operator(options.get("operator"), record)
+        operator = self._resolve_operator(options.get("operator"), record, alias)
         questions = self._resolve_questions(options, alias)
 
         if record:
@@ -143,7 +143,7 @@ class Command(BaseCommand):
 
     # ── Inputs ────────────────────────────────────────────────────────────
 
-    def _resolve_operator(self, username, record):
+    def _resolve_operator(self, username, record, alias=None):
         if not record:
             return None
         if not username:
@@ -153,6 +153,9 @@ class Command(BaseCommand):
             raise CommandError(f"no such user: {username}")
         if not (user.is_staff and user.is_active):
             raise CommandError(f"{username} is not an active staff user")
+        from groups import operator_identity
+
+        operator_identity.verify(user, alias)   # GR-106, QP-G90
         return user
 
     def _resolve_questions(self, options, alias):

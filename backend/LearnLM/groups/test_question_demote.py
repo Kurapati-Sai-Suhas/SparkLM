@@ -455,6 +455,8 @@ def test_the_action_trail_stays_append_only():
         for forbidden in ("UPDATE", "DELETE", "TRUNCATE", "ALL"):
             assert forbidden not in grant
     for entry in ops.ACTION_RECORDING_FORBIDDEN:
+        if entry in ops.OPERATOR_IDENTITY_FORBIDDEN:   # GR-106, every role
+            continue
         assert entry[0] == "groups_remediationaction"
         assert entry[2] in ("UPDATE", "DELETE", "TRUNCATE")
 

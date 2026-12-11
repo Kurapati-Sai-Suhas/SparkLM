@@ -270,8 +270,9 @@ def test_f07_a_whitespace_only_stdin_edit_invalidates_the_run(
 @pytest.mark.django_db
 def test_f07_a_run_bound_under_version_1_is_refused(question, reference,
                                                     approver):
-    assert QUALITY_BINDING_VERSION == 2
-    assert QualityRun._meta.get_field("binding_version").default == 2
+    # 3 since QP-G90 (GR-112); a v1 run stays refused.
+    assert QUALITY_BINDING_VERSION == 3
+    assert QualityRun._meta.get_field("binding_version").default == 3
     old = recorded_quality_run(question, reference, recorded_by=approver,
                                binding_version=1)
     problems = authoring_evidence.quality_run_problems(old, question,

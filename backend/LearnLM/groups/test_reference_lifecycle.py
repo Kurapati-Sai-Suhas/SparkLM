@@ -45,7 +45,8 @@ from groups.models import (
     compute_source_hash,
 )
 from groups.oracle import (
-    OracleFailed, OracleNondeterministic, OracleService, OracleUnapproved,
+    OracleContention, OracleFailed, OracleNondeterministic, OracleService,
+    OracleUnapproved,
     OracleUnavailable, canonical_reference, canonical_reference_problem,
 )
 from groups.serializers import CodeSubmitSerializer
@@ -745,7 +746,10 @@ def test_a_single_canonical_reference_is_selected(question, approver):
       "compile_output": "error: expected ';'"}, OracleFailed),
     ({"status": "Runtime Error (NZEC)", "status_id": 11, "stdout": "",
       "stderr": "IndexError"}, OracleFailed),
-    ({"status": "Time Limit Exceeded", "status_id": 5, "stdout": ""}, OracleFailed),
+    # GR-121 (QP-G90): a time limit may be provider contention, not the
+    # reference's fault, so it is unavailable evidence, never a failure.
+    ({"status": "Time Limit Exceeded", "status_id": 5, "stdout": ""},
+     OracleContention),
     ({"error": "judge0 unreachable"}, OracleUnavailable),
 ])
 def test_a_broken_reference_still_raises_rather_than_returning(

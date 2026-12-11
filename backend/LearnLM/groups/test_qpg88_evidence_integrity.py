@@ -115,6 +115,9 @@ def chain(topic, staff, monkeypatch, key):
     call_command("oracle_execute", "--question", str(question.pk),
                  "--execute", "--operator", staff.username, stdout=StringIO())
     question.refresh_from_db()
+    # GR-115 (QP-G90): evidence binds a recorded version of the content.
+    from groups import question_versions
+    question_versions.snapshot_legacy(question, label="test-g88-chain")
     return question, batch, reference
 
 

@@ -133,15 +133,26 @@ def gate_report(tier1=("t1-a",), tier2=("t2-b",), outcome="KILLED"):
 
 
 def recorded_quality_run(question, reference, *, recorded_by, report=None,
-                         using="default", **overrides):
-    """A QualityRun as `quality_gate --record` would write it."""
+                         using="default", bind_version=True, **overrides):
+    """A QualityRun as `quality_gate --record` would write it.
+
+    `bind_version=False` builds a HISTORICAL run as QP-G88 recorded it,
+    before GR-115 (QP-G90): no QuestionVersion is created or named.
+    """
     from django.utils import timezone
 
-    from groups import authoring_evidence
+    from groups import authoring_evidence, question_versions
 
     report = report or gate_report()
+    # GR-115: `quality_gate --record` binds the recorded version of the
+    # content it measured; the fixture records that version first.
+    version = None
+    if bind_version:
+        version, _ = question_versions.snapshot_legacy(
+            question, label="test-fixture", using=using)
     run = authoring_evidence.build_quality_run(
         question, reference, report, spec_bytes=b"{}",
+        question_version=version,
         recorded_by_id=recorded_by.pk, recorded_at=timezone.now(),
         # One synthetic source per mutant, so each has a stable content
         # digest across runs (QP-G88, F-01). `mutant_sources` overrides.
@@ -166,6 +177,8 @@ def recorded_review(question, reference, run, *, reviewer, decision="ACCEPT",
     artifact = question_artifact.build_artifact(
         question, reference, authoring_evidence.outcome_of(run), using=using)
     review = QuestionReview(
+        question_version=authoring_evidence.live_version(question,
+                                                         using=using),
         question_id=question.pk,
         artifact_digest=digest or artifact.digest(),
         artifact_schema_version=artifact.schema_version,
@@ -182,6 +195,8 @@ def recorded_review(question, reference, run, *, reviewer, decision="ACCEPT",
 APPEND_ONLY_TRIGGERS = (
     ("groups_qualityrun", "groups_qualityrun_append_only_trg"),
     ("groups_questionreview", "groups_questionreview_append_only_trg"),
+    # 0063 (GR-110, QP-G90): approvals, except the one-time promotion stamp.
+    ("groups_questionapproval", "groups_questionapproval_append_only_trg"),
 )
 
 
@@ -345,6 +360,8 @@ def bound_approval(question, reference, *, approver, reviewer, run=None,
     artifact = question_artifact.build_artifact(question, reference, quality,
                                                 using=using)
     return QuestionApproval.objects.using(using).create(
+        question_version=authoring_evidence.live_version(question,
+                                                         using=using),
         question=question, reference=reference,
         reference_source_hash=reference.source_hash,
         artifact_digest=artifact.digest(),

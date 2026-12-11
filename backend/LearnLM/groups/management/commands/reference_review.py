@@ -147,7 +147,7 @@ class Command(BaseCommand):
 
         # Authorisation for EVERY action but `list` — including `inspect`,
         # which can print grading truth to a terminal.
-        operator = self._authorised_operator(options["operator"], action)
+        operator = self._authorised_operator(options["operator"], action, alias)
 
         if action == "inspect":
             return self._inspect(reference, operator, options["show_source"])
@@ -162,7 +162,7 @@ class Command(BaseCommand):
 
     # ── authorisation ────────────────────────────────────────
 
-    def _authorised_operator(self, username, action):
+    def _authorised_operator(self, username, action, alias=None):
         """
         Resolve and authorise the operator.
 
@@ -196,6 +196,9 @@ class Command(BaseCommand):
                 f"{username!r} is not staff. Reference solutions are grading "
                 f"truth; approving one requires the operator flag this "
                 f"project already uses for admin surfaces.")
+        from groups import operator_identity
+
+        operator_identity.verify(operator, alias)   # GR-106, QP-G90
         return operator
 
     def _get_reference(self, reference_id, alias="default"):

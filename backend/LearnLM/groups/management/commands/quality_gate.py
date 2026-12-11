@@ -111,7 +111,7 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         alias = options["alias"]
         recording = options["record"]
-        operator = trust.resolve_operator(options["operator"])
+        operator = trust.resolve_operator(options["operator"], alias)
         identity = ops.describe_target(alias)
 
         if recording:
@@ -189,8 +189,12 @@ class Command(BaseCommand):
         If the row moved in between, approval recomputes the binding from
         live state and refuses — which is the point of binding it.
         """
+        # GR-115: the run names the recorded version it measured. Read-only:
+        # versions are written by the version writer, never by this role.
+        version = evidence.live_version(question, using=alias)
         run = evidence.build_quality_run(
             question, reference, report, spec_bytes=spec_bytes,
+            question_version=version,
             # FK by ID: the operator is resolved on `default`, the row is
             # written through `alias`.
             recorded_by_id=operator.pk, recorded_at=timezone.now(),
@@ -205,6 +209,14 @@ class Command(BaseCommand):
         self.stdout.write(self.style.SUCCESS(
             f"  quality run {run.pk} recorded ({run.verdict})"))
         self.stdout.write(f"  binding digest      {run.binding_digest}")
+        if version is None:
+            self.stdout.write(self.style.WARNING(
+                "  question version    NONE: the live content is not a "
+                "recorded version, so this run cannot support an approval "
+                "(GR-115). Snapshot the question and re-run the gate."))
+        else:
+            self.stdout.write(f"  question version    {version.number} "
+                              f"(id {version.pk})")
         self.stdout.write(
             f"  Supply --quality-run {run.pk} to question_review, "
             f"question_review_record and question_approve.")

@@ -23,6 +23,7 @@ from django.core.management import CommandError, call_command
 from django.db import IntegrityError, transaction
 from django.test import TestCase
 
+from groups.conftest import bypassing_append_only
 from groups import authoring_evidence, provenance, question_artifact
 from groups.conftest import (
     approved_reference, gate_report, recorded_quality_run, recorded_review,
@@ -652,8 +653,9 @@ class PromoteCommandTests(TrustTestCase):
 
     def test_promotion_refuses_a_stale_artifact_schema(self):
         approval = self._approve()
-        QuestionApproval.objects.filter(pk=approval.pk).update(
-            artifact_schema_version=ARTIFACT_SCHEMA_VERSION + 1)
+        with bypassing_append_only():  # GR-110 test-only
+            QuestionApproval.objects.filter(pk=approval.pk).update(
+                artifact_schema_version=ARTIFACT_SCHEMA_VERSION + 1)
         with self.assertRaises(CommandError) as caught:
             self._promote()
         self.assertIn("schema", str(caught.exception))
@@ -671,8 +673,9 @@ class PromoteCommandTests(TrustTestCase):
         defence that quietly became decorative.
         """
         approval = self._approve()
-        QuestionApproval.objects.filter(pk=approval.pk).update(
-            quality_outcome=failing_quality().as_dict())
+        with bypassing_append_only():  # GR-110 test-only
+            QuestionApproval.objects.filter(pk=approval.pk).update(
+                quality_outcome=failing_quality().as_dict())
 
         with self.assertRaises(CommandError) as caught:
             self._promote()
@@ -724,7 +727,10 @@ class ApprovalModelTests(TrustTestCase):
     def test_only_the_promotion_stamp_may_be_added(self):
         approval = self._approve()
         approval.promoted_at = approval.approved_at
-        approval.save(update_fields=["promoted_at"])   # must not raise
+        approval.promoted_by = self.operator
+        # Both stamp fields together, as question_promote writes them: the
+        # 0063 trigger (GR-110) refuses a half stamp.
+        approval.save(update_fields=["promoted_at", "promoted_by"])   # must not raise
 
     def test_approval_may_not_cross_questions(self):
         other = self._make_question(title="Other")

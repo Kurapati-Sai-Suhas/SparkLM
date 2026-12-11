@@ -1,6 +1,7 @@
 import base64
 import dataclasses
 import logging
+import re
 import time
 
 import requests
@@ -110,6 +111,13 @@ def _provider_failure_response(exc):
                      "retryable": bool(exc.retryable)}, status=503)
 
 
+#: Statuses that are never served, recommended, run or graded (GR-124).
+#: The ONE definition: every serving and grading path derives from
+#: `_servable_questions()`, and the agent, serializer and onboarding paths
+#: that check a question themselves use this set.
+NOT_SERVABLE_STATUSES = (Question.STATUS_RETIRED, Question.STATUS_BLOCKED)
+
+
 def _servable_questions():
     """
     Base queryset of questions eligible to be served by the recommender.
@@ -133,7 +141,10 @@ def _servable_questions():
     # RETIRED (D-core Phase 0) is the replacement for deletion, so it must
     # disappear from every serving path exactly as a deleted row would have.
     # Every path derives from this one predicate.
-    deliverable = deliverable.exclude(status=Question.STATUS_RETIRED)
+    # BLOCKED (GR-124, QP-G90, owner-approved 2026-12-10): a question someone
+    # blocked is not served, recommended, run or graded either. Its only
+    # transition is to RETIRED (Question.STATUS_TRANSITIONS).
+    deliverable = deliverable.exclude(status__in=NOT_SERVABLE_STATUSES)
     return deliverable.exclude(
         pk__in=deliverability.undeliverable_ids(deliverable))
 
@@ -694,6 +705,79 @@ class GamificationDashboardView(APIView):
         })
 
 
+#: The ONLY verdict keys Run returns (GR-122, QP-G90): the learner's own
+#: program's result. An allowlist, not a denylist — a provider field added
+#: later (message, exit codes, wall time, host data) is withheld by default.
+_RUN_PUBLIC_FIELDS = ("status", "status_id", "stdout", "stderr",
+                      "compile_output", "time", "memory")
+
+#: Stands in for a diagnostic line that quotes the harness, not the learner.
+RUN_HIDDEN_LINE = "[harness line hidden]"
+
+#: An absolute filesystem path (sandbox, interpreter, library) in a
+#: diagnostic: `File "/box/script.py"` -> `File "<path>"`.
+_RUN_ABSOLUTE_PATH = re.compile(
+    r"(?<![\w.<>])/(?:[\w.+\-]+/)+[\w.+\-]*")
+#: A provider submission token (UUID) echoed into program output.
+_RUN_TOKEN = re.compile(
+    r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
+    r"[0-9a-fA-F]{12}\b")
+#: Harness lines shorter than this are matched whole, never as substrings:
+#: `}` or `)` would otherwise hide most of a diagnostic.
+_RUN_MIN_SUBSTRING = 4
+
+
+def _hide_harness_lines(text, harness_lines, learner_lines):
+    """
+    `text` with every line that quotes a HARNESS-ONLY source line replaced.
+
+    Compilers and interpreters quote the offending source line (Python
+    tracebacks, javac, gcc's `NN | ` gutter, Node's caret blocks). When that
+    line belongs to the hidden wrapper rather than the learner's code, it is
+    replaced; the error message, the line numbers and the learner's own lines
+    stay — they are what makes Run useful.
+    """
+    if not text or not harness_lines:
+        return text
+    long_lines = [line for line in harness_lines
+                  if len(line) >= _RUN_MIN_SUBSTRING]
+    out = []
+    for line in str(text).splitlines(keepends=True):
+        stripped = line.strip()
+        if stripped and stripped not in learner_lines and (
+                stripped in harness_lines
+                or any(hidden in line for hidden in long_lines)):
+            ending = line[len(line.rstrip("\r\n")):]
+            out.append(RUN_HIDDEN_LINE + ending)
+        else:
+            out.append(line)
+    return "".join(out)
+
+
+def _learner_run_result(result, executable_code, raw_code):
+    """
+    The Run response body (GR-122): the learner-facing fields only, with
+    harness-only source lines hidden from all program output, and internal
+    paths and provider tokens removed from the diagnostics. stdout keeps its
+    exact bytes apart from harness lines: it is the learner's program's
+    output on the learner's own stdin.
+    """
+    learner_lines = {line.strip() for line in (raw_code or "").splitlines()}
+    harness_lines = {line.strip()
+                     for line in (executable_code or "").splitlines()
+                     if line.strip() and line.strip() not in learner_lines}
+    body = {key: result[key] for key in _RUN_PUBLIC_FIELDS if key in result}
+    for key in ("stdout", "stderr", "compile_output"):
+        if isinstance(body.get(key), str):
+            body[key] = _hide_harness_lines(body[key], harness_lines,
+                                            learner_lines)
+    for key in ("stderr", "compile_output"):
+        if isinstance(body.get(key), str):
+            body[key] = _RUN_TOKEN.sub(
+                "<token>", _RUN_ABSOLUTE_PATH.sub("<path>", body[key]))
+    return body
+
+
 class CodeRunView(APIView):
     """
     REQ-3.2: Run code in isolation (Used for the "Run Code" button).
@@ -778,9 +862,11 @@ class CodeRunView(APIView):
                 question_id=_as_int(problem_id), language=language)
             return Response(dict(EXECUTION_UNAVAILABLE_MESSAGE), status=503)
         # The learner's own program on the learner's own stdin. Provider
-        # bookkeeping (token, result mode, missing fields) is not returned.
-        return Response({key: value for key, value in result.items()
-                         if key not in _RUN_PRIVATE_FIELDS})
+        # bookkeeping (token, result mode, missing fields) is not returned,
+        # and neither are the hidden wrapper's own source lines, internal
+        # paths or tokens quoted in a diagnostic (GR-122).
+        return Response(_learner_run_result(result, executable_code,
+                                            raw_code))
 
 
 class CodeSubmitView(APIView):

@@ -359,12 +359,19 @@ def test_a_run_goes_stale_when_the_reference_or_its_language_changes(
 
 
 @pytest.mark.django_db
-def test_a_reordered_suite_keeps_its_run(question, reference, run):
-    """Grading treats the suite as a set; a benign reorder is not drift."""
+def test_a_reordered_suite_stales_its_run_under_binding_v3(question, reference,
+                                                           run):
+    """
+    GR-112 (owner-approved, QP-G90) reverses the QP-G87 rule "a reorder is
+    not drift": binding v3 binds the cases IN ORDER, because the order is
+    what a learner and the gate meet (the first failing case is reported).
+    """
     question.hidden_test_cases = list(reversed(question.hidden_test_cases))
     question.save()
-    assert authoring_evidence.quality_run_problems(run, question,
-                                                   reference) == []
+    problems = authoring_evidence.quality_run_problems(run, question,
+                                                       reference)
+    assert any("STALE QUALITY RUN" in p and "hidden-test suite" in p
+               for p in problems), problems
 
 
 @pytest.mark.django_db
@@ -425,9 +432,10 @@ def test_promotion_refuses_a_substituted_frozen_verdict(
         question, reference, evidence, approver, reviewer):
     approval = bound_approval(question, reference, approver=approver,
                               reviewer=reviewer)
-    QuestionApproval.objects.filter(pk=approval.pk).update(quality_outcome={
-        "tier1_kill_rate": 1.0, "tier2_kill_rate": 1.0, "blockers": [],
-        "mutant_identifiers": ["other"]})
+    with bypassing_append_only():  # GR-110 test-only
+        QuestionApproval.objects.filter(pk=approval.pk).update(quality_outcome={
+            "tier1_kill_rate": 1.0, "tier2_kill_rate": 1.0, "blockers": [],
+            "mutant_identifiers": ["other"]})
     message = refusal(call_command, "question_promote", "--question",
                       str(question.pk), "--operator", approver.username,
                       "--confirm", stdout=StringIO())
@@ -707,7 +715,8 @@ def test_promotion_refuses_a_review_swapped_in_after_approval(
     rejected = recorded_review(question, reference, approval.quality_run,
                                reviewer=reviewer, decision="REJECT",
                                findings="no")
-    QuestionApproval.objects.filter(pk=approval.pk).update(review=rejected)
+    with bypassing_append_only():  # GR-110 test-only
+        QuestionApproval.objects.filter(pk=approval.pk).update(review=rejected)
     message = refusal(call_command, "question_promote", "--question",
                       str(question.pk), "--operator", approver.username,
                       "--confirm", stdout=StringIO())

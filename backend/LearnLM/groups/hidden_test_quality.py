@@ -196,6 +196,82 @@ class MutantResult:
     outcome: str
     detail: str = ""
     killed_by_case: Optional[int] = None
+    #: How the deciding attempt was classified (GR-120): one of `ATTEMPTS`,
+    #: or "" for a NOT_APPLICABLE mutant, which is never executed. For an
+    #: EXECUTION_ERROR the class also prefixes `detail`, which is what a
+    #: stored QualityRun row keeps.
+    attempt_class: str = ""
+
+
+# ═════════════════════════════════════════════════════════════
+# Attempt classification (GR-120, QP-G90)
+# ═════════════════════════════════════════════════════════════
+#
+# The gate used to count ANY non-ACCEPTED attributable outcome as a kill: a
+# mutant that failed to compile ("stillborn") or timed out on a loaded
+# provider inflated the very adequacy number the gate exists to measure.
+# Each attempt is now classified, and only a BEHAVIOURAL kill counts.
+#
+# The rules, per (language, case) within ONE campaign:
+#
+#   * A case's harness is PROVEN when some execution in this campaign, in the
+#     same language, ran to completion on it (status Accepted, whatever it
+#     printed): the wrapper compiled, the stored stdin was parsed and the
+#     program returned. Every mutant runs the same harness on the same
+#     prepared stdin, so a mutant that then crashes on that case crashed
+#     because of its own code.
+#   * WRONG_ANSWER (completed, wrong output): a behavioural kill, always.
+#   * RUNTIME_ERROR / MEMORY_LIMIT: a behavioural kill on a proven case;
+#     otherwise NEEDS_ATTRIBUTION (the harness may be what crashes).
+#   * TIME_LIMIT: a behavioural kill only on a proven case AND when exactly
+#     ONE confirmation run of the same mutant on the same case fails again
+#     (a timeout, a crash or a wrong output). A confirmation that completes
+#     correctly or compiles differently is NEEDS_ATTRIBUTION: a one-off
+#     timeout on a shared provider is contention until shown otherwise. No
+#     other retry exists.
+#   * COMPILE_ERROR: never a kill. STILLBORN when some execution in that
+#     language compiled in this campaign (the harness compiles; the mutant
+#     does not); HARNESS_FAILURE when none did (the unmutated harness is not
+#     shown to work at all).
+#   * The execution contract refusing a case (build/prepare raised):
+#     HARNESS_FAILURE.
+#   * Any non-attributable outcome, or a runner that raised:
+#     PROVIDER_FAILURE — never a kill, never a survival.
+#
+# Every class other than PASSED and BEHAVIOURAL_KILL is UNMEASURED: stored as
+# EXECUTION_ERROR, counted in its tier's total and error count, excluded from
+# the kill numerator AND the kill-rate denominator, and a blocker — so the
+# campaign is reported incomplete (FAIL), never silently smaller. Proofs are
+# collected over the whole campaign before any attempt is attributed, so the
+# result does not depend on the order mutants are evaluated in.
+
+ATTEMPT_PASSED = "PASSED"
+ATTEMPT_BEHAVIOURAL_KILL = "BEHAVIOURAL_KILL"
+ATTEMPT_STILLBORN = "STILLBORN"
+ATTEMPT_HARNESS_FAILURE = "HARNESS_FAILURE"
+ATTEMPT_PROVIDER_FAILURE = "PROVIDER_FAILURE"
+ATTEMPT_NEEDS_ATTRIBUTION = "NEEDS_ATTRIBUTION"
+
+ATTEMPTS = (ATTEMPT_PASSED, ATTEMPT_BEHAVIOURAL_KILL, ATTEMPT_STILLBORN,
+            ATTEMPT_HARNESS_FAILURE, ATTEMPT_PROVIDER_FAILURE,
+            ATTEMPT_NEEDS_ATTRIBUTION)
+
+#: Neither a kill nor a survival: the mutant was not validly measured.
+UNMEASURED_ATTEMPTS = frozenset({
+    ATTEMPT_STILLBORN, ATTEMPT_HARNESS_FAILURE, ATTEMPT_PROVIDER_FAILURE,
+    ATTEMPT_NEEDS_ATTRIBUTION})
+
+# Raw attempt kinds (one execution, before campaign-level attribution).
+_MATCH = "match"
+_WRONG = "wrong"
+_CRASH = "crash"
+_TIMEOUT = "timeout"
+_COMPILE = "compile"
+_PROVIDER = "provider"
+_CONTRACT = "contract"
+
+#: Kinds that prove the harness COMPILED in the mutant's language.
+_COMPILED_KINDS = frozenset({_MATCH, _WRONG, _CRASH, _TIMEOUT})
 
 
 # ═════════════════════════════════════════════════════════════
@@ -273,87 +349,208 @@ class ExecutionPlan:
     prepare_stdin: Callable[[str, str], str]
 
 
+@dataclass(frozen=True)
+class _Attempt:
+    """One execution of one mutant on one case, before attribution."""
+
+    kind: str
+    detail: str = ""
+
+    @property
+    def completed(self):
+        return self.kind in (_MATCH, _WRONG)
+
+    @property
+    def matched(self):
+        """None: nothing attributable came back; True/False otherwise."""
+        if self.kind in (_PROVIDER, _CONTRACT):
+            return None
+        return self.kind == _MATCH
+
+    def __iter__(self):
+        # `matched, detail = _run_case(...)` — the pre-GR-120 contract.
+        return iter((self.matched, "" if self.kind == _MATCH else self.detail))
+
+
 def _run_case(runner, plan, mutant, case):
     """
-    (matched, detail). `matched` is None when the runner could not execute.
+    Execute ONE case once and classify the raw result. Never raises.
+
+    Returns an `_Attempt`, which still unpacks as the old `(matched, detail)`
+    pair: `matched` is None when nothing attributable to the program came
+    back (a provider failure, or the execution contract refused the case),
+    False for any attributable non-match. Whether a non-match is a VALID kill
+    is decided by `evaluate_suite`, which sees the whole campaign (GR-120).
+
+    The runner is reached ONLY with the plan-produced `source` and `stdin`
+    (test_quality_gate_seam pins this on this function).
 
     Comparison uses `normalize_output` — the SAME comparator
     `GradingService.grade` uses. A gate that compared more loosely than the
     grader would pass suites the grader then fails.
     """
+    from groups import judge0_diagnostics
+
     try:
         # Both halves of the seam, in the grader's own order: decide what runs,
         # then decide what it is fed. `prepare_stdin` raises for a question
-        # whose stored case cannot be executed under its declared contract, and
-        # that is an EXECUTION_ERROR — an unmeasured mutant, never a silent
-        # pass.
+        # whose stored case cannot be executed under its declared contract:
+        # a HARNESS failure — an unmeasured mutant, never a silent pass.
         source = plan.build_executable(mutant.source, mutant.language)
         stdin = plan.prepare_stdin(case.get("stdin", ""), mutant.language)
     except Exception as exc:                                  # noqa: BLE001
-        return None, f"execution contract: {type(exc).__name__}: {exc}"
+        return _Attempt(_CONTRACT, f"execution contract: "
+                        f"{type(exc).__name__}: {exc}")
 
     try:
         verdict = runner(source, mutant.language, stdin)
     except Exception as exc:                                  # noqa: BLE001
-        return None, f"runner raised {type(exc).__name__}: {exc}"
+        # Stored in append-only evidence: sanitized like `describe()`.
+        return _Attempt(_PROVIDER, f"runner raised {type(exc).__name__}: "
+                        f"{judge0_diagnostics.sanitize(str(exc))}")
 
     if not isinstance(verdict, dict):
-        return None, f"runner returned {type(verdict).__name__}, expected dict"
+        return _Attempt(_PROVIDER, f"runner returned "
+                        f"{type(verdict).__name__}, expected dict")
     # One classification for every execution (D-core Phase 0). A provider
-    # fault is UNMEASURED, never a kill: this branch used to count Internal
-    # Error and Exec Format Error as the suite catching the mutant, and to
-    # treat a missing status as a completed run — both inflate the very
-    # adequacy number the gate exists to measure honestly.
+    # fault is UNMEASURED, never a kill.
     run = execution_status.classify_judge0(verdict)
     if not run.attributable:
-        return None, run.describe()
-    if not run.ran_to_completion:
-        # A mutant that crashes or times out IS caught by the suite — the
-        # learner would see a failure. That is a kill, not an error.
-        return False, f"non-accepted status {run.provider_status_id}"
+        return _Attempt(_PROVIDER, run.describe())
+    if run.outcome == execution_status.COMPILE_ERROR:
+        return _Attempt(_COMPILE, run.describe())
+    if run.outcome == execution_status.TIME_LIMIT:
+        return _Attempt(_TIMEOUT, run.describe())
+    if not run.ran_to_completion:                    # runtime / memory limit
+        return _Attempt(_CRASH, run.describe())
 
     # `str()` because a malformed case may hold a non-string expected_output.
     # That is ALREADY a blocker — `validate_suite` catches it and the verdict
     # is FAIL regardless — so the coercion exists only so the gate reports the
-    # violation instead of crashing on it. Assessment must survive bad input;
-    # a harness that dies on the suites it is meant to judge is useless
-    # exactly when it is needed.
+    # violation instead of crashing on it.
     actual = normalize_output(str(verdict.get("stdout") or ""))
     expected = normalize_output(str(case.get("expected_output") or ""))
-    return actual == expected, ""
+    return _Attempt(_MATCH if actual == expected else _WRONG)
 
 
-def evaluate_mutant(runner, plan, mutant, cases):
+class _Campaign:
+    """What one campaign has shown about its harness, per language."""
+
+    def __init__(self):
+        self.proven = {}         # language -> {case index ran to completion}
+        self.compiled = set()    # languages whose harness compiled at least once
+
+    def observe(self, language, index, attempt):
+        if attempt.completed:
+            self.proven.setdefault(language, set()).add(index)
+        if attempt.kind in _COMPILED_KINDS:
+            self.compiled.add(language)
+
+    def is_proven(self, language, index):
+        return index in self.proven.get(language, ())
+
+
+def _first_failure(runner, plan, mutant, cases, campaign):
+    """
+    (index, attempt) of the first case the mutant does not pass, or None.
+    Every attempt feeds the campaign's harness evidence.
+    """
+    for index, case in enumerate(cases):
+        attempt = _run_case(runner, plan, mutant, case)
+        campaign.observe(mutant.language, index, attempt)
+        if attempt.kind != _MATCH:
+            return index, attempt
+    return None
+
+
+def _result(mutant, outcome, attempt_class, detail="", killed_by_case=None):
+    return MutantResult(mutant.identifier, mutant.tier, mutant.description,
+                        outcome, detail, killed_by_case=killed_by_case,
+                        attempt_class=attempt_class)
+
+
+def _unmeasured(mutant, attempt_class, index, detail):
+    return _result(mutant, EXECUTION_ERROR, attempt_class,
+                   f"{attempt_class}: case {index + 1}: {detail}")
+
+
+def _attribute(runner, plan, mutant, cases, failure, campaign):
+    """The MutantResult for one mutant, under the GR-120 rules above."""
+    if failure is None:
+        if mutant.equivalence_argument:
+            return _result(mutant, EQUIVALENT, ATTEMPT_PASSED,
+                           mutant.equivalence_argument)
+        # Passed every test with no argument for why it must: a SUITE GAP.
+        return _result(
+            mutant, SURVIVED, ATTEMPT_PASSED,
+            "passed every hidden test; no equivalence argument was supplied, "
+            "so this is recorded as a gap rather than assumed harmless")
+
+    index, attempt = failure
+    proven = campaign.is_proven(mutant.language, index)
+
+    if attempt.kind == _WRONG:
+        return _result(mutant, KILLED, ATTEMPT_BEHAVIOURAL_KILL,
+                       "wrong output", killed_by_case=index + 1)
+    if attempt.kind == _PROVIDER:
+        return _unmeasured(mutant, ATTEMPT_PROVIDER_FAILURE, index,
+                           attempt.detail)
+    if attempt.kind == _CONTRACT:
+        return _unmeasured(mutant, ATTEMPT_HARNESS_FAILURE, index,
+                           attempt.detail)
+    if attempt.kind == _COMPILE:
+        if mutant.language in campaign.compiled:
+            return _unmeasured(mutant, ATTEMPT_STILLBORN, index,
+                               f"{attempt.detail}; the mutant does not "
+                               f"compile, so it tests nothing")
+        return _unmeasured(mutant, ATTEMPT_HARNESS_FAILURE, index,
+                           f"{attempt.detail}; nothing in "
+                           f"{mutant.language} compiled in this campaign")
+    if attempt.kind == _CRASH:
+        if proven:
+            return _result(mutant, KILLED, ATTEMPT_BEHAVIOURAL_KILL,
+                           f"{attempt.detail} on a case the harness "
+                           f"completes", killed_by_case=index + 1)
+        return _unmeasured(mutant, ATTEMPT_NEEDS_ATTRIBUTION, index,
+                           f"{attempt.detail}; no execution in this campaign "
+                           f"completed this case, so the harness may be what "
+                           f"fails")
+    # _TIMEOUT
+    if not proven:
+        return _unmeasured(mutant, ATTEMPT_NEEDS_ATTRIBUTION, index,
+                           f"{attempt.detail}; no execution in this campaign "
+                           f"completed this case")
+    # Exactly ONE confirmation run — bounded, never a loop.
+    confirmation = _run_case(runner, plan, mutant, cases[index])
+    if confirmation.kind in (_TIMEOUT, _CRASH, _WRONG):
+        return _result(mutant, KILLED, ATTEMPT_BEHAVIOURAL_KILL,
+                       f"{attempt.detail}, reproduced by one confirmation run "
+                       f"({confirmation.detail or confirmation.kind})",
+                       killed_by_case=index + 1)
+    if confirmation.kind == _PROVIDER:
+        return _unmeasured(mutant, ATTEMPT_PROVIDER_FAILURE, index,
+                           f"timeout, then {confirmation.detail}")
+    return _unmeasured(mutant, ATTEMPT_NEEDS_ATTRIBUTION, index,
+                       f"{attempt.detail} did not reproduce on one "
+                       f"confirmation run ({confirmation.kind}); possibly "
+                       f"provider contention")
+
+
+def evaluate_mutant(runner, plan, mutant, cases, *, campaign=None):
     """
     Run one mutant against the whole suite, through `plan`.
 
-    A mutant dies the moment ANY case disagrees with the stored expected
-    output. Surviving every case is what needs explaining.
+    A mutant dies the moment a case shows a VALID behavioural failure (see
+    the attribution rules above). Surviving every case is what needs
+    explaining. Called alone, the only harness evidence is the mutant's own
+    attempts; `evaluate_suite` attributes across the whole campaign.
     """
     if not mutant.applicable:
         return MutantResult(mutant.identifier, mutant.tier, mutant.description,
                             NOT_APPLICABLE, mutant.not_applicable_reason)
-
-    for index, case in enumerate(cases):
-        matched, detail = _run_case(runner, plan, mutant, case)
-        if matched is None:
-            return MutantResult(mutant.identifier, mutant.tier,
-                                mutant.description, EXECUTION_ERROR,
-                                f"case {index + 1}: {detail}")
-        if not matched:
-            return MutantResult(mutant.identifier, mutant.tier,
-                                mutant.description, KILLED, detail,
-                                killed_by_case=index + 1)
-
-    if mutant.equivalence_argument:
-        return MutantResult(mutant.identifier, mutant.tier, mutant.description,
-                            EQUIVALENT, mutant.equivalence_argument)
-
-    # Passed every test with no argument for why it must. That is a SUITE GAP.
-    return MutantResult(
-        mutant.identifier, mutant.tier, mutant.description, SURVIVED,
-        "passed every hidden test; no equivalence argument was supplied, so "
-        "this is recorded as a gap rather than assumed harmless")
+    campaign = campaign if campaign is not None else _Campaign()
+    failure = _first_failure(runner, plan, mutant, cases, campaign)
+    return _attribute(runner, plan, mutant, cases, failure, campaign)
 
 
 # ═════════════════════════════════════════════════════════════
@@ -497,8 +694,20 @@ def evaluate_suite(cases, mutants, runner, contract, *, plan,
             + ", ".join(missing))
 
     # 5-6. Mutants. Sorted by identifier so the report is order-independent.
-    results = [evaluate_mutant(runner, plan, m, cases)
-               for m in sorted(mutants, key=lambda m: (m.tier, m.identifier))]
+    # Two phases (GR-120): every mutant runs first, so the harness evidence
+    # of the WHOLE campaign is known before any failure is attributed.
+    ordered = sorted(mutants, key=lambda m: (m.tier, m.identifier))
+    campaign = _Campaign()
+    # A list aligned with `ordered`, not a dict: identifiers are not
+    # guaranteed unique here, and a collision must not merge two attempts.
+    failures = [_first_failure(runner, plan, m, cases, campaign)
+                if m.applicable else None for m in ordered]
+    results = [
+        _attribute(runner, plan, m, cases, failure, campaign)
+        if m.applicable else
+        MutantResult(m.identifier, m.tier, m.description, NOT_APPLICABLE,
+                     m.not_applicable_reason)
+        for m, failure in zip(ordered, failures)]
     report.results = results
 
     _summarise_tier(report, results, tier=1)

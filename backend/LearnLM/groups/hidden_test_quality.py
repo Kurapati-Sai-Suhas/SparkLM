@@ -347,6 +347,12 @@ class ExecutionPlan:
     build_executable: Callable[[str, str], str]
     #: (stored stdin, language) -> the bytes actually written to stdin.
     prepare_stdin: Callable[[str, str], str]
+    #: Optional (case, verdict) -> bool: whether a COMPLETED execution
+    #: produced the case's expected answer. None (every legacy caller) keeps
+    #: the grader's own `normalize_output` comparison. A canonical gate
+    #: passes `canonical_grading.judge` through the declared comparator
+    #: (QP-G91), so a kill is judged exactly as a learner is graded.
+    judge: Optional[Callable[[dict, dict], bool]] = None
 
 
 @dataclass(frozen=True)
@@ -428,6 +434,12 @@ def _run_case(runner, plan, mutant, case):
     # That is ALREADY a blocker — `validate_suite` catches it and the verdict
     # is FAIL regardless — so the coercion exists only so the gate reports the
     # violation instead of crashing on it.
+    if plan.judge is not None:
+        try:
+            matched = bool(plan.judge(case, verdict))
+        except Exception as exc:                              # noqa: BLE001
+            return _Attempt(_CONTRACT, f"judge: {type(exc).__name__}: {exc}")
+        return _Attempt(_MATCH if matched else _WRONG)
     actual = normalize_output(str(verdict.get("stdout") or ""))
     expected = normalize_output(str(case.get("expected_output") or ""))
     return _Attempt(_MATCH if actual == expected else _WRONG)
@@ -557,18 +569,23 @@ def evaluate_mutant(runner, plan, mutant, cases, *, campaign=None):
 # Categories
 # ═════════════════════════════════════════════════════════════
 
-def assess_categories(contract, cases, substitutions=()):
+def assess_categories(contract, cases, substitutions=(),
+                      case_categories=None):
     """
     (records, missing_required) for the categories that APPLY to this problem.
 
     A category the contract does not admit is reported as not applicable and
-    counts neither for nor against the suite.
+    counts neither for nor against the suite. `case_categories` (QP-G91) is
+    an optional list of category collections aligned with `cases`: a
+    canonical case may carry several categories.
     """
     present = {
         str(case.get("category")).strip().lower()
         for case in cases
         if isinstance(case, dict) and case.get("category")
     }
+    for labels in case_categories or ():
+        present |= {str(label).strip().lower() for label in labels if label}
     replaced = {s.replaces: s for s in substitutions}
 
     records, missing = [], []
@@ -640,7 +657,8 @@ def normalized_duplicate_indexes(cases):
 
 
 def evaluate_suite(cases, mutants, runner, contract, *, plan,
-                   substitutions=(), floor=hidden_tests.MIN_HIDDEN_TESTS):
+                   substitutions=(), floor=hidden_tests.MIN_HIDDEN_TESTS,
+                   case_categories=None):
     """
     The whole gate, deterministically.
 
@@ -684,7 +702,8 @@ def evaluate_suite(cases, mutants, runner, contract, *, plan,
             f"comparison: {pairs}")
 
     # 4. Categories.
-    records, missing = assess_categories(contract, cases, substitutions)
+    records, missing = assess_categories(contract, cases, substitutions,
+                                         case_categories)
     report.category_records = records
     report.missing_required_categories = missing
     report.substitutions = [asdict(s) for s in substitutions]

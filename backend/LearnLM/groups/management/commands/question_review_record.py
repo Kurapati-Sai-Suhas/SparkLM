@@ -42,12 +42,13 @@ DECISIONS = {"accept": QuestionReview.DECISION_ACCEPT,
              "reject": QuestionReview.DECISION_REJECT}
 
 
-class Command(BaseCommand):
+class Command(trust.VersionFlagMixin, BaseCommand):
     help = ("Record a review of a question's grading artifact. Writes one "
             "QuestionReview row and nothing else.")
 
     def add_arguments(self, parser):
-        parser.add_argument("--question", type=int, required=True, metavar="ID")
+        parser.add_argument("--question", type=int, metavar="ID")
+        trust.add_version_argument(parser)
         parser.add_argument("--operator", required=True, metavar="USERNAME",
                             help="The REVIEWER. Approval must be recorded by "
                                  "a different account.")
@@ -91,7 +92,11 @@ class Command(BaseCommand):
                 "refusing to record a rejection with no --findings: a later "
                 "reader must be able to act on it")
 
-        question = trust.resolve_question(options["question"], alias)
+        if options.get("version_id") is not None:
+            return self._handle_canonical(options, alias, reviewer, decision,
+                                          findings)
+        question = trust.resolve_question(trust.require_question(options),
+                                          alias)
         reference = trust.resolve_reference(question)
         run = trust.load_quality_run(options["quality_run"], alias)
         if run is None or run.question_id != question.pk:
@@ -128,27 +133,25 @@ class Command(BaseCommand):
 
         # GR-115: the review names the recorded version it covered.
         version = evidence.live_version(question, using=alias)
-        with transaction.atomic(using=alias):
-            review = QuestionReview(
-                question_version=version,
-                # Objects read through `alias`, so the row is bound to that
-                # connection and `full_clean` validates its foreign keys
-                # there, not on `default`.
-                question=question,
-                artifact_digest=recomputed,
-                artifact_schema_version=artifact.schema_version,
-                quality_run=run,
-                reference=reference,
-                reference_source_hash=reference.source_hash or "",
-                # FK by ID: the reviewer is resolved on `default`, the row is
-                # written through `alias`.
-                reviewer_id=reviewer.pk,
-                decision=decision,
-                findings=findings,
-                reviewed_at=timezone.now(),
-                **evidence.review_identity(question, artifact))
-            review.full_clean()
-            review.save(using=alias)
+        review = QuestionReview(
+            question_version=version,
+            # Objects read through `alias`, so the row is bound to that
+            # connection and `full_clean` validates its foreign keys
+            # there, not on `default`.
+            question=question,
+            artifact_digest=recomputed,
+            artifact_schema_version=artifact.schema_version,
+            quality_run=run,
+            reference=reference,
+            reference_source_hash=reference.source_hash or "",
+            # FK by ID: the reviewer is resolved on `default`, the row is
+            # written through `alias`.
+            reviewer_id=reviewer.pk,
+            decision=decision,
+            findings=findings,
+            reviewed_at=timezone.now(),
+            **evidence.review_identity(question, artifact))
+        self._write(alias, review)
 
         self.stdout.write(self.style.SUCCESS(
             f"Recorded review {review.pk} ({decision}) of question "
@@ -163,3 +166,81 @@ class Command(BaseCommand):
                 f"--quality-run {run.pk} --review {review.pk} \\\n"
                 f"      --digest {recomputed} --operator <approver> "
                 f"--confirm\n")
+
+    def _handle_canonical(self, options, alias, reviewer, decision, findings):
+        """
+        `question_review_record --version V`: ONE QuestionReview of the
+        schema-2 artifact of exactly canonical version V (question_version =
+        V). Append-only; a REJECT needs findings (CHECK too). An ACCEPT is
+        recorded only when the artifact is approvable and the run is bound;
+        a REJECT of a broken artifact is exactly what should be written.
+        Separate from the educational review: neither satisfies the other.
+        """
+        from groups import question_artifact
+
+        version, spec, question = trust.resolve_canonical(
+            options["version_id"], options.get("question"), alias)
+        reference = trust.resolve_canonical_reference(version, alias)
+        run = trust.load_quality_run(options["quality_run"], alias)
+        if run is None or run.question_id != question.pk or \
+                run.question_version_id != version.pk:
+            raise CommandError(
+                f"refusing: quality run {options['quality_run']} is not a "
+                f"recorded run of version {version.pk}")
+        artifact = question_artifact.build_canonical_artifact(
+            version, spec, reference, run, using=alias)
+        recomputed = artifact.digest()
+        problems = []
+        supplied = (options["digest"] or "").strip().lower()
+        if supplied != recomputed:
+            problems.append(
+                f"digest mismatch: you supplied {supplied or '(none)'}, the "
+                f"artifact recomputes to {recomputed}. Re-run "
+                f"question_review --version {version.pk}.")
+        if decision == QuestionReview.DECISION_ACCEPT:
+            problems += evidence.canonical_version_problems(version,
+                                                            using=alias)
+            problems += evidence.canonical_quality_run_problems(
+                run, version, spec, reference, using=alias)
+            problems += evidence.campaign_problems(run, using=alias)
+            problems += artifact.blockers
+            quarantine = content_quarantine.blocker_for(question.pk)
+            if quarantine is not None:
+                problems.append(quarantine)
+        if problems:
+            raise CommandError("refusing to record this review:\n  • "
+                               + "\n  • ".join(problems))
+        starters = evidence.digest_of(
+            [evidence._frame(f"binding:{language}", list(pair))
+             for language, pair in sorted(artifact.bindings.items())])
+        review = QuestionReview(
+            question_version=version, question=question,
+            artifact_digest=recomputed,
+            artifact_schema_version=artifact.schema_version,
+            quality_run=run, reference=reference,
+            reference_source_hash=reference.source_hash or "",
+            reviewer_id=reviewer.pk, decision=decision,
+            findings=findings, reviewed_at=timezone.now(),
+            statement_digest=evidence.canonical_statement_digest(spec),
+            starter_digest=starters,
+            execution_contract_version=evidence.CANONICAL_CONTRACT,
+            suite_digest=spec.suite_digest(),
+            oracle_evidence_digest=evidence.digest_of(
+                [evidence._frame("case", [c.case_id,
+                                          c.oracle_output_digest,
+                                          c.agreeing])
+                 for c in artifact.cases]))
+        self._write(alias, review)
+        self.stdout.write(self.style.SUCCESS(
+            f"Recorded review {review.pk} ({decision}) of version "
+            f"{version.number} (id {version.pk})."))
+        self.stdout.write(f"  artifact digest  {recomputed}")
+        self.stdout.write(f"  quality run      {run.pk}")
+        self.stdout.write(f"  reviewer         {reviewer.username}")
+
+    @staticmethod
+    def _write(alias, review):
+        """The ONE write of this command (both branches): one row."""
+        with transaction.atomic(using=alias):
+            review.full_clean()
+            review.save(using=alias)

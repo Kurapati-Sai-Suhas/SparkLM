@@ -454,6 +454,18 @@ def quality_run_problems(run, question, reference):
                else "its starters, wrappers or reference")
             + " changed since it was measured. Re-run the gate.")
 
+    problems.extend(run_result_problems(run))
+    return problems
+
+
+def run_result_problems(run):
+    """
+    What a run's OWN record says against it, whatever it measured: a
+    malformed or incomplete campaign (GR-120: an unmeasured mutant is never
+    a pass), rates that disagree with the results, blockers, a non-PASS
+    verdict. Shared by the legacy and the canonical branch.
+    """
+    problems = []
     rate1, rate2, result_problems = _rederive(run.mutant_results)
     problems.extend(result_problems)
     if not result_problems:
@@ -838,7 +850,7 @@ def review_identity(question, artifact):
 
 
 def review_problems(review, *, question, reference, artifact_digest, run,
-                    approver_id):
+                    approver_id, schema_version=ARTIFACT_SCHEMA_VERSION):
     """
     Every reason `review` cannot support an approval of `artifact_digest` —
     [] means it can.
@@ -858,11 +870,11 @@ def review_problems(review, *, question, reference, artifact_digest, run,
     if review.decision != QuestionReview.DECISION_ACCEPT:
         problems.append(f"review {review.pk} REJECTED this artifact: "
                         f"{review.findings.strip()[:200]}")
-    if review.artifact_schema_version != ARTIFACT_SCHEMA_VERSION:
+    if review.artifact_schema_version != schema_version:
         problems.append(
             f"review {review.pk} was made under artifact schema "
             f"v{review.artifact_schema_version}; this code computes "
-            f"v{ARTIFACT_SCHEMA_VERSION}")
+            f"v{schema_version}")
     if review.artifact_digest != artifact_digest:
         problems.append(
             f"STALE REVIEW: review {review.pk} covered artifact "
@@ -886,4 +898,432 @@ def review_problems(review, *, question, reference, artifact_digest, run,
             f"review {review.pk} was recorded by the approving account "
             f"(user {approver_id}). Approval requires an independent "
             f"reviewer; an approval cannot stand in for a review.")
+    return problems
+
+
+
+# ═════════════════════════════════════════════════════════════
+# QP-G91 (S8, GR-129): the CANONICAL branch of the same chain
+# ═════════════════════════════════════════════════════════════
+#
+# One canonical QuestionVersion carried through the official commands. The
+# rows are the SAME models (QualityRun, QuestionReview, QuestionApproval,
+# OracleExecution) and the same rules (GR-102/104/110/112/115/120/121); what
+# differs is WHAT is bound: the version's immutable spec and bindings
+# instead of the question's legacy columns.
+
+#: The wire contract every canonical run binds (owner default D7).
+CANONICAL_CONTRACT = "canonical-1"
+
+
+def canonical_spec(version, *, using):
+    """(spec, problems) for a version that must be canonical."""
+    from groups import question_versions
+    from groups.models import QuestionVersion
+
+    if version is None:
+        return None, ["no such version"]
+    spec, problem = question_versions.spec_for(version, using)
+    if version.origin != QuestionVersion.ORIGIN_PIPELINE or spec is None:
+        return None, [problem or (
+            f"version {version.pk} is a {version.origin} version, not a "
+            f"canonical one; use the legacy chain (no --version) for it")]
+    return spec, []
+
+
+def canonical_version_problems(version, *, using):
+    """
+    The version must be the question's CURRENT canonical version: evidence
+    for a superseded version can never be approved (D1), so it is refused
+    before anything is executed or written.
+    """
+    from groups.models import Question
+
+    question = Question.objects.using(using).get(pk=version.question_id)
+    current = current_canonical_version(question, using=using)
+    if current is None:
+        return [f"STALE VERSION: no canonical version is current for "
+                f"question {question.pk} (the latest activation selected "
+                f"legacy content)"]
+    if current.pk != version.pk:
+        return [f"STALE VERSION: version {version.number} (id {version.pk}) "
+                f"is stale: superseded by version {current.number} (id "
+                f"{current.pk}); a new version needs its own evidence, "
+                f"review and approval (GR-115, D1)"]
+    return []
+
+
+def canonical_statement_digest(spec):
+    return digest_of([_frame("statement", spec.statement)])
+
+
+def _canonical_suite_frames(spec):
+    """The cases IN SPEC ORDER (GR-112), as the harness receives them."""
+    from groups import canonical_grading as grading
+
+    yield _frame("case_count", len(spec.cases))
+    for index, case in enumerate(spec.cases):
+        yield _frame("case_index", index)
+        yield _frame("case_id", case.id)
+        yield _frame("case_stdin_wire", grading.stdin_for(spec, case))
+        yield _frame("case_expected", case.expected)
+        yield _frame("case_categories", list(case.categories))
+
+
+def canonical_binding_frames(version, spec, reference, runtime_identity, *,
+                             using):
+    """
+    Everything a CANONICAL quality verdict depends on (binding v3, GR-112),
+    in one fixed order: the contract `canonical-1`, the graded-spec digest,
+    the statement, the ORDERED suite, the reference language's starter and
+    harness artifacts and its per-language generator digest, the grader
+    (comparator + status machine) digest, the reference revision, the
+    runtime the mutants ran on, the gate policy and thresholds. Content
+    only — the version pk is bound by the run's FK, compared separately.
+    """
+    from groups import canonical_grading as grading
+    from groups import question_versions
+    from groups.canonical import bindings
+
+    language = getattr(reference, "language", "") or ""
+    yield _frame("binding_version", QUALITY_BINDING_VERSION)
+    yield _frame("question_id", version.question_id)
+    yield _frame("contract", CANONICAL_CONTRACT)
+    yield _frame("graded_spec", spec.graded_digest())
+    yield _frame("statement", canonical_statement_digest(spec))
+    yield _frame("suite", digest_of(_canonical_suite_frames(spec)))
+    yield _frame("reference_language", language or None)
+    for role in ("starter", "harness"):
+        content = question_versions.version_artifact(version, role, language,
+                                                     using) if language \
+            else None
+        yield _frame(f"binding_{role}",
+                     None if content is None
+                     else hashlib.sha256(content.encode("utf-8")).hexdigest())
+    try:
+        generator = bindings.generator_digest(language) if language else None
+    except Exception as exc:                                 # noqa: BLE001
+        generator = f"UNBUILDABLE:{type(exc).__name__}"
+    yield _frame("generator", generator)
+    yield _frame("grader", grading.grader_digest())
+    yield _frame("reference_id", reference.pk if reference else None)
+    yield _frame("reference_source_hash",
+                 reference.source_hash if reference else None)
+    yield _frame("runtime_identity",
+                 getattr(runtime_identity, "identity_digest", None))
+    yield _frame("policy_version", QUALITY_POLICY_VERSION)
+    yield _frame("tier1_required", float(gate.TIER1_REQUIRED_KILL_RATE))
+    yield _frame("tier2_required", float(gate.TIER2_REQUIRED_KILL_RATE))
+    yield _frame("case_floor", MIN_HIDDEN_TESTS)
+
+
+def canonical_binding_digest(version, spec, reference, runtime_identity, *,
+                             using):
+    return digest_of(canonical_binding_frames(
+        version, spec, reference, runtime_identity, using=using))
+
+
+def build_canonical_quality_run(version, spec, reference, runtime_identity,
+                                report, *, spec_bytes, recorded_by_id,
+                                recorded_at, mutant_sources, using):
+    """The unsaved canonical QualityRun row; the caller saves it."""
+    from groups import pre_image
+    from groups.models import Question
+
+    question = Question.objects.using(using).get(pk=version.question_id)
+    return QualityRun(
+        question_version=version, question=question, reference=reference,
+        runtime_identity=runtime_identity,
+        reference_source_hash=reference.source_hash or "",
+        reference_language=reference.language or "",
+        execution_contract_version=CANONICAL_CONTRACT,
+        binding_version=QUALITY_BINDING_VERSION,
+        binding_digest=canonical_binding_digest(
+            version, spec, reference, runtime_identity, using=using),
+        statement_digest=canonical_statement_digest(spec),
+        suite_digest=spec.suite_digest(),
+        case_count=len(spec.cases),
+        case_identities=[case.id for case in spec.cases],
+        question_state_digest=pre_image.live_digest(question),
+        spec_digest=spec_digest(spec_bytes),
+        policy_version=QUALITY_POLICY_VERSION,
+        mutant_results=_result_rows(report, mutant_sources),
+        tier1_kill_rate=report.tier1_kill_rate,
+        tier2_kill_rate=report.tier2_effective_kill_rate,
+        blockers=sorted(str(blocker) for blocker in report.blockers),
+        verdict=(QualityRun.VERDICT_PASS if report.verdict == gate.PASS
+                 else QualityRun.VERDICT_FAIL),
+        recorded_by_id=recorded_by_id, recorded_at=recorded_at)
+
+
+def canonical_quality_run_problems(run, version, spec, reference, *, using):
+    """
+    Every reason `run` is not usable canonical quality evidence for exactly
+    `version` against `reference` NOW — [] means bound and passing. Fails
+    closed: another question or VERSION (a run for one version never
+    approves another), a legacy run, a v2 run, another policy, another
+    reference, no runtime, any binding drift (suite, statement, binding,
+    generator, grader, runtime), an incomplete or inconsistent campaign
+    (GR-120), and a reference language no longer CERTIFIED on the run's
+    runtime (T6).
+    """
+    from groups import trust_derivation as td
+
+    if run is None:
+        return ["no recorded canonical quality run: run `quality_gate "
+                "--version` with --record and supply the run it prints"]
+    if run.question_id != version.question_id:
+        return [f"quality run {run.pk} measured question {run.question_id}, "
+                f"not {version.question_id}"]
+    problems = []
+    if run.question_version_id != version.pk:
+        problems.append(
+            f"quality run {run.pk} measured "
+            + (f"version {run.question_version_id}"
+               if run.question_version_id else "no recorded version")
+            + f", not version {version.number} (id {version.pk}). A run for "
+              f"one version never stands for another; re-run the gate on "
+              f"version {version.number}.")
+    if run.execution_contract_version != CANONICAL_CONTRACT:
+        problems.append(
+            f"quality run {run.pk} is a legacy run (contract "
+            f"{run.execution_contract_version!r}); a canonical version needs "
+            f"a run under {CANONICAL_CONTRACT!r}")
+    if run.binding_version != QUALITY_BINDING_VERSION:
+        problems.append(
+            f"quality run {run.pk} was bound under binding v"
+            f"{run.binding_version}; this code binds v"
+            f"{QUALITY_BINDING_VERSION}. Re-run the gate.")
+    if run.policy_version != QUALITY_POLICY_VERSION:
+        problems.append(
+            f"quality run {run.pk} applied policy {run.policy_version!r}; the "
+            f"gate now applies {QUALITY_POLICY_VERSION!r}. Re-run the gate.")
+    if reference is None:
+        problems.append("no reference in force to bind the run to")
+    elif run.reference_id != reference.pk:
+        problems.append(f"quality run {run.pk} was bound to reference "
+                        f"{run.reference_id}; the reference in force is "
+                        f"{reference.pk}")
+    elif run.reference_source_hash != (reference.source_hash or ""):
+        problems.append(f"reference {reference.pk} has changed since quality "
+                        f"run {run.pk} was measured")
+    runtime = run.runtime_identity
+    if runtime is None:
+        problems.append(f"quality run {run.pk} names no runtime")
+    if run.binding_digest != canonical_binding_digest(
+            version, spec, reference, runtime, using=using):
+        drift = []
+        if run.suite_digest != spec.suite_digest():
+            drift.append("the suite")
+        if run.statement_digest != canonical_statement_digest(spec):
+            drift.append("the statement")
+        problems.append(
+            f"STALE QUALITY RUN: quality run {run.pk} is stale: it no "
+            f"longer describes this version — "
+            + (", ".join(drift) if drift else
+               "its reference-language binding, generator, grader, harness, "
+               "reference or runtime")
+            + " changed since it was measured. Re-run the gate.")
+    if runtime is not None and reference is not None:
+        state = td.certification_state(version, reference.language, runtime,
+                                       using=using)
+        if state.state != td.CERTIFIED:
+            problems.append(
+                f"the reference language {reference.language} is "
+                f"{state.state} on runtime {runtime.pk} (T6): "
+                f"{state.reasons[:2]}")
+    problems.extend(run_result_problems(run))
+    return problems
+
+
+def canonical_activation_problems(version_id, *, using):
+    """
+    QP-G92 review E-01 (BLOCKER): a canonical version may make its question
+    trusted, published or eligible only when it is the question's current
+    content BY ACTIVATION — the rule serving uses (`canonical_serving`). The
+    trust columns (`trust_state`, `verified_language`, status) belong to the
+    question, and without an activation serving still serves the question's
+    LEGACY columns, which no canonical evidence ever measured; promoting
+    then would make unmeasured legacy content count for the adaptive model.
+    No activation writer exists yet, so canonical promotion is refused until
+    one is built and authorized.
+    """
+    from groups.models import QuestionVersion, VersionActivation
+
+    if version_id is None:
+        return ["the evidence names no canonical version"]
+    question_id = (QuestionVersion.objects.using(using)
+                   .filter(pk=version_id)
+                   .values_list("question_id", flat=True).first())
+    latest = (VersionActivation.objects.using(using)
+              .filter(question_id=question_id)
+              .order_by("-created_at", "-pk").first())
+    if latest is None or latest.version_id != version_id:
+        return [f"canonical version {version_id} is not ACTIVATED as its "
+                f"question's current content (latest activation: "
+                f"{getattr(latest, 'version_id', None) or 'none'}); until "
+                f"it is, learners are served the question's legacy content, "
+                f"which this evidence never measured, so it cannot make the "
+                f"question trusted, published or eligible (review E-01)"]
+    return []
+
+
+def canonical_promotion_runtime_problems(run, *, using):
+    """
+    Owner decision D3, enforced at the trust write: canonical evidence
+    measured on the LOCAL STAND-IN — or on any runtime that is not the
+    CONFIGURED grading runtime, freshly observed — never makes a question
+    trusted. Promotion and publication refuse it; approval does not need
+    this (an approval trusts nothing by itself).
+    """
+    from groups import certification
+    from groups import trust_derivation as td
+
+    runtime = getattr(run, "runtime_identity", None) if run else None
+    if runtime is None:
+        return ["the evidence names no runtime; nothing measured on an "
+                "unnamed runtime is trusted"]
+    if certification.is_standin(runtime):
+        return [f"{td.STANDIN_LABEL}: the quality campaign, the Oracle "
+                f"evidence and the reference-language certification were "
+                f"recorded on the local stand-in runtime {runtime.pk} "
+                f"({runtime.runtime_name}). Stand-in evidence is adapter "
+                f"evidence on a test database (D3) and never makes a "
+                f"question trusted; re-run the chain on the configured "
+                f"grading runtime."]
+    activation = canonical_activation_problems(run.question_version_id,
+                                               using=using)
+    if activation:
+        return activation
+    configured, assurance = td.configured_runtime(runtime.language_key,
+                                                  using)
+    if configured is None or configured.pk != runtime.pk:
+        return [f"runtime {runtime.pk} is not the configured grading runtime "
+                f"for {runtime.language_key} (configured: "
+                f"{getattr(configured, 'pk', None)}); evidence from another "
+                f"runtime does not vouch for the one learners are graded on"]
+    if assurance.state == td.execution_identity.ASSURANCE_UNKNOWN:
+        return [f"the configured runtime {runtime.pk} has assurance UNKNOWN "
+                f"({assurance.reasons[:1]}); observe it again first"]
+    return []
+
+
+def canonical_approval_for(version, *, using):
+    """The latest approval bound to exactly `version`, or None."""
+    from groups.models import QuestionApproval
+
+    return (QuestionApproval.objects.using(using)
+            .filter(question_version_id=version.pk)
+            .order_by("-approved_at", "-pk").first())
+
+
+def canonical_approval_evidence_problems(approval, *, using):
+    """
+    (run, artifact, problems): everything a CANONICAL approval rests on,
+    re-derived from live state — ONE function for promotion, publication
+    and `trust_derivation.canonical_language_eligibility`, so the acts that
+    make a canonical question count can never disagree. Fails closed on a
+    legacy (schema 1) or NULL-version approval, on a version that is not
+    the current canonical one, and on any drift.
+    """
+    from groups import question_artifact
+    from groups import certification
+    from groups.models import Question, QuestionVersion
+
+    if approval.question_version_id is None:
+        return None, None, [
+            f"approval {approval.pk} predates version binding (GR-115) and "
+            f"names no QuestionVersion; it is kept but never supports a "
+            f"canonical promotion"]
+    version = QuestionVersion.objects.using(using).filter(
+        pk=approval.question_version_id).first()
+    spec, problems = canonical_spec(version, using=using)
+    if spec is None:
+        return None, None, problems
+    if approval.artifact_schema_version != \
+            question_artifact.CANONICAL_ARTIFACT_SCHEMA_VERSION:
+        return None, None, [
+            f"approval {approval.pk} was computed under artifact schema "
+            f"v{approval.artifact_schema_version}; a canonical version is "
+            f"approved under v"
+            f"{question_artifact.CANONICAL_ARTIFACT_SCHEMA_VERSION}. A "
+            f"legacy approval never stands for a canonical version: "
+            f"re-review and re-approve with --version {version.pk}."]
+    question = Question.objects.using(using).get(pk=version.question_id)
+    _language, reference, ref_problems = \
+        certification.canonical_reference_problems(version, using)
+    problems += ref_problems
+    if reference is None:
+        return None, None, problems
+    if reference.pk != approval.reference_id or \
+            (reference.source_hash or "") != approval.reference_source_hash:
+        problems.append(
+            f"the reference in force is #{reference.pk} at "
+            f"{(reference.source_hash or '')[:12]}, but approval "
+            f"{approval.pk} was granted against #{approval.reference_id} at "
+            f"{approval.reference_source_hash[:12]}; re-review")
+    run = QualityRun.objects.using(using).select_related(
+        "runtime_identity").filter(pk=approval.quality_run_id).first()
+    problems += canonical_quality_run_problems(run, version, spec, reference,
+                                               using=using)
+    problems += campaign_problems(run, using=using)
+    frozen = question_artifact.QualityOutcome.from_mapping(
+        approval.quality_outcome or {})
+    if run is not None and outcome_of(run) != frozen:
+        problems.append(
+            f"approval {approval.pk} froze a quality verdict that is not the "
+            f"one quality run {run.pk} recorded; the approval's quality "
+            f"evidence has been substituted.")
+    if not frozen.passed:
+        problems.append(f"approval {approval.pk} froze a FAILING quality "
+                        f"verdict")
+    artifact = question_artifact.build_canonical_artifact(
+        version, spec, reference, run, using=using)
+    problems += artifact.blockers
+    recomputed = artifact.digest()
+    if recomputed != approval.artifact_digest:
+        problems.append(
+            f"STALE APPROVAL: approval {approval.pk} is stale: approved "
+            f"{approval.artifact_digest}, recomputed {recomputed}. The "
+            f"version's evidence (Oracle runs, "
+            f"certification, campaign, reference or runtime) changed since "
+            f"approval {approval.pk}. Re-review and re-approve.")
+    problems += rejection_problems(question, approval.artifact_digest,
+                                   using=using)
+    review = QuestionReview.objects.using(using).filter(
+        pk=approval.review_id).first()
+    problems += review_problems(
+        review, question=question, reference=reference,
+        artifact_digest=approval.artifact_digest, run=run,
+        approver_id=approval.approved_by_id,
+        schema_version=question_artifact.CANONICAL_ARTIFACT_SCHEMA_VERSION)
+    problems += evidence_version_problems(version, run, review)
+    problems += approval_version_problems(approval, question, using=using)
+    return run, artifact, problems
+
+
+def canonical_promoted_approval_problems(version, *, using):
+    """
+    [] only when `version` has a PROMOTED schema-2 approval whose whole
+    chain re-validates now, the question is ORACLE_VERIFIED, and the
+    evidence is on the configured, non-stand-in runtime. Read-only; the
+    approval half of `canonical_language_eligibility`.
+    """
+    from groups.models import Question
+
+    approval = canonical_approval_for(version, using=using)
+    if approval is None:
+        return [f"no approval is bound to version {version.pk}"]
+    problems = []
+    if approval.promoted_at is None:
+        problems.append(f"approval {approval.pk} of version {version.pk} has "
+                        f"not been promoted")
+    question = Question.objects.using(using).get(pk=version.question_id)
+    if question.trust_state != Question.TRUST_ORACLE_VERIFIED:
+        problems.append(f"question {question.pk} is {question.trust_state}, "
+                        f"not ORACLE_VERIFIED")
+    run, _artifact, chain = canonical_approval_evidence_problems(
+        approval, using=using)
+    problems += chain
+    problems += canonical_promotion_runtime_problems(run, using=using)
     return problems

@@ -49,10 +49,11 @@ from common import languages
 from groups import oracle_pipeline
 from groups.execution_contract import judge0_resource_limits
 from groups.management.commands import _preimage_ops as ops
+from groups.management.commands import _question_trust as trust
 from groups.models import Question
 
 
-class Command(BaseCommand):
+class Command(trust.VersionFlagMixin, BaseCommand):
     help = ("Execute canonical references against hidden tests and reconcile "
             "the results. Dry run unless --execute is given. Never writes "
             "expected_output.")
@@ -73,11 +74,21 @@ class Command(BaseCommand):
             "--alias", default="default",
             help="Database connection. `oracle` on production. Controls Django "
                  "database access only — Judge0 is reached over HTTP.")
+        trust.add_version_argument(parser)
+        trust.add_submission_budget_argument(parser)
+        parser.add_argument(
+            "--runner", choices=("local", "judge0"), default="judge0",
+            help="Canonical branch only: `local` executes on this machine "
+                 "against the labelled stand-in runtime (test databases "
+                 "only, D3); `judge0` uses the configured provider. The "
+                 "reference language must be CERTIFIED on that runtime (T6).")
 
     def handle(self, *args, **options):
         record = options["execute"]
         alias = options["alias"]
         operator = self._resolve_operator(options.get("operator"), record, alias)
+        if options.get("version_id") is not None:
+            return self._handle_canonical(options, record, alias, operator)
         questions = self._resolve_questions(options, alias)
 
         if record:
@@ -140,6 +151,93 @@ class Command(BaseCommand):
             self.stdout.write(json.dumps([r.as_dict() for r in reports], indent=2))
         else:
             self._render_summary(reports, record)
+
+    # ── The canonical branch (QP-G91, S8) ───────────────────────────────
+
+    def _handle_canonical(self, options, record, alias, operator):
+        """
+        `oracle_execute --version V`: the canonical Oracle on exactly V.
+        Every refusal happens BEFORE any execution or row: the version must
+        be canonical and current, the reference approved, active, unmodified
+        and the one the certification measured, and the reference language
+        CERTIFIED on the runtime used (T6). A dry run executes nothing.
+        """
+        from groups import authoring_evidence as evidence
+        from groups import certification
+
+        if options.get("questions") or options["all"]:
+            raise CommandError("--version selects the question; do not "
+                               "combine it with --question or --all")
+        version, spec, _question = trust.resolve_canonical(
+            options["version_id"], None, alias)
+        problems = evidence.canonical_version_problems(version, using=alias)
+        language = (version.manifest or {}).get("reference_language")             or "python"
+        if record:
+            identity = ops.describe_target(alias)
+            if identity["is_production"]:
+                ops.gate_writing_role(alias, allowed=ops.ALLOWED_ORACLE_ROLES)
+                ops.gate_write_privilege(
+                    alias, required=ops.ORACLE_EXECUTE_PROBE,
+                    forbidden=ops.ORACLE_FORBIDDEN)
+            else:
+                ops.gate_write_privilege(alias,
+                                         required=ops.ORACLE_EXECUTE_PROBE)
+            # No env-limit check here: the Judge0 certification runner sends
+            # its own explicit limits, and pairing requires the identity to
+            # record exactly those (Agent B, S12).
+        _l, _ref, ref_problems = certification.canonical_reference_problems(
+            version, alias)
+        if ref_problems or problems:
+            raise CommandError("refusing to run the canonical Oracle: "
+                               + "; ".join(problems + ref_problems))
+        # Budget (Agent B): every case runs ORACLE_REQUIRED_RUNS times.
+        runner, runtime = trust.canonical_runner(
+            options["runner"], language, alias,
+            max_submissions=len(spec.cases)
+            * certification.ORACLE_REQUIRED_RUNS,
+            authorized=options.get("max_submissions"))
+        _lang, _reference, _state, more = \
+            certification.canonical_oracle_problems(version, spec, runtime,
+                                                    runner, alias)
+        problems += more
+        write = self.stdout.write
+        write(self.style.MIGRATE_HEADING(
+            f"CANONICAL ORACLE — version {version.number} (id {version.pk}) "
+            f"of question {version.question_id}"))
+        write(f"  reference language  {language}")
+        write(f"  runtime             {runtime.pk} {runtime.provider} "
+              f"{runtime.runtime_name}")
+        if certification.is_standin(runtime):
+            from groups import trust_derivation as td
+            write(self.style.WARNING(f"  {td.STANDIN_LABEL}"))
+        if problems:
+            raise CommandError("refusing to run the canonical Oracle: "
+                               + "; ".join(problems))
+        if not record:
+            write(self.style.WARNING(
+                f"  DRY RUN — {len(spec.cases)} case(s) would run "
+                f"{certification.ORACLE_REQUIRED_RUNS}x each; nothing "
+                f"executed or recorded. Re-run with --execute."))
+            return
+        report = []
+        try:
+            rows = certification.oracle_execute_canonical(
+                version, runner=runner, runtime_identity=runtime,
+                operator=operator, using=alias, report=report)
+        except certification.CertificationRefused as exc:
+            raise CommandError(f"refusing to run the canonical Oracle: "
+                               f"{exc}") from exc
+        for case in report:
+            line = (f"  case {case['case_id']}: {case['outcome']}"
+                    + (f" {case['reconciliation']}"
+                       if case["reconciliation"] else "")
+                    + (f" — {case['detail']}" if case["detail"] else ""))
+            write(self.style.SUCCESS(line) if case["reconciliation"] ==
+                  certification.RECON_AGREEMENT else self.style.ERROR(line))
+        agreed = sum(1 for c in report
+                     if c["reconciliation"] == certification.RECON_AGREEMENT)
+        write(f"  {len(rows)} execution(s) recorded; {agreed}/{len(report)} "
+              f"case(s) agree with the spec")
 
     # ── Inputs ────────────────────────────────────────────────────────────
 

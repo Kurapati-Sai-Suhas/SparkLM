@@ -288,7 +288,7 @@ def test_c_oracle_evidence_recorded_during_promotion_waits_for_it(
 # ═════════════════════════════════════════════════════════════
 
 @pytest.mark.django_db(transaction=True)
-def test_d_a_suite_change_during_measurement_is_not_blocked_but_is_caught(
+def test_d_a_suite_change_during_measurement_is_not_blocked_and_not_recorded(
         world, monkeypatch):
     """
     NOT serialized, by design: `quality_gate` reads the question once
@@ -296,18 +296,17 @@ def test_d_a_suite_change_during_measurement_is_not_blocked_but_is_caught(
     it READ (`_record`'s docstring). A suite writer is not blocked while the
     mutants run — no lock is held for minutes of Judge0 time.
 
-    What makes it safe is the binding, shown here: the recorded run names
-    the suite it measured (old digest, old count), and `quality_run_problems`
-    — which review ACCEPT, approval and promotion all call against LIVE
-    state — refuses it. The race exists; its outcome is a stale run that
-    cannot be used, never a verdict credited to a suite it did not measure.
+    QP-G91 GR-132: `quality_gate` now re-reads the question inside its
+    record transaction and refuses to record a run whose measured suite no
+    longer matches, so the stale run is never written (before QP-G91 it
+    was written and refused downstream by `quality_run_problems`).
     """
     world.through_suite()
     reference = world.reference()
     world.oracle()
     measured = world.refresh()
-    measured_digest = authoring_evidence.suite_digest(measured)
     measured_count = len(measured.hidden_test_cases)
+    runs_before = QualityRun.objects.filter(question=world.question).count()
 
     holding, release = threading.Event(), threading.Event()
 
@@ -345,19 +344,16 @@ def test_d_a_suite_change_during_measurement_is_not_blocked_but_is_caught(
     assert writer.error is None, writer.error
     assert writer.finished_at - started < BLOCKED_AFTER, \
         "the suite writer waited: something now locks during measurement"
-    assert gate.error is None, gate.error
-
-    run = QualityRun.objects.filter(question=world.question).latest("pk")
+    from django.core.management.base import CommandError
+    assert isinstance(gate.error, CommandError), gate.error
+    assert "GR-132" in str(gate.error), gate.error
+    OBSERVED["D"]["gate_refusal"] = str(gate.error)[:200]
     live = world.refresh()
     assert len(live.hidden_test_cases) == measured_count + 1
-    # Bound to what was MEASURED, not to the row as it is now.
-    assert run.suite_digest == measured_digest
-    assert run.case_count == measured_count
-    reference = ReferenceSolution.objects.get(pk=reference.pk)
-    problems = authoring_evidence.quality_run_problems(run, live, reference)
-    OBSERVED["D"]["problems"] = problems
-    assert problems, "a run measured on the old suite was accepted"
-    assert any("suite" in problem for problem in problems), problems
+    # Nothing recorded: no run bound to a suite that is no longer live.
+    assert QualityRun.objects.filter(
+        question=world.question).count() == runs_before
+    assert ReferenceSolution.objects.filter(pk=reference.pk).exists()
 
 
 def test_zz_print_observed():

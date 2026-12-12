@@ -2,8 +2,11 @@
 The GR-97 historical content census (QP-G88). READ-ONLY; prepared, not run
 on production.
 
-    python manage.py historical_content_census --alias census \\
+    python manage.py historical_content_census --production-read-authorized \\
         --json-out reports/historical_census.json
+
+(The `default` alias is the read-only census connection; there is no
+`census` alias. Corrected in QP-G92, finding F-D3.)
 
 Writes one JSON evidence file (format: `groups/census_schemas/
 historical_content_census.v1.json`) and nothing else — no database row, no

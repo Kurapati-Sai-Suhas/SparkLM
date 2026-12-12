@@ -26,6 +26,7 @@ times (dead password validators, an inert throttle, a non-persisting cache).
 |---|---|---|---|---|---|
 | `CURRICULUM_GATE_ENFORCE` | `false` | Server-side enforcement of DAG prerequisites on `/api/code/next/`. When off, the gate is computed and returned but not enforced. | M7 (2026-07) | **2026-11-01** | **Stays off.** See below. |
 | `AGENT_ORCHESTRATOR_ENABLED` | `false` | Whether `/api/ai/agent/` invokes the LLM orchestrator. Off = the endpoint answers from the deterministic recommender, which is byte-identical to the pre-agent product. | M2 P2.14 (2026-08) | **2026-12-01** | **Off until the agent has run against real learners in staging.** See below. |
+| `SPARKLM_CANONICAL_SERVING` | unset (off) | S10 (QP-G91): serve questions whose ACTIVATED version is canonical, from that version, in the languages the shared predicate `trust_derivation.canonical_language_eligibility` accepts. Only the exact value `on` enables it; anything else is off. Off = every legacy question byte-identical, canonical-current questions withheld on every path. | QP-G91 (2026-12) | **2027-03-31** | **Off: owner decision D6 is deferred.** See below. |
 
 ### `AGENT_ORCHESTRATOR_ENABLED` — off by default, and safe either way
 
@@ -42,6 +43,34 @@ redeploy of behaviour anyone depends on.
 staging without a fallback rate above a threshold worth setting. Until the
 question bank has more than two trusted items, the agent has almost nothing to
 choose between, so there is little to learn from enabling it in production.
+
+### `SPARKLM_CANONICAL_SERVING` — built, off until owner decision D6
+
+Read at request time by `backend/LearnLM/groups/canonical_serving.py`. A
+question is *canonical-current* when its latest `VersionActivation` names a
+canonical (PIPELINE) version; no activation writer exists yet, so no question
+is canonical-current today and the flag changes nothing in production either
+way.
+
+- **Off (default, and any value other than `on`).** Legacy serving, grading,
+  onboarding and the agent are unchanged (`restrict` returns the legacy
+  queryset object itself when no canonical-current question exists).
+  Canonical-current questions are withheld everywhere — next problem, the
+  agent's candidates and context tools, `grade_submission`, Run (a raw
+  scratchpad run of the learner's own source), Submit (409, `reason:
+  canonical_serving_disabled`) and onboarding. Their legacy columns are not
+  served either, because the activation says they are not current.
+- **On.** Such a question is served from its version (statement, starters of
+  the eligible languages only, a public example's input) and graded through
+  `canonical_grading` with the version's certified harness; any other
+  language is refused with a code (`language_not_certified`,
+  `certification_stale`, `language_unsupported`, ...). Canonical submissions
+  are practice-only (`adaptive_eligible=False`).
+
+**Resolution condition.** Owner decision D6 (serve only certified languages),
+taken after a canonical version has been certified on the configured Judge0
+runtime (not the local stand-in) and an `activate_version` writer exists.
+Expiry 2027-03-31: decide on, or remove the module.
 
 ### `CURRICULUM_GATE_ENFORCE` — resolved, stays off
 

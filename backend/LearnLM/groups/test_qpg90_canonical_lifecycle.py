@@ -412,10 +412,12 @@ def test_the_oracle_is_refused_before_the_reference_language_is_certified(
     rows = certification.oracle_execute_canonical(
         version, runner=certification.LocalRunner(),
         runtime_identity=standin("python"), operator=people["author"])
-    assert len(rows) == len(CASES)
+    # QP-G91: two agreeing runs per case (determinism, as the legacy Oracle).
+    assert len(rows) == certification.ORACLE_REQUIRED_RUNS * len(CASES)
     recorded = OracleExecution.objects.filter(question_version=version)
-    assert sorted(recorded.values_list("case_id", flat=True)) == [
-        f"c{i:02d}" for i in range(1, len(CASES) + 1)]
+    assert sorted(recorded.values_list("case_id", flat=True)) == sorted(
+        f"c{i:02d}" for i in range(1, len(CASES) + 1)
+        for _ in range(certification.ORACLE_REQUIRED_RUNS))
     assert set(recorded.values_list("source_class", flat=True)) == {"H"}
     assert set(recorded.values_list("runtime_identity_id", flat=True)) == {
         standin("python").pk}

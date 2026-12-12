@@ -109,23 +109,37 @@ WRITE_CALLS = ("save", "create", "update", "delete", "bulk_create",
 
 def test_the_only_write_is_the_recorded_run():
     """
-    Structural. Until QP-G87 the module held no write call at all. It now
-    holds exactly one — `run.save(using=alias)` — inside `_record`, which
-    `handle` reaches only when `--record` was given (QP-G87, GR-102).
+    Structural. Until QP-G87 the module held no write call at all. It holds
+    exactly one `run.save(using=alias)` per branch: the legacy one inside
+    `_record`, which `handle` reaches only when `--record` was given
+    (QP-G87, GR-102), and the canonical one inside `_handle_canonical`
+    (QP-G91 S8), reached only past `if structural or not recording: return`.
     """
     tree = ast.parse(inspect.getsource(cmd))
     writes = [node for node in ast.walk(tree)
               if isinstance(node, ast.Call)
               and isinstance(node.func, ast.Attribute)
               and node.func.attr in WRITE_CALLS]
-    assert len(writes) == 1, [ast.dump(node) for node in writes]
-    assert writes[0].func.attr == "save"
-    assert any(keyword.arg == "using" for keyword in writes[0].keywords)
+    assert len(writes) == 2, [ast.dump(node) for node in writes]
+    for write in writes:
+        assert write.func.attr == "save"
+        assert any(keyword.arg == "using" for keyword in write.keywords)
 
-    record = next(node for node in ast.walk(tree)
-                  if isinstance(node, ast.FunctionDef)
-                  and node.name == "_record")
-    assert writes[0] in list(ast.walk(record))
+    def function(name):
+        return next(node for node in ast.walk(tree)
+                    if isinstance(node, ast.FunctionDef) and node.name == name)
+
+    record = function("_record")
+    canonical = function("_handle_canonical")
+    assert sum(w in list(ast.walk(record)) for w in writes) == 1
+    assert sum(w in list(ast.walk(canonical)) for w in writes) == 1
+    guard = [node for node in ast.walk(canonical)
+             if isinstance(node, ast.If) and isinstance(node.test, ast.BoolOp)
+             and any(isinstance(v, ast.UnaryOp)
+                     and getattr(v.operand, "id", "") == "recording"
+                     for v in node.test.values)
+             and any(isinstance(b, ast.Return) for b in node.body)]
+    assert guard, "the canonical write is not guarded by `not recording`"
 
     handle = next(node for node in ast.walk(tree)
                   if isinstance(node, ast.FunctionDef)

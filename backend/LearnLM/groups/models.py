@@ -1907,6 +1907,13 @@ class GlickoSnapshot(models.Model):
 #: schema it was not computed under.
 _ARTIFACT_SCHEMA_VERSION = 1
 
+#: The artifact schema of a CANONICAL QuestionVersion (QP-G91, S8, GR-129):
+#: the spec, the per-language bindings, the canonical Oracle evidence by
+#: case id, the reference-language certification and the complete mutant
+#: campaign. Legacy artifacts stay schema 1; an approval or review is only
+#: ever compared under the schema it was computed under.
+CANONICAL_ARTIFACT_SCHEMA_VERSION = 2
+
 
 class QuestionApproval(models.Model):
     """
@@ -2039,6 +2046,11 @@ class QuestionApproval(models.Model):
                            | (models.Q(review__isnull=False)
                               & models.Q(quality_run__isnull=False))),
                 name="approval_version_rests_on_evidence"),
+            # QP-G91: a schema-2 (canonical) approval always binds a version.
+            models.CheckConstraint(
+                condition=(~models.Q(artifact_schema_version=2)
+                           | models.Q(question_version__isnull=False)),
+                name="approval_canonical_schema_binds_version"),
             # Four-eyes, in the database (QP-G87, GR-104). An approval that
             # rests on a recorded review must name that reviewer, and the
             # reviewer may not be the approver. Pre-QP-G87 rows carry no
@@ -2213,6 +2225,14 @@ class QualityRun(_AppendOnly):
         "QuestionVersion", on_delete=models.PROTECT, null=True, blank=True,
         related_name="quality_runs")
 
+    #: The runtime the mutants executed on (QP-G91, S8). Set for every
+    #: canonical run (contract `canonical-1`, CHECK below) and framed into
+    #: its binding, so a campaign measured on one runtime never stands for
+    #: another; NULL on legacy runs, whose runtime is the provider's.
+    runtime_identity = models.ForeignKey(
+        "RuntimeIdentity", on_delete=models.PROTECT, null=True, blank=True,
+        related_name="quality_runs")
+
     recorded_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
         related_name="quality_runs_recorded")
@@ -2232,6 +2252,13 @@ class QualityRun(_AppendOnly):
             models.CheckConstraint(
                 condition=models.Q(verdict__in=["PASS", "FAIL"]),
                 name="qualityrun_verdict_is_known"),
+            # QP-G91: a canonical run always names the version it measured
+            # and the runtime it measured on.
+            models.CheckConstraint(
+                condition=(~models.Q(execution_contract_version="canonical-1")
+                           | (models.Q(question_version__isnull=False)
+                              & models.Q(runtime_identity__isnull=False))),
+                name="qualityrun_canonical_names_version_and_runtime"),
         ]
 
     def __str__(self):
@@ -2307,6 +2334,11 @@ class QuestionReview(_AppendOnly):
             models.CheckConstraint(
                 condition=models.Q(decision__in=["ACCEPT", "REJECT"]),
                 name="review_decision_is_known"),
+            # QP-G91: a schema-2 (canonical) review always names its version.
+            models.CheckConstraint(
+                condition=(~models.Q(artifact_schema_version=2)
+                           | models.Q(question_version__isnull=False)),
+                name="review_canonical_schema_binds_version"),
             # A rejection with no reason is not a review a later reader can
             # act on — and whitespace is not a reason (QP-G88, review finding
             # F-14: the command strips, a direct insert did not).

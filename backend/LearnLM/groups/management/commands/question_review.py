@@ -27,12 +27,13 @@ from groups import authoring_evidence as evidence
 from groups.management.commands import _question_trust as trust
 
 
-class Command(BaseCommand):
+class Command(trust.VersionFlagMixin, BaseCommand):
     help = ("Show a question's complete grading artifact and its digest. "
             "Read-only; writes nothing.")
 
     def add_arguments(self, parser):
-        parser.add_argument("--question", type=int, required=True, metavar="ID")
+        parser.add_argument("--question", type=int, metavar="ID")
+        trust.add_version_argument(parser)
         parser.add_argument("--operator", required=True, metavar="USERNAME")
         parser.add_argument(
             "--quality-run", type=int, required=True, metavar="ID",
@@ -52,8 +53,11 @@ class Command(BaseCommand):
         # output digests and, with --show-source, the answer key itself.
         alias = options["alias"]
         trust.resolve_operator(options["operator"], alias)
+        if options.get("version_id") is not None:
+            return self._handle_canonical(options, alias)
 
-        question = trust.resolve_question(options["question"], alias)
+        question = trust.resolve_question(trust.require_question(options),
+                                          alias)
         reference = trust.resolve_reference(question)
         run = trust.load_quality_run(options["quality_run"], alias)
         run_problems = (evidence.quality_run_problems(run, question, reference)
@@ -117,3 +121,48 @@ class Command(BaseCommand):
             f"--quality-run {run.pk} \\\n"
             f"      --review <review id> --digest {digest} "
             f"--operator <approver> --confirm\n")
+
+    def _handle_canonical(self, options, alias):
+        """
+        `question_review --version V`: show the schema-2 artifact of
+        canonical version V — spec, every binding and its certification
+        (stand-in labelled), the canonical Oracle evidence by case id, the
+        reference, the complete campaign — and its digest. Writes nothing.
+        """
+        from groups import question_artifact
+
+        version, spec, question = trust.resolve_canonical(
+            options["version_id"], options.get("question"), alias)
+        reference = trust.resolve_canonical_reference(version, alias)
+        run = trust.load_quality_run(options["quality_run"], alias)
+        problems = (evidence.canonical_version_problems(version, using=alias)
+                    + evidence.canonical_quality_run_problems(
+                        run, version, spec, reference, using=alias)
+                    + evidence.campaign_problems(run, using=alias))
+        artifact = question_artifact.build_canonical_artifact(
+            version, spec, reference,
+            run if run is not None and run.question_version_id == version.pk
+            else None, using=alias)
+        problems += evidence.rejection_problems(question, artifact.digest(),
+                                                using=alias)
+        problems += evidence.educational_problems(version.pk, using=alias)
+        trust.render_canonical_artifact(self, version, spec, reference,
+                                        artifact,
+                                        show_source=options["show_source"],
+                                        using=alias)
+        write = self.stdout.write
+        for problem in problems:
+            write(self.style.ERROR(f"  • {problem}"))
+        if artifact.blockers or problems:
+            write(self.style.ERROR(
+                "This canonical artifact is NOT approvable. Resolve the "
+                "blockers above; the digest will change when you do."))
+            return
+        digest = artifact.digest()
+        write(
+            "To record your technical review (a separate stage from the "
+            "educational review):\n\n"
+            f"  python manage.py question_review_record --version "
+            f"{version.pk} --quality-run {run.pk} \\\n"
+            f"      --digest {digest} --decision accept --operator <you> "
+            f"--confirm\n")

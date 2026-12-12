@@ -67,19 +67,34 @@ from groups.management.commands import _question_trust as trust
 from groups.models import Question
 from groups.services import GradingService
 
+
+def trust_harness(version, language, alias):
+    from groups import question_versions
+
+    return question_versions.version_artifact(version, "harness", language,
+                                              alias)
+
 #: Shape of the human-readable report file. Nothing in the approval path reads
 #: it any more (QP-G87, GR-102); approval consumes a recorded `QualityRun`.
 REPORT_KEYS = ("tier1_kill_rate", "tier2_kill_rate", "blockers",
                "mutant_identifiers")
 
 
-class Command(BaseCommand):
+class Command(trust.VersionFlagMixin, BaseCommand):
     help = ("Run the hidden-test quality gate for one question and write the "
             "JSON report the approval path consumes. Read-only.")
 
     def add_arguments(self, parser):
-        parser.add_argument("--question", type=int, required=True, metavar="ID")
+        parser.add_argument("--question", type=int, metavar="ID")
         parser.add_argument("--operator", required=True, metavar="USERNAME")
+        trust.add_version_argument(parser)
+        trust.add_submission_budget_argument(parser)
+        parser.add_argument(
+            "--runner", choices=("local", "judge0"), default="judge0",
+            help="Canonical branch only: `local` = the labelled stand-in "
+                 "runtime (test databases only, D3); `judge0` = the "
+                 "configured provider. The reference language must be "
+                 "CERTIFIED on that runtime (T6).")
         parser.add_argument(
             "--spec", required=True, metavar="PATH",
             help="JSON holding this question's input contract and mutants. "
@@ -131,6 +146,10 @@ class Command(BaseCommand):
             ops.require_confirmation(options["confirm"],
                                      "record a quality-gate run", identity)
 
+        if options.get("version_id") is not None:
+            return self._handle_canonical(options, alias, operator, identity,
+                                          recording)
+        trust.require_question(options)
         question = Question.objects.using(alias).filter(
             pk=options["question"]).first()
         if question is None:
@@ -204,6 +223,26 @@ class Command(BaseCommand):
                                                 mutant.source)
                             for mutant in mutants})
         with transaction.atomic(using=alias):
+            # GR-132 (QP-G91): the suite can change while the mutants run.
+            # Re-read the question and its reference at RECORD time and
+            # refuse when the binding no longer equals what was measured, so
+            # a run is never recorded against a suite it did not measure.
+            # No lock is held across execution; the window left is the few
+            # statements between this re-read and COMMIT, and a run that
+            # still slips through is refused downstream (approval recomputes
+            # the binding from live state).
+            fresh = Question.objects.using(alias).get(pk=question.pk)
+            fresh_reference = oracle_module.canonical_reference(fresh)
+            if fresh_reference is None or \
+                    fresh_reference.pk != reference.pk or \
+                    fresh_reference.source_hash != reference.source_hash or \
+                    evidence.binding_digest(fresh, fresh_reference) != \
+                    run.binding_digest:
+                raise CommandError(
+                    "refusing to record: the question, its suite or its "
+                    "reference changed while the gate ran (GR-132); the "
+                    "measurement no longer describes it. Nothing was "
+                    "recorded. Re-run the gate.")
             run.full_clean()
             run.save(using=alias)
         self.stdout.write(self.style.SUCCESS(
@@ -220,6 +259,118 @@ class Command(BaseCommand):
         self.stdout.write(
             f"  Supply --quality-run {run.pk} to question_review, "
             f"question_review_record and question_approve.")
+
+    # ── the canonical branch (QP-G91, S8) ─────────────────────────────
+
+    def _handle_canonical(self, options, alias, operator, identity,
+                          recording):
+        """
+        `quality_gate --version V`: the same gate on canonical version V.
+        Every refusal happens before any mutant runs: V canonical and
+        current, the reference in force, the reference language CERTIFIED on
+        the runtime (T6), every mutant in the reference language. With
+        --record ONE QualityRun bound (binding v3) to V's spec, ordered
+        suite, reference-language binding and generator digest, grader
+        digest, reference revision, runtime and policy; the complete
+        campaign is stored mutant by mutant (GR-120 attribution).
+        """
+        from groups import certification
+
+        version, spec, question = trust.resolve_canonical(
+            options["version_id"], options.get("question"), alias)
+        problems = evidence.canonical_version_problems(version, using=alias)
+        reference = trust.resolve_canonical_reference(version, alias)
+        language = reference.language
+        spec_bytes = self._spec_bytes(options["spec"])
+        contract, mutants, substitutions = self._read_spec(
+            options["spec"], question.pk, spec_bytes)
+        structural = options["structural_only"]
+        if structural:
+            runner, runtime = self._runner(True), None
+        else:
+            # Budget: every mutant on every case, plus at most one
+            # timeout-confirmation run per mutant (GR-120).
+            runner, runtime = trust.canonical_runner(
+                options["runner"], language, alias,
+                max_submissions=len(mutants) * (len(spec.cases) + 1),
+                authorized=options.get("max_submissions"))
+            _l, _r, _s, more = certification.canonical_oracle_problems(
+                version, spec, runtime, runner, alias)
+            problems += more
+        harness = trust_harness(version, language, alias)
+        if harness is None:
+            problems.append(f"version {version.pk} records no {language} "
+                            f"harness")
+        if problems:
+            raise CommandError("refusing to run the canonical gate:\n  • "
+                               + "\n  • ".join(problems))
+
+        self.stdout.write(self.style.MIGRATE_HEADING(
+            f"CANONICAL QUALITY GATE — version {version.number} (id "
+            f"{version.pk})" + ("  (STRUCTURAL ONLY)" if structural else "")))
+        ops.render_identity(self, identity, operator)
+        if runtime is not None and certification.is_standin(runtime):
+            from groups import trust_derivation as td
+            self.stdout.write(self.style.WARNING(f"  {td.STANDIN_LABEL}"))
+        try:
+            report = certification.evaluate_canonical_suite(
+                spec, harness, language, [] if structural else mutants,
+                runner, contract, substitutions=substitutions)
+        except certification.CanonicalGateRefused as exc:
+            raise CommandError(f"refusing to run the canonical gate: "
+                               f"{exc}") from exc
+        self._render(question, report, structural)
+        if structural or not recording:
+            return
+        if getattr(runner, "incomplete", False):
+            # Review E-02: a provider failure (HTTP 429, timeout, status
+            # 13/14 …) interrupted the campaign. Recording it would store a
+            # FAIL whose EXECUTION_ERROR mutants then contradict every later
+            # clean run on the same binding (`campaign_problems`), turning a
+            # provider fault into lasting negative evidence. Nothing is
+            # recorded; re-run the gate when the provider is healthy.
+            raise CommandError(
+                "refusing to record: the provider failed during the campaign "
+                "(the run is INCOMPLETE). A provider failure is never "
+                "evidence about the question. Nothing was recorded. Re-run "
+                "the gate.")
+        run = evidence.build_canonical_quality_run(
+            version, spec, reference, runtime, report, spec_bytes=spec_bytes,
+            recorded_by_id=operator.pk, recorded_at=timezone.now(),
+            mutant_sources={m.identifier: (m.language, m.source)
+                            for m in mutants}, using=alias)
+        with transaction.atomic(using=alias):
+            # GR-132 for a canonical version: the version itself is
+            # immutable, but the reference in force, its certification and
+            # the generator/grader may move while mutants run. Re-derived at
+            # record time; a mismatch records nothing.
+            _lang, fresh, late = certification.canonical_reference_problems(
+                version, alias)
+            late = list(late) + evidence.canonical_version_problems(
+                version, using=alias)
+            if fresh is None or fresh.pk != reference.pk or \
+                    fresh.source_hash != reference.source_hash:
+                late.append("the reference in force changed while the gate "
+                            "ran")
+            elif evidence.canonical_binding_digest(
+                    version, spec, fresh, runtime, using=alias) != \
+                    run.binding_digest:
+                late.append("the binding (generator, grader or harness) "
+                            "changed while the gate ran")
+            if late:
+                raise CommandError(
+                    "refusing to record (GR-132): the measurement no longer "
+                    "describes the version:\n  • " + "\n  • ".join(late)
+                    + "\nNothing was recorded.")
+            run.full_clean()
+            run.save(using=alias)
+        self.stdout.write(self.style.SUCCESS(
+            f"  quality run {run.pk} recorded ({run.verdict}) on version "
+            f"{version.number} (id {version.pk}), runtime {runtime.pk}"))
+        self.stdout.write(f"  binding digest      {run.binding_digest}")
+        self.stdout.write(
+            f"  Supply --version {version.pk} --quality-run {run.pk} to "
+            f"question_review, question_review_record and question_approve.")
 
     # ── inputs ────────────────────────────────────────────────────────
 

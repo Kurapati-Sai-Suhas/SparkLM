@@ -73,6 +73,10 @@ class Derived:
     #: For a CERTIFIED binding: when the last probe it rests on was recorded.
     #: Evidence produced through the binding counts only from then on (T6).
     since: object = None
+    #: For a CERTIFIED certification state: the LanguageCertification
+    #: header that certifies it (QP-G91: the artifact a canonical approval
+    #: binds names it). None otherwise.
+    source: object = None
 
     def to_json(self):
         return {"state": self.state, "reasons": list(self.reasons),
@@ -422,6 +426,7 @@ def certification_state(version, language, runtime_identity, using=None):
             runtime_identity_id=runtime_identity.pk, risk_tier=None,
             require_reference=True)
         if state.state == CERTIFIED:
+            state.source = header.pk
             return state
         excluded.append(f"certification {header.pk}: {state.reasons[:1]}")
     return Derived(NOT_CERTIFIED, excluded or [
@@ -571,3 +576,167 @@ def derive(version, language, using=None, now=None, policy=POLICY,
             "educational_readiness": educational,
             "adaptive_eligibility": eligibility,
             "policy": dict(policy)}
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# QP-G91 (S8): may (version, language) be served as TRUSTED?
+# ═══════════════════════════════════════════════════════════════════════
+
+#: The label every surface prints for evidence recorded on the local
+#: stand-in runtime (owner decision D3). Exact text; tests pin it.
+STANDIN_LABEL = "LOCAL STAND-IN — ASSURANCE UNKNOWN — NOT ELIGIBLE"
+
+
+#: Stable reason CODES for `canonical_language_eligibility` reasons
+#: (QP-G91, for serving). `eligibility_reason_code(reason)` maps one reason
+#: string to one code; every staleness reason contains the substring
+#: "is stale" (code STALE). Order matters: first match wins.
+ELIGIBILITY_REASON_CODES = (
+    ("STANDIN", (STANDIN_LABEL,)),
+    ("STALE", ("is stale",)),
+    ("UNSUPPORTED", ("is UNSUPPORTED", "is not a certifiable language")),
+    ("NOT_CANONICAL", ("is not a canonical version",)),
+    ("NOT_CURRENT", ("is not the current canonical version",)),
+    ("NOT_SERVABLE", ("is never served",)),
+    ("NOT_PUBLISHED", ("not PUBLISHED",)),
+    ("NO_RUNTIME", ("no runtime for",)),
+    ("ASSURANCE_UNKNOWN", ("assurance is UNKNOWN",)),
+    ("NOT_CERTIFIED", (" on runtime ",)),
+    ("NOT_APPROVED", ("no approval is bound",)),
+    ("NOT_PROMOTED", ("has not been promoted", "not ORACLE_VERIFIED")),
+    ("EDUCATIONAL", ("educational",)),
+)
+
+
+def eligibility_reason_code(reason):
+    """The stable code of one eligibility reason ("OTHER" if none)."""
+    text = str(reason)
+    for code, needles in ELIGIBILITY_REASON_CODES:
+        if any(needle in text for needle in needles):
+            return code
+    return "OTHER"
+
+
+def configured_runtime(language, using="default"):
+    """
+    (RuntimeIdentity or None, assurance Derived) of the runtime that GRADES
+    `language` now: the configured provider/host/language id, never "any
+    observation" (F7). Read-only; never the local stand-in, whose provider
+    is not the configured one.
+    """
+    from django.utils import timezone
+
+    observation = execution_identity.latest_observation(language, using)
+    identity = None if observation is None else observation.identity
+    assurance = execution_assurance(
+        identity, None if observation is None else observation.observed_at,
+        timezone.now())
+    return identity, assurance
+
+
+def canonical_language_eligibility(version, language, *,
+                                   runtime_identity=None, using="default",
+                                   require_published=True):
+    """
+    STABLE INTERFACE (QP-G91, for serving — Agent C). READ-ONLY.
+
+    (eligible: bool, reasons: list[str]) — whether canonical `version` may
+    be served as TRUSTED in `language`. `eligible` is True only when EVERY
+    reason list is empty:
+
+      1. `version` is a canonical (PIPELINE) version with a valid spec, and
+         `language` is supported by the spec;
+      2. `version` is the question's CURRENT canonical version
+         (`authoring_evidence.current_canonical_version`);
+      3. the question is PUBLISHED (unless `require_published=False`) and is
+         not RETIRED/BLOCKED (GR-124);
+      4. the runtime — `runtime_identity`, else the CONFIGURED runtime for
+         `language` (`configured_runtime`) — exists, is NOT the local
+         stand-in (a stand-in yields `STANDIN_LABEL` and is never
+         eligible, D3), and its latest observation is fresh (assurance not
+         UNKNOWN);
+      5. `language` is CERTIFIED on that runtime for this version
+         (`certification_state`, content-addressed, cert-policy-1);
+      6. a schema-2 QuestionApproval bound to exactly this version exists,
+         is PROMOTED, the question is ORACLE_VERIFIED, and the whole chain
+         it rests on re-validates NOW (quality run, technical review,
+         educational ACCEPT with a complete rubric, no REJECT/REVISE of the
+         content, the reference and its certification, the canonical
+         Oracle evidence, the v2 artifact digest)
+         (`authoring_evidence.canonical_promoted_approval_problems`).
+
+    Never raises for a missing piece; every gap is a reason. Database errors
+    propagate (a reader that cannot read must not answer "eligible").
+    Stricter than nothing and weaker than `derive()`'s
+    `adaptive_eligibility`, which additionally demands a calibrated policy,
+    two independent correctness sources and a PINNED runtime (H6) — none of
+    which exists today.
+    """
+    from groups import authoring_evidence, certification, question_versions
+    from groups.models import Question, QuestionVersion
+
+    alias = using or "default"
+    reasons = []
+    if version is None:
+        return False, ["no version"]
+    spec, problem = question_versions.spec_for(version, alias)
+    if version.origin != QuestionVersion.ORIGIN_PIPELINE or spec is None:
+        return False, [problem or f"version {version.pk} is not a canonical "
+                                  f"version (a legacy snapshot is served "
+                                  f"by the legacy predicate only)"]
+    support = spec.language_support()
+    if language not in support:
+        return False, [f"{language!r} is not a certifiable language"]
+    supported, why = support[language]
+    if not supported:
+        return False, [f"{language} is UNSUPPORTED by this spec: {why}"]
+
+    question = Question.objects.using(alias).get(pk=version.question_id)
+    current = authoring_evidence.current_canonical_version(question, alias)
+    if current is None or current.pk != version.pk:
+        reasons.append(
+            f"version {version.pk} is not the current canonical version of "
+            f"question {question.pk} (current: "
+            f"{getattr(current, 'pk', None)})")
+    if question.status in (Question.STATUS_RETIRED, Question.STATUS_BLOCKED):
+        reasons.append(f"question {question.pk} is {question.status} and is "
+                       f"never served (GR-124)")
+    elif require_published and question.status != Question.STATUS_PUBLISHED:
+        reasons.append(f"question {question.pk} is {question.status}, not "
+                       f"PUBLISHED")
+
+    if runtime_identity is None:
+        identity, assurance = configured_runtime(language, alias)
+    else:
+        from django.utils import timezone
+
+        from groups.models import RuntimeObservation
+
+        identity = runtime_identity
+        observation = (RuntimeObservation.objects.using(alias)
+                       .filter(identity=identity)
+                       .order_by("-observed_at").first())
+        assurance = execution_assurance(
+            identity, None if observation is None else observation.observed_at,
+            timezone.now())
+    if identity is None:
+        reasons.append(f"no runtime for {language} has been observed on the "
+                       f"configured provider; nothing can be certified on it")
+    elif certification.is_standin(identity):
+        reasons.append(f"{STANDIN_LABEL}: runtime {identity.pk} is the local "
+                       f"stand-in ({identity.runtime_name})")
+    else:
+        if identity.language_key != language:
+            reasons.append(f"runtime {identity.pk} is for "
+                           f"{identity.language_key}, not {language}")
+        if assurance.state == execution_identity.ASSURANCE_UNKNOWN:
+            reasons.append(f"runtime {identity.pk} assurance is UNKNOWN: "
+                           f"{assurance.reasons[:1]}")
+        state = certification_state(version, language, identity,
+                                    using=alias)
+        if state.state != CERTIFIED:
+            reasons.append(f"{language} is {state.state} on runtime "
+                           f"{identity.pk}: {state.reasons[:2]}")
+    reasons.extend(authoring_evidence.canonical_promoted_approval_problems(
+        version, using=alias))
+    return (not reasons), reasons

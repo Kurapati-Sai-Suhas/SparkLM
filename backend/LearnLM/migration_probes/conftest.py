@@ -20,13 +20,17 @@ import pathlib
 
 import pytest
 
+#: A probe database name must start with one of these (QP-G91 adds its own
+#: per-target names, e.g. `learnlm_g91_probe_pg1711`).
+PROBE_PREFIXES = ("learnlm_g90_probe", "learnlm_g91_probe")
 PROBE_DATABASE = os.getenv("SPARKLM_PROBE_DB", "learnlm_g90_probe_migrations")
 _HERE = pathlib.Path(__file__).resolve().parent
 
-if not PROBE_DATABASE.startswith("learnlm_g90_probe"):
+if not PROBE_DATABASE.startswith(PROBE_PREFIXES):
     raise pytest.UsageError(
         f"SPARKLM_PROBE_DB={PROBE_DATABASE!r}: a probe database name must "
-        f"start with 'learnlm_g90_probe' so it can never be a real database")
+        f"start with one of {PROBE_PREFIXES} so it can never be a real "
+        f"database")
 
 
 @pytest.fixture(scope="session")

@@ -21,9 +21,9 @@ from rest_framework.permissions import IsAuthenticated
 from common import execution_config, languages
 from common.throttling import ClientIPScopedRateThrottle
 from groups import (
-    deliverability, execution_contract, execution_failures, execution_status,
-    grading_deadline, judge0_diagnostics, language_readiness,
-    submission_idempotency,
+    canonical_serving, deliverability, execution_contract, execution_failures,
+    execution_status, grading_deadline, judge0_diagnostics,
+    language_readiness, submission_idempotency,
 )
 
 # Import Models
@@ -145,8 +145,13 @@ def _servable_questions():
     # blocked is not served, recommended, run or graded either. Its only
     # transition is to RETIRED (Question.STATUS_TRANSITIONS).
     deliverable = deliverable.exclude(status__in=NOT_SERVABLE_STATUSES)
-    return deliverable.exclude(
+    legacy = deliverable.exclude(
         pk__in=deliverability.undeliverable_ids(deliverable))
+    # S10 (QP-G91): canonical-current questions (an activated canonical
+    # version) are withheld unless SPARKLM_CANONICAL_SERVING is on AND at
+    # least one language passes the shared eligibility predicate. With no
+    # canonical-current question this returns `legacy` itself, unchanged.
+    return canonical_serving.restrict(legacy)
 
 
 def _as_int(value):
@@ -820,6 +825,7 @@ class CodeRunView(APIView):
         # a correctness bug by construction, not something to keep in sync by
         # hand — which is how the two drifted in the first place.
         executable_code = raw_code
+        run_label = None
         if problem_id:
             # Unknown, malformed, OR not servable: run the source as written
             # rather than 404 (M2 P2.7h-13). Run is a scratchpad, and refusing
@@ -834,9 +840,28 @@ class CodeRunView(APIView):
             # anyone who knew its id.
             question = _servable_question(problem_id)
             if question is not None:
-                executable_code, _ = GradingService._build_executable(
-                    question, language, raw_code
-                )
+                serving = canonical_serving.serving_for(question)
+                if serving is None:
+                    executable_code, _ = GradingService._build_executable(
+                        question, language, raw_code
+                    )
+                else:
+                    # S10 (flag ON only; flag OFF never reaches here, the
+                    # question is not servable). The certified harness is
+                    # used ONLY for an eligible language; any other language
+                    # runs the learner's source as written, labelled as a
+                    # scratchpad run. Run never grades and records nothing.
+                    run_refusal = serving.refusal(language)
+                    if run_refusal is None:
+                        executable_code = serving.executable(language,
+                                                             raw_code)
+                        run_label = {
+                            "run_mode": canonical_serving.RUN_MODE_CANONICAL,
+                            "graded": False}
+                    else:
+                        run_label = {
+                            "run_mode": canonical_serving.RUN_MODE_SCRATCHPAD,
+                            "graded": False, "reason": run_refusal}
 
         result = _run_on_judge0(executable_code, language, stdin)
 
@@ -865,8 +890,10 @@ class CodeRunView(APIView):
         # bookkeeping (token, result mode, missing fields) is not returned,
         # and neither are the hidden wrapper's own source lines, internal
         # paths or tokens quoted in a diagnostic (GR-122).
-        return Response(_learner_run_result(result, executable_code,
-                                            raw_code))
+        body = _learner_run_result(result, executable_code, raw_code)
+        if run_label is not None:
+            body.update(run_label)
+        return Response(body)
 
 
 class CodeSubmitView(APIView):
@@ -901,6 +928,17 @@ class CodeSubmitView(APIView):
         # selector excludes could still be graded by id.
         question = _servable_question(problem_id)
         if question is None:
+            # S10: a withheld canonical question says why, as a code that
+            # names nothing hidden. Legacy refusals are unchanged.
+            withheld = canonical_serving.withheld_code(problem_id)
+            if withheld is not None:
+                return Response(
+                    {"error": "Question misconfigured: not available for "
+                              "grading",
+                     "detail": "question_not_gradable",
+                     "reason": withheld,
+                     "message": canonical_serving.message(withheld)},
+                    status=409)
             # 409, not 500 (M4 Phase B). An unservable question is a
             # data-integrity condition, not a server fault: the code is
             # behaving correctly and the client can do nothing about it
@@ -931,6 +969,21 @@ class CodeSubmitView(APIView):
         #
         # Readiness belongs where the language is CHOSEN, not where code is
         # submitted, so it is reported by `NextProblemView` instead.
+        #
+        # The canonical exception (S10, flag ON only): a canonical version is
+        # graded through a CERTIFIED binding, so only an eligible language is
+        # accepted. Refused before any key is claimed or provider called.
+        serving = canonical_serving.serving_for(question)
+        if serving is not None:
+            refusal = serving.refusal(language)
+            if refusal is not None:
+                return Response(
+                    {"error": "Language not available for this question",
+                     "detail": "language_not_available",
+                     "reason": refusal,
+                     "message": canonical_serving.message(refusal),
+                     "available_languages": serving.eligible_languages},
+                    status=409)
 
         # Idempotency (D-core Phase 0). Optional: without the header Submit
         # behaves exactly as before. Claimed only AFTER the request is known
@@ -956,15 +1009,18 @@ class CodeSubmitView(APIView):
         with submission_idempotency.held(claim):
             return self._grade_and_persist(request, question, problem_id,
                                            language, raw_code, claim,
-                                           idempotency_key)
+                                           idempotency_key, serving)
 
     def _grade_and_persist(self, request, question, problem_id, language,
-                           raw_code, claim, idempotency_key):
+                           raw_code, claim, idempotency_key, serving=None):
         # The runner is resolved from module globals at request time, so
         # the test seam (monkeypatching coding_views._run_on_judge0) keeps
         # working across the service boundary.
         try:
-            grade = GradingService(runner=_run_on_judge0).grade(question, language, raw_code)
+            if serving is None:
+                grade = GradingService(runner=_run_on_judge0).grade(question, language, raw_code)
+            else:
+                grade = serving.grade(language, raw_code, runner=_run_on_judge0)
         except GradingUnavailable as exc:
             # A provider failure, never a verdict (D-core Phase 0 + U2a): no
             # CodeSubmission, no rating, mastery, memory, flywheel or shadow
@@ -1026,6 +1082,7 @@ class CodeSubmitView(APIView):
                 difficulty=question.base_difficulty,
                 grade=grade,
                 on_persisted=complete_claim if claim is not None else None,
+                canonical=serving,
             )
         except submission_idempotency.IdempotencyLost:
             # Another request took this key over and completed it first; this
@@ -1248,6 +1305,9 @@ class NextProblemView(APIView):
                 'next_problem': None,
             }, status=200)
 
+        # S10: None for every legacy question (all of them today).
+        serving = canonical_serving.serving_for(question)
+
         # 🧠 XAI PAYLOAD — computed once, after the final question is known
         from .engines.hlr_engine import HLREngine
         mastery = UserTopicMastery.objects.filter(user=request.user, topic=question.topic).first()
@@ -1280,7 +1340,10 @@ class NextProblemView(APIView):
             # the same property the submission path freezes, at the moment of
             # exposure, so the answer describes what the learner was shown
             # rather than what the question later became.
-            served_adaptive_eligible=question.is_adaptive_eligible,
+            # S10: a canonical version is practice-only (derived eligibility
+            # is its only authority, and its policy is uncalibrated).
+            served_adaptive_eligible=(question.is_adaptive_eligible
+                                      if serving is None else False),
         )
 
         # The AI test-case fallback that used to live here is GONE (M2 P2.5).
@@ -1301,7 +1364,7 @@ class NextProblemView(APIView):
         # path, and CodeSubmitView returns 409 `question_not_gradable` if one
         # is requested by id. Arming problems is the seed/validation
         # pipeline's job, run by an operator, verified against an oracle.
-        if not question.hidden_test_cases:
+        if serving is None and not question.hidden_test_cases:
             logger.error(
                 "Question %s (%s) has no hidden tests and is not gradable; "
                 "it must be armed by the seed pipeline, not by a user request",
@@ -1327,13 +1390,30 @@ class NextProblemView(APIView):
         served_topic = question.topic.name
         topic_substituted = served_topic.strip().lower() != topic_name.strip().lower()
 
-        return Response({
+        if serving is None:
+            description = question.content
+            boilerplate = question.boilerplate_code
+            sample_case = self._sample_case(question)
+            offered = {
+                "ready": language_readiness.ready_languages(question),
+                "blocked": language_readiness.blocked_languages(question),
+            }
+        else:
+            # S10 (flag ON only): the VERSION's statement, the starters of the
+            # ELIGIBLE languages, a PUBLIC example's input; never a hidden
+            # case, the harness or a reference.
+            description = serving.statement_html()
+            boilerplate = serving.starters()
+            sample_case = serving.sample_case()
+            offered = serving.languages_payload()
+
+        body = {
             "id": str(question.pk),
             "title": f"[{question.topic.name}] {question.title}",
             "difficulty": diff_text,
-            "description": question.content,
+            "description": description,
             "explanation": xai_explanation,
-            "boilerplate_code": question.boilerplate_code,
+            "boilerplate_code": boilerplate,
             "requested_topic": topic_name,
             "served_topic": served_topic,
             "topic_substituted": topic_substituted,
@@ -1341,7 +1421,7 @@ class NextProblemView(APIView):
             # already public in the Examples block, but its expected_output
             # must never ship: for single-case questions it IS the answer
             # key. Grading data never leaves the server.
-            "sample_case": self._sample_case(question),
+            "sample_case": sample_case,
             "advanced_xai": advanced_data,
             # M2 P2.25. Serving still FILTERS on deliverability only, so a
             # served question may be unverified. Reported rather than hidden:
@@ -1362,11 +1442,16 @@ class NextProblemView(APIView):
             # `blocked` carries the reason for each refusal rather than just
             # omitting the language, because a silently shortened list is
             # indistinguishable from a language the platform dropped.
-            "languages": {
-                "ready": language_readiness.ready_languages(question),
-                "blocked": language_readiness.blocked_languages(question),
-            },
-        })
+            "languages": offered,
+        }
+        if serving is not None:
+            body["canonical_version"] = serving.version.number
+            # Review E-06: canonical submissions are practice-only (they
+            # never move Elo or the learner model), so the badge must not
+            # say the question counts.
+            body["trust"] = {**body["trust"], "adaptive_eligible": False,
+                             "practice_only": True}
+        return Response(body)
     
 
     # Concrete techniques to drill per curriculum topic — turns the XAI

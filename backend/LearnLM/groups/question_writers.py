@@ -414,6 +414,14 @@ _REPAIR_GUARDRAILS = ("run_gates", "require_pre_image", "select_for_update",
                       "record_action")
 
 REGISTRY = {
+    # ── QP-G92 local rehearsal (synthetic, local-only) ──────────────────
+    "scripts/qpg92_local_reseed_rehearsal.py": Entry(
+        SAFE_PIPELINE_WRITER,
+        "QP-G92 local reseed rehearsal: one synthetic DRAFT question per "
+        "rehearsal, only on a fresh, marker-commented, loopback "
+        "(test_)learnlm_g92_reseed* database; every later write is a "
+        "gated command",
+        ("check_arguments", "setup_django", "assert_rehearsal_database")),
     # ── gated pipeline writers ──────────────────────────────────────────
     "groups/management/commands/question_status.py": Entry(
         SAFE_PIPELINE_WRITER,
@@ -505,14 +513,30 @@ EVIDENCE_WRITERS = {
     "QuestionVersionArtifact": ("groups_questionversionartifact",
                                 ("groups/question_versions.py",)),
     "Artifact": ("groups_artifact", ("groups/question_versions.py",)),
+    # Phase 5 writers (QP-G90, registered in QP-G92: the guard scans only
+    # git-tracked files, so these untracked new files were never scanned
+    # before the QP-G90 commit). certification.py records the labelled
+    # LOCAL STAND-IN identity, certification evidence and the canonical
+    # Oracle rows (T6); every call is behind its command's gates.
+    # judge0_certification.py (QP-G91 S12) records the CONFIGURED Judge0
+    # runtime's identity and observation before a certification run, after
+    # its budget, host and runtime-match checks.
     "RuntimeIdentity": ("groups_runtimeidentity",
-                        ("groups/management/commands/runtime_identity.py",)),
+                        ("groups/management/commands/runtime_identity.py",
+                         "groups/certification.py",
+                         "groups/judge0_certification.py")),
     "RuntimeObservation": ("groups_runtimeobservation",
-                           ("groups/management/commands/runtime_identity.py",)),
-    "OracleExecution": ("groups_oracleexecution", ("groups/provenance.py",)),
-    "CertificationEvidence": ("groups_certificationevidence", ()),
+                           ("groups/management/commands/runtime_identity.py",
+                            "groups/certification.py",
+                            "groups/judge0_certification.py")),
+    "OracleExecution": ("groups_oracleexecution",
+                        ("groups/provenance.py", "groups/certification.py")),
+    "CertificationEvidence": ("groups_certificationevidence",
+                              ("groups/certification.py",)),
     "AdequacyReport": ("groups_adequacyreport", ()),
-    "EducationalReview": ("groups_educationalreview", ()),
+    "EducationalReview": ("groups_educationalreview",
+                          ("groups/management/commands/"
+                           "educational_review_record.py",)),
     # The QP-G87/QP-G88 authoring evidence (QP-G89, Agent D): one recorder
     # each, reviewed with the evidence chain it belongs to.
     "QualityRun": ("groups_qualityrun",

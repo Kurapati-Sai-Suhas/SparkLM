@@ -35,7 +35,8 @@ from django.db import transaction
 
 from common import languages
 from groups import (
-    execution_adapter, execution_contract, execution_identity,
+    canonical_serving, execution_adapter, execution_contract,
+    execution_identity,
 )
 from .engines.agentic_coach import trigger_agentic_coach, visible_case_diffs
 from .engines.elo_engine import EloEngine
@@ -679,7 +680,7 @@ class ProgressionService:
 
     @staticmethod
     def apply_submission(user, question, language, difficulty, grade,
-                         on_persisted=None):
+                         on_persisted=None, canonical=None):
         """
         All learner-state mutation for one graded submission in a single
         transaction (§2.2): profile row locked first, then every mastery
@@ -691,6 +692,10 @@ class ProgressionService:
         the submission row exists (D-core Phase 0). Submit uses it to complete
         its idempotency claim atomically with the submission: if the callback
         raises, the submission and every learning update roll back together.
+
+        `canonical` (S10, QP-G91): the `canonical_serving.Serving` that graded
+        `grade`, or None (every legacy submission). A canonical submission
+        records the VERSION and harness that graded it and is practice-only.
 
         Returns (submission, elo_result, profile).
         """
@@ -739,6 +744,8 @@ class ProgressionService:
         provenance = execution_identity.submission_provenance(
             question, language, grade,
             limits_sent=execution_contract.judge0_resource_limits())
+        if canonical is not None:
+            provenance.update(canonical.provenance(language))
 
         with transaction.atomic():
             # Lock 1: the profile row — the per-user serialization point.
@@ -764,6 +771,11 @@ class ProgressionService:
             # ran one reference in one language; that is the only language its
             # answer key demonstrably grades correctly.
             adaptive_eligible = question.adaptive_eligible_for(language)
+            if canonical is not None:
+                # S10: derived eligibility is the only authority for a
+                # canonical version, and its policy is uncalibrated, so a
+                # canonical submission never teaches the learner model.
+                adaptive_eligible = False
 
             submission = CodeSubmission.objects.create(
                 user=user,
@@ -1001,9 +1013,15 @@ class ProgressionService:
                     with transaction.atomic():
                         # Never a BLOCKED or RETIRED question (GR-124).
                         from groups.coding_views import NOT_SERVABLE_STATUSES
-                        question = Question.objects.filter(
+                        candidates = Question.objects.filter(
                             topic__name__iexact=topic_name
-                        ).exclude(status__in=NOT_SERVABLE_STATUSES).first()
+                        ).exclude(status__in=NOT_SERVABLE_STATUSES)
+                        # S10 (QP-G91): never a withheld canonical question.
+                        # Empty (legacy query unchanged) when none exists.
+                        excluded = canonical_serving.onboarding_excluded_ids()
+                        if excluded:
+                            candidates = candidates.exclude(pk__in=excluded)
+                        question = candidates.first()
                         if question:
                             already_accepted = CodeSubmission.objects.filter(
                                 user=user, question=question, status='accepted'

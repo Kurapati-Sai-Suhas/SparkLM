@@ -379,18 +379,29 @@ def get_problem_context(session, question_id):
         raise ToolError(f"no such question: {question_id}")
     question = _servable_question(question_id)
     if question is None:
-        raise ToolError(f"question {question_id} is not available")
+        raise ToolError(_not_available(question_id))
 
-    return {
+    # S10 (QP-G91): a canonical version is shown from the VERSION, with the
+    # starters of its eligible languages only.
+    from groups import canonical_serving
+
+    serving = canonical_serving.serving_for(question)
+    context = {
         "question_id": question.pk,
         "title": question.title.strip(),
         "topic": question.topic.name if question.topic_id else None,
         "difficulty": question.base_difficulty,
-        "statement_html": question.content,
-        "starter_code": question.boilerplate_code or {},
+        "statement_html": (question.content if serving is None
+                           else serving.statement_html()),
+        "starter_code": ((question.boilerplate_code or {}) if serving is None
+                         else serving.starters()),
         "withheld": ["hidden_test_cases", "expected outputs",
                      "reference solution"],
     }
+    if serving is not None:
+        context["languages"] = serving.eligible_languages
+        context["withheld"] = context["withheld"] + ["harness"]
+    return context
 
 
 def get_tutor_context(session, question_id):
@@ -417,12 +428,16 @@ def get_tutor_context(session, question_id):
         raise ToolError(f"no such question: {question_id}")
     question = _servable_question(question_id)
     if question is None:
-        raise ToolError(f"question {question_id} is not available")
+        raise ToolError(_not_available(question_id))
 
+    from groups import canonical_serving
+
+    serving = canonical_serving.serving_for(question)
     return {
         "question_id": question_id,
         "title": question.title.strip(),
-        "statement_html": question.content,
+        "statement_html": (question.content if serving is None
+                           else serving.statement_html()),
         "learner_attempts": attempts,
         "attempt_count": len(attempts),
         "withheld": ["hidden_test_cases", "expected outputs",
@@ -455,10 +470,27 @@ def grade_submission(session, question_id, language, source, commit=False,
         if not Question.objects.filter(pk=question_id).exists():
             raise ToolError(f"no such question: {question_id}")
         # Names nothing hidden — not which exclusion applied, not the suite.
+        # A withheld canonical question adds its refusal code (S10).
+        from groups import canonical_serving
+
+        code = canonical_serving.withheld_code(question_id)
         raise ToolError("this question cannot be graded right now: it is no "
-                        "longer available")
+                        "longer available"
+                        + ("" if code is None else f" ({code})"))
     if not isinstance(source, str) or not source.strip():
         raise ToolError("grade_submission needs source code")
+
+    # S10 (QP-G91): a canonical version accepts only an eligible language,
+    # and is graded through its certified binding.
+    from groups import canonical_serving
+
+    serving = canonical_serving.serving_for(question)
+    if serving is not None:
+        refusal = serving.refusal(language)
+        if refusal is not None:
+            raise ToolError(f"{language!r} is not available for this "
+                            f"question ({refusal}); available: "
+                            f"{serving.eligible_languages}")
 
     from groups.services import (ExecutionContractError, GradingService,
                                  GradingUnavailable)
@@ -471,7 +503,11 @@ def grade_submission(session, question_id, language, source, commit=False,
         from groups.coding_views import _run_on_judge0 as runner
 
     try:
-        grade = GradingService(runner=runner).grade(question, language, source)
+        if serving is None:
+            grade = GradingService(runner=runner).grade(question, language,
+                                                        source)
+        else:
+            grade = serving.grade(language, source, runner=runner)
     except GradingUnavailable as exc:
         # A provider failure is not a grade (D-core Phase 0). It used to
         # escape as an exception the orchestrator does not catch; it is now a
@@ -502,10 +538,22 @@ def grade_submission(session, question_id, language, source, commit=False,
     from groups.services import ProgressionService
 
     submission, elo_result, _profile = ProgressionService.apply_submission(
-        session.user, question, language, question.base_difficulty, grade)
+        session.user, question, language, question.base_difficulty, grade,
+        canonical=serving)
     result.update({"persisted": True, "submission_id": submission.pk,
                    "rating_change": elo_result.get("rating_change")})
     return result
+
+
+def _not_available(question_id):
+    """The refusal for an offered question that is no longer servable; a
+    withheld canonical question adds its code (S10), which names nothing
+    hidden."""
+    from groups import canonical_serving
+
+    code = canonical_serving.withheld_code(question_id)
+    return (f"question {question_id} is not available"
+            + ("" if code is None else f" ({code})"))
 
 
 def _as_id(value):

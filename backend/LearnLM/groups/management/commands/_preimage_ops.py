@@ -278,6 +278,36 @@ OPERATOR_IDENTITY_FORBIDDEN = tuple(
     for table in ("groups_operatoridentity", "groups_operatoridentitypolicy")
     for privilege in ("INSERT", "UPDATE", "DELETE", "TRUNCATE"))
 
+#: QP-G91 (S8): the canonical evidence the authoring chain READS — versions
+#: and their artifacts, certification headers and probes, activations — is
+#: written only by its own writers (version_record_canonical,
+#: certify_language, activate_version). No Oracle, approval or promotion
+#: role may write it: a role that could insert a certification could vouch
+#: for a binding nobody measured.
+CANONICAL_EVIDENCE_TABLES = (
+    "groups_questionversion", "groups_questionversionartifact",
+    "groups_artifact", "groups_languagecertification",
+    "groups_certificationevidence", "groups_versionactivation",
+)
+CANONICAL_EVIDENCE_DENY = tuple(
+    (table, None, privilege)
+    for table in CANONICAL_EVIDENCE_TABLES
+    for privilege in ("INSERT", "UPDATE", "DELETE", "TRUNCATE"))
+
+#: QP-G91 (S8): the extra SELECTs the canonical branch (`--version`) of
+#: oracle_execute, quality_gate, question_review(_record), question_approve,
+#: question_promote and question_status needs, beyond each role's legacy
+#: list. NOT folded into the legacy lists (their minimality tests run the
+#: legacy path); a production role running the canonical branch needs its
+#: legacy list + these. [UNTESTED against a real role: see QP-G91 report.]
+CANONICAL_READ_GRANTS = tuple(
+    f"GRANT SELECT ON {table} TO {{role}}" for table in (
+        CANONICAL_EVIDENCE_TABLES + (
+            "groups_runtimeidentity", "groups_runtimeobservation",
+            "groups_educationalreview", "groups_oracleexecution",
+            "groups_qualityrun", "groups_questionreview",
+            "groups_questionapproval", "groups_referencesolution")))
+
 
 #: Privileges the operation must NOT hold. Checked at the same moment as the
 #: required ones, so an over-granted role is refused rather than trusted.
@@ -462,7 +492,7 @@ ORACLE_FORBIDDEN = (
     ("groups_referencesolution", None, "DELETE"),
     ("groups_oracleexecution", None, "UPDATE"),
     ("groups_oracleexecution", None, "DELETE"),
-) + OPERATOR_IDENTITY_FORBIDDEN
+) + OPERATOR_IDENTITY_FORBIDDEN + CANONICAL_EVIDENCE_DENY
 
 #: Recording a human's approval writes ONE table.
 APPROVAL_PROBE = (("groups_questionapproval", None, "INSERT"),)
@@ -678,7 +708,7 @@ APPROVAL_FORBIDDEN = (
     ("groups_educationalreview", None, "UPDATE"),
     ("groups_educationalreview", None, "DELETE"),
     ("groups_educationalreview", None, "TRUNCATE"),
-) + OPERATOR_IDENTITY_FORBIDDEN
+) + OPERATOR_IDENTITY_FORBIDDEN + CANONICAL_EVIDENCE_DENY
 
 #: What `quality_gate --record` must NOT be able to do: everything the oracle
 #: role may not, plus rewriting a recorded run or authoring a review.
@@ -755,7 +785,7 @@ PROMOTION_FORBIDDEN = (
     ("groups_educationalreview", None, "UPDATE"),
     ("groups_educationalreview", None, "DELETE"),
     ("groups_educationalreview", None, "TRUNCATE"),
-) + OPERATOR_IDENTITY_FORBIDDEN
+) + OPERATOR_IDENTITY_FORBIDDEN + CANONICAL_EVIDENCE_DENY
 
 #: The COMPLETE production grant list for `learnlm_promote_rw` (M2 P2.7h-7).
 #:
@@ -1063,11 +1093,23 @@ def gate_no_write_privilege(alias, forbidden):
     lacking a write it must never hold. The same shape of bug the
     `gate_write_privilege` docstring describes, one caller further on.
     """
+    def holds(cursor, table, column, privilege):
+        if _has_privilege(cursor, table, column, privilege):
+            return True
+        # A column-level INSERT/UPDATE grant is a write privilege too, and
+        # has_table_privilege does not see it (QP-G92 F-D2). Scoped to this
+        # read-only gate: the column-scoped writers keep their own checks.
+        if column is None and privilege in ("INSERT", "UPDATE"):
+            cursor.execute("select has_any_column_privilege(current_user, "
+                           "%s, %s)", [table, privilege])
+            return bool(cursor.fetchone()[0])
+        return False
+
     with connections[alias].cursor() as cursor:
         excess = [f"{privilege} on "
                   f"{table + '.' + column if column else table}"
                   for table, column, privilege in forbidden
-                  if _has_privilege(cursor, table, column, privilege)]
+                  if holds(cursor, table, column, privilege)]
     if excess:
         raise GateFailure(
             f"this operation must hold no write privilege, but the connected "

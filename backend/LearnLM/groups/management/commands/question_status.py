@@ -276,6 +276,21 @@ class Command(BaseCommand):
                 f"approval {approval.pk} has never been acted on "
                 f"(promoted_at is NULL); publication follows promotion")
 
+        if approval.artifact_schema_version == \
+                question_artifact.CANONICAL_ARTIFACT_SCHEMA_VERSION:
+            # QP-G91 (S8): a canonical approval is re-derived through the
+            # canonical chain — the SAME function promotion uses — and its
+            # evidence must be on the configured, non-stand-in runtime (D3).
+            run, artifact, chain = \
+                authoring_evidence.canonical_approval_evidence_problems(
+                    approval, using=alias)
+            blockers.extend(chain)
+            blockers.extend(
+                authoring_evidence.canonical_promotion_runtime_problems(
+                    run, using=alias))
+            evidence.update(canonical_artifact=artifact)
+            return blockers, evidence
+
         quality = question_artifact.QualityOutcome.from_mapping(
             approval.quality_outcome or {})
         reference = trust.resolve_reference(question)

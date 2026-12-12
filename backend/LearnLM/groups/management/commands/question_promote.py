@@ -59,12 +59,13 @@ UNPROMOTABLE_STATUSES = {
 }
 
 
-class Command(BaseCommand):
+class Command(trust.VersionFlagMixin, BaseCommand):
     help = ("Set trust_state=ORACLE_VERIFIED for a question whose approved "
             "artifact still matches live state. Refuses otherwise.")
 
     def add_arguments(self, parser):
-        parser.add_argument("--question", type=int, required=True, metavar="ID")
+        parser.add_argument("--question", type=int, metavar="ID")
+        trust.add_version_argument(parser)
         parser.add_argument("--operator", required=True, metavar="USERNAME")
         parser.add_argument(
             "--confirm", action="store_true",
@@ -116,10 +117,90 @@ class Command(BaseCommand):
                 "refusing to promote without --confirm: this makes the "
                 "question's verdicts count toward every learner's model")
 
-        question = trust.resolve_question(options["question"], alias)
+        canonical = None
+        if options.get("version_id") is not None:
+            plan = self._canonical_preflight(options, alias, operator,
+                                             blocked, dry_run)
+            if plan is None:
+                return
+            question, approval, canonical = plan
+            reference, quality, run = approval.reference, None, None
+            recomputed = approval.artifact_digest
+        else:
+            plan = self._legacy_preflight(options, alias, operator, identity,
+                                          blocked, dry_run)
+            if plan is None:
+                return
+            question, approval, reference, quality, run, recomputed = plan
+
+        with transaction.atomic(using=alias):
+            # ── Re-read under a row lock ────────────────────────────────
+            #
+            # Everything above was read without one. Between those reads and
+            # this write another connection can land a remediation, retire the
+            # reference, or promote this same question — and the losing writer
+            # would set a trust state derived from a question that no longer
+            # exists in that form. The lock closes that window, and the digest
+            # is recomputed INSIDE it so the value being trusted is the value
+            # under lock, not the one read a moment earlier.
+            locked = (Question.objects.using(alias)
+                      .select_for_update().get(pk=question.pk))
+            stamped = (QuestionApproval.objects.using(alias)
+                       .select_for_update().get(pk=approval.pk))
+
+            if canonical is not None:
+                self._canonical_recheck(locked, stamped, canonical, alias)
+            else:
+                self._legacy_recheck(locked, stamped, approval, quality, run,
+                                     alias)
+
+            locked.trust_state = Question.TRUST_ORACLE_VERIFIED
+            # WHICH language this verification speaks for (M2 P2.36).
+            #
+            # Taken from `reference` — the row this promotion already proved
+            # is canonical RIGHT NOW and identical to what was approved — so
+            # the marker cannot describe a different implementation than the
+            # one the oracle ran. Written in the same statement as
+            # `trust_state` because a database CHECK makes ORACLE_VERIFIED
+            # without it unrepresentable; they are one fact, not two.
+            locked.verified_language = (reference.language or "").strip().lower()
+            # update_fields, so promotion cannot carry an unrelated in-memory
+            # edit to content or hidden tests into the database alongside it.
+            locked.save(using=alias,
+                        update_fields=["trust_state", "verified_language"])
+
+            stamped.promoted_at = timezone.now()
+            stamped.promoted_by_id = operator.pk
+            stamped.save(using=alias,
+                         update_fields=["promoted_at", "promoted_by"])
+            approval = stamped
+
+        self.stdout.write(self.style.SUCCESS(
+            f"Question {locked.pk} is now ORACLE_VERIFIED."))
+        self.stdout.write(f"  approval    {approval.pk}")
+        self.stdout.write(f"  digest      {recomputed}")
+        self.stdout.write(f"  promoted by {operator.username}")
+        self.stdout.write("")
+        self.stdout.write(
+            "Submissions recorded from now on may teach the adaptive model, "
+            "if the question is also PUBLISHED. Past submissions are "
+            "unaffected — adaptive_eligible is frozen at submission time.")
+
+    def _legacy_preflight(self, options, alias, operator, identity, blocked,
+                          dry_run):
+        """The legacy preflight; None when it already answered."""
+        question = trust.resolve_question(trust.require_question(options),
+                                          alias)
 
         # 1. A human vouched.
         approval = QuestionApproval.current_for(question, using=alias)
+        if approval is not None and approval.artifact_schema_version == \
+                question_artifact.CANONICAL_ARTIFACT_SCHEMA_VERSION:
+            blocked.append(
+                f"approval {approval.pk} is a canonical (schema 2) approval "
+                f"of version {approval.question_version_id}; promote it with "
+                f"--version {approval.question_version_id}, never through "
+                f"the legacy artifact")
         if approval is None:
             raise CommandError(
                 f"question {question.pk} has no approval. Oracle execution, "
@@ -207,110 +288,160 @@ class Command(BaseCommand):
             self._render_preflight(question, reference, approval, artifact,
                                    recomputed, operator, identity, alias,
                                    blocked, already)
-            return
+            return None
 
         if already:
             self.stdout.write(self.style.WARNING(
                 f"question {question.pk} is already ORACLE_VERIFIED; nothing "
                 f"to do."))
-            return
+            return None
 
         if blocked:
             raise CommandError(
                 "refusing to promote:\n  • " + "\n  • ".join(blocked))
 
-        with transaction.atomic(using=alias):
-            # ── Re-read under a row lock ────────────────────────────────
-            #
-            # Everything above was read without one. Between those reads and
-            # this write another connection can land a remediation, retire the
-            # reference, or promote this same question — and the losing writer
-            # would set a trust state derived from a question that no longer
-            # exists in that form. The lock closes that window, and the digest
-            # is recomputed INSIDE it so the value being trusted is the value
-            # under lock, not the one read a moment earlier.
-            locked = (Question.objects.using(alias)
-                      .select_for_update().get(pk=question.pk))
-            stamped = (QuestionApproval.objects.using(alias)
-                       .select_for_update().get(pk=approval.pk))
+        return question, approval, reference, quality, run, recomputed
 
-            if stamped.promoted_at is not None:
-                raise CommandError(
-                    f"approval {stamped.pk} was promoted at "
-                    f"{stamped.promoted_at} by user {stamped.promoted_by_id} "
-                    f"while this command was running; refusing to stamp it "
-                    f"twice.")
-            if locked.trust_state != Question.TRUST_UNVERIFIED:
-                raise CommandError(
-                    f"question {locked.pk} is {locked.trust_state} under lock, "
-                    f"not UNVERIFIED; another writer moved it. Nothing "
-                    f"written.")
-            if locked.status == Question.STATUS_DRAFT:
-                raise CommandError(
-                    f"question {locked.pk} is DRAFT under lock; nothing "
-                    f"written.")
-            if locked.status in UNPROMOTABLE_STATUSES:
-                raise CommandError(
-                    f"question {locked.pk} is {locked.status} under lock; "
-                    f"another writer moved it. Nothing written.")
+    def _legacy_recheck(self, locked, stamped, approval, quality, run,
+                        alias):
+        """The legacy chain re-proved under the row locks; raises."""
+        if stamped.promoted_at is not None:
+            raise CommandError(
+                f"approval {stamped.pk} was promoted at "
+                f"{stamped.promoted_at} by user {stamped.promoted_by_id} "
+                f"while this command was running; refusing to stamp it "
+                f"twice.")
+        if locked.trust_state != Question.TRUST_UNVERIFIED:
+            raise CommandError(
+                f"question {locked.pk} is {locked.trust_state} under lock, "
+                f"not UNVERIFIED; another writer moved it. Nothing "
+                f"written.")
+        if locked.status == Question.STATUS_DRAFT:
+            raise CommandError(
+                f"question {locked.pk} is DRAFT under lock; nothing "
+                f"written.")
+        if locked.status in UNPROMOTABLE_STATUSES:
+            raise CommandError(
+                f"question {locked.pk} is {locked.status} under lock; "
+                f"another writer moved it. Nothing written.")
 
-            locked_reference = trust.resolve_reference(locked)
-            confirmed = trust.build(locked, locked_reference, quality,
-                                    using=alias)
-            if confirmed.blockers or confirmed.digest() != approval.artifact_digest:
-                raise CommandError(
-                    f"the artifact changed between preflight and write:\n"
-                    f"  approved:   {approval.artifact_digest}\n"
-                    f"  under lock: {confirmed.digest()}\n"
-                    f"Nothing written.")
-            # The quality binding, re-proved against the LOCKED row: the
-            # value being trusted is the value under lock (QP-G87, GR-102).
-            drift = evidence.quality_run_problems(run, locked,
-                                                  locked_reference)
-            # GR-115, under the lock: the approved version is still the live
-            # one, and no educational REJECT/REVISE of it landed meanwhile
-            # (0065: a concurrent insert waits for this advisory lock).
-            evidence.lock_version_for_educational_review(
-                stamped.question_version_id, using=alias)
-            drift = drift + evidence.approval_version_problems(
-                stamped, locked, using=alias)
-            if drift:
-                raise CommandError(
-                    "the quality evidence stopped describing this question "
-                    "between preflight and write:\n  • "
-                    + "\n  • ".join(drift) + "\nNothing written.")
+        locked_reference = trust.resolve_reference(locked)
+        confirmed = trust.build(locked, locked_reference, quality,
+                                using=alias)
+        if confirmed.blockers or confirmed.digest() != approval.artifact_digest:
+            raise CommandError(
+                f"the artifact changed between preflight and write:\n"
+                f"  approved:   {approval.artifact_digest}\n"
+                f"  under lock: {confirmed.digest()}\n"
+                f"Nothing written.")
+        # The quality binding, re-proved against the LOCKED row: the
+        # value being trusted is the value under lock (QP-G87, GR-102).
+        drift = evidence.quality_run_problems(run, locked,
+                                              locked_reference)
+        # GR-115, under the lock: the approved version is still the live
+        # one, and no educational REJECT/REVISE of it landed meanwhile
+        # (0065: a concurrent insert waits for this advisory lock).
+        evidence.lock_version_for_educational_review(
+            stamped.question_version_id, using=alias)
+        drift = drift + evidence.approval_version_problems(
+            stamped, locked, using=alias)
+        if drift:
+            raise CommandError(
+                "the quality evidence stopped describing this question "
+                "between preflight and write:\n  • "
+                + "\n  • ".join(drift) + "\nNothing written.")
 
-            locked.trust_state = Question.TRUST_ORACLE_VERIFIED
-            # WHICH language this verification speaks for (M2 P2.36).
-            #
-            # Taken from `reference` — the row this promotion already proved
-            # is canonical RIGHT NOW and identical to what was approved — so
-            # the marker cannot describe a different implementation than the
-            # one the oracle ran. Written in the same statement as
-            # `trust_state` because a database CHECK makes ORACLE_VERIFIED
-            # without it unrepresentable; they are one fact, not two.
-            locked.verified_language = (reference.language or "").strip().lower()
-            # update_fields, so promotion cannot carry an unrelated in-memory
-            # edit to content or hidden tests into the database alongside it.
-            locked.save(using=alias,
-                        update_fields=["trust_state", "verified_language"])
 
-            stamped.promoted_at = timezone.now()
-            stamped.promoted_by_id = operator.pk
-            stamped.save(using=alias,
-                         update_fields=["promoted_at", "promoted_by"])
-            approval = stamped
+    # ── the canonical branch (QP-G91, S8) ─────────────────────────────
 
-        self.stdout.write(self.style.SUCCESS(
-            f"Question {locked.pk} is now ORACLE_VERIFIED."))
-        self.stdout.write(f"  approval    {approval.pk}")
-        self.stdout.write(f"  digest      {recomputed}")
-        self.stdout.write(f"  promoted by {operator.username}")
-        self.stdout.write("")
-        self.stdout.write(
-            "Submissions recorded from now on may teach the adaptive model, "
-            "if the question is also PUBLISHED. Past submissions are "
-            "unaffected — adaptive_eligible is frozen at submission time.")
+    def _canonical_preflight(self, options, alias, operator, blocked,
+                             dry_run):
+        """
+        `question_promote --version V`: promote the latest approval bound to
+        exactly canonical version V after re-deriving its WHOLE chain
+        (`canonical_approval_evidence_problems`), and again under the
+        question row lock and the educational advisory lock (47033).
+
+        Stand-in decision (owner D3, QP-G91): promotion REFUSES unless the
+        evidence — quality campaign, canonical Oracle runs and the
+        reference-language certification — was recorded on the CONFIGURED,
+        freshly observed, non-stand-in grading runtime. A stand-in chain
+        can be exercised up to approval on a test database; it can never
+        write trust. (Safer than stamping with trust left NOT_ELIGIBLE:
+        `trust_state = ORACLE_VERIFIED` feeds the legacy eligibility
+        predicate, so a stamp would make stand-in evidence count.)
+        """
+        version, _spec, question = trust.resolve_canonical(
+            options["version_id"], options.get("question"), alias)
+        approval = evidence.canonical_approval_for(version, using=alias)
+        if approval is None:
+            raise CommandError(
+                f"refusing to promote: no approval is bound to version "
+                f"{version.pk}. A legacy approval never stands for a "
+                f"canonical version; review and approve with --version "
+                f"{version.pk}.")
+        blocked = list(blocked)
+        run, artifact, chain = evidence.canonical_approval_evidence_problems(
+            approval, using=alias)
+        blocked += chain
+        blocked += evidence.canonical_promotion_runtime_problems(run,
+                                                                 using=alias)
+        if approval.promoted_at is not None:
+            blocked.append(f"approval {approval.pk} was already promoted at "
+                           f"{approval.promoted_at}")
+        if question.status == Question.STATUS_DRAFT:
+            blocked.append(f"question {question.pk} is DRAFT; advance its "
+                           f"status first")
+        elif question.status in UNPROMOTABLE_STATUSES:
+            blocked.append(f"question {question.pk} is {question.status}. "
+                           f"{UNPROMOTABLE_STATUSES[question.status]}")
+        if question.trust_state != Question.TRUST_UNVERIFIED:
+            blocked.append(f"question {question.pk} is "
+                           f"{question.trust_state}, not UNVERIFIED")
+        write = self.stdout.write
+        if dry_run:
+            write(self.style.MIGRATE_HEADING(
+                f"PREFLIGHT — canonical promotion of version "
+                f"{version.number} (id {version.pk}), approval "
+                f"{approval.pk}"))
+            for reason in blocked:
+                write(self.style.ERROR(f"  • {reason}"))
+            write(self.style.SUCCESS("PROMOTABLE") if not blocked else
+                  self.style.ERROR(f"NOT PROMOTABLE — {len(blocked)} "
+                                   f"reason(s)"))
+            return None
+        if blocked:
+            raise CommandError("refusing to promote:\n  • "
+                               + "\n  • ".join(blocked))
+        return question, approval, version
+
+    def _canonical_recheck(self, locked, stamped, version, alias):
+        """The canonical chain re-proved under the row locks and the
+        educational advisory lock (47033); raises, writing nothing."""
+        evidence.lock_version_for_educational_review(version.pk, using=alias)
+        late = []
+        if stamped.promoted_at is not None:
+            late.append(f"approval {stamped.pk} was promoted while this "
+                        f"command ran")
+        if locked.trust_state != Question.TRUST_UNVERIFIED or \
+                locked.status == Question.STATUS_DRAFT or \
+                locked.status in UNPROMOTABLE_STATUSES:
+            late.append(f"question {locked.pk} moved to "
+                        f"{locked.status}/{locked.trust_state} under lock")
+        latest = evidence.canonical_approval_for(version, using=alias)
+        if latest is None or latest.pk != stamped.pk:
+            late.append("a newer approval of this version was recorded")
+        run, _artifact, chain = \
+            evidence.canonical_approval_evidence_problems(stamped,
+                                                          using=alias)
+        late += chain
+        late += evidence.canonical_promotion_runtime_problems(run,
+                                                              using=alias)
+        if late:
+            raise CommandError(
+                "the canonical chain stopped holding between preflight and "
+                "write:\n  • " + "\n  • ".join(late)
+                + "\nNothing written.")
 
     def _render_preflight(self, question, reference, approval, artifact,
                           recomputed, operator, identity, alias, blocked,

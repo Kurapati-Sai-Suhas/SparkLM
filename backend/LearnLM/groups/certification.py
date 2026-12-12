@@ -36,6 +36,7 @@ from django.db import connections, transaction
 from django.utils import timezone
 
 from groups import canonical_grading as grading
+from groups import judge0_certification
 from groups import question_versions
 from groups import trust_derivation as td
 from groups.canonical import bindings
@@ -239,6 +240,11 @@ def runner_pairing_problems(runner, runtime_identity, using):
             f"execution is never evidence about the grading runtime")
     if is_standin(runtime_identity) or isinstance(runner, LocalRunner):
         problems += local_runner_problems(using)
+    # QP-G91 (Agent B, S12): a Judge0 runner pairs only with the exact
+    # configured Judge0 identity, and a Judge0 identity is recorded only by
+    # the Judge0 certification runner.
+    problems += judge0_certification.judge0_pairing_problems(
+        runner, runtime_identity)
     return problems
 
 
@@ -367,12 +373,20 @@ def run_probes(version, spec, language, runner, reference, using):
                                                 else "no cases")[:200]})
     wrong = [r for r in stub if r.outcome != grading.ACCEPTED
              and r.attributable]
-    vacuous = not wrong
+    # QP-G91 (Agent B, P2): a provider fault is never negative evidence.
+    # When no attributable stub run shows a wrong answer and some stub run
+    # was not attributable, the probe is BLOCKED (unmeasured), not a
+    # "vacuous suite" FAIL.
+    unmeasured = [r for r in stub if not r.attributable]
+    vacuous = not wrong and not unmeasured
     rows.append({"probe": "NEGATIVE_PROBE", "case_id": "",
-                 "outcome": "FAIL" if vacuous else "PASS",
-                 "detail": (f"vacuous suite in {language}: the stub passes "
-                            f"every case") if vacuous else
-                           f"the stub fails {len(wrong)} case(s)"})
+                 "outcome": "PASS" if wrong else (
+                     "BLOCKED" if unmeasured else "FAIL"),
+                 "detail": (f"the stub fails {len(wrong)} case(s)" if wrong
+                            else "the provider did not execute the stub"
+                            if unmeasured else
+                            f"vacuous suite in {language}: the stub passes "
+                            f"every case")})
     if vacuous:
         blockers.append(f"vacuous suite in {language}: the generated stub "
                         f"passes every case (NEGATIVE_PROBE)")
@@ -523,67 +537,314 @@ def certify(version, language, *, runner, runtime_identity, recorded_by,
 
 # ═══════════════════════════════════════════════════════════════════════
 # The canonical Oracle (T6): only through a binding certified BEFORE it ran
+# (QP-G91, S8: the official `oracle_execute --version` branch runs this)
 # ═══════════════════════════════════════════════════════════════════════
 
-def oracle_execute_canonical(version, *, runner, runtime_identity, operator,
-                             using="default"):
-    """Run the reference-language reference on every case and record it."""
-    from groups.models import OracleExecution
+#: Runs per case. Two is the minimum that can detect disagreement at all,
+#: as for the legacy Oracle (`oracle_pipeline.REQUIRED_RUNS`); canonical
+#: correctness counts at least two runs per source (trust_derivation).
+ORACLE_REQUIRED_RUNS = 2
 
-    spec, problem = question_versions.spec_for(version, using)
-    if spec is None:
-        raise CertificationRefused(problem or "not a canonical version")
-    pairing = runner_pairing_problems(runner, runtime_identity, using)
-    if pairing:
-        raise CertificationRefused("; ".join(pairing))
+CASE_OK = "OK"
+CASE_UNAVAILABLE = "UNAVAILABLE"
+CASE_EXECUTION_FAILED = "EXECUTION_FAILED"
+CASE_NONDETERMINISTIC = "NONDETERMINISTIC"
+RECON_AGREEMENT = "AGREEMENT"
+RECON_CONFLICT = "CONFLICT"
+
+
+def rejudge(spec, case, payload):
+    """
+    The canonical outcome of a RECORDED result payload: the same
+    `canonical_grading.judge` the run was judged by, fed the payload framed
+    exactly as a harness writes it. Lets the artifact re-derive agreement
+    from immutable OracleExecution columns instead of trusting `executor`.
+    """
+    verdict = {"status_id": 3, "status": "Accepted",
+               "stdout": f"{k.RESULT_MARKER}\n{payload or ''}\n",
+               "stderr": "", "compile_output": ""}
+    return grading.judge(spec, case, verdict).outcome
+
+
+def existing_standin_identity(language, using="default"):
+    """The stand-in identity for `language` if it was ever recorded, else
+    None — WITHOUT creating one (a refusal must write nothing)."""
+    from groups.models import RuntimeIdentity
+
+    return (RuntimeIdentity.objects.using(using)
+            .filter(provider=STANDIN_PROVIDER, language_key=language)
+            .order_by("-pk").first())
+
+
+def canonical_reference_problems(version, using="default"):
+    """
+    (language, reference, problems): the reference-language reference in
+    force for `version` — approved, active, unmodified since approval, of
+    exactly this question and language.
+    """
     language = (version.manifest or {}).get("reference_language") or "python"
+    reference = reference_for(version.question_id, language, using)
+    if reference is None:
+        return language, None, [
+            f"no approved, active {language} reference for question "
+            f"{version.question_id} (the version's reference language)"]
+    problems = []
+    if reference.question_id != version.question_id:
+        problems.append(f"reference {reference.pk} belongs to another "
+                        f"question")
+    if not reference.has_valid_approval_provenance:
+        problems.append(f"reference {reference.pk} was modified after "
+                        f"approval; its source is not what was approved")
+    return language, reference, problems
+
+
+def canonical_oracle_problems(version, spec, runtime_identity, runner,
+                              using="default"):
+    """
+    Every reason the canonical Oracle must not run — checked BEFORE any row
+    (T6). Returns (language, reference, certification state, problems).
+    """
+    from groups.models import QuestionVersion
+
+    problems = []
+    if version.origin != QuestionVersion.ORIGIN_PIPELINE:
+        problems.append(f"version {version.pk} is not a canonical version")
+    language, reference, ref_problems = canonical_reference_problems(
+        version, using)
+    problems += ref_problems
+    if runtime_identity is None:
+        problems.append("no runtime identity: an execution that names no "
+                        "runtime proves nothing about where it ran")
+        return language, reference, None, problems
+    if runtime_identity.language_key != language:
+        problems.append(f"runtime identity {runtime_identity.pk} is for "
+                        f"{runtime_identity.language_key}, not the reference "
+                        f"language {language}")
+    problems += runner_pairing_problems(runner, runtime_identity, using)
     state = td.certification_state(version, language, runtime_identity,
                                    using=using)
     if state.state != td.CERTIFIED:
-        raise CertificationRefused(
+        problems.append(
             f"the reference language {language} is not CERTIFIED on runtime "
-            f"{getattr(runtime_identity, 'pk', None)} for version "
-            f"{version.pk} ({state.state}: {state.reasons[:2]}); certify it "
-            f"first (T6: a run counts only through a binding certified "
-            f"before it ran)")
-    reference = reference_for(version.question_id, language, using)
-    if reference is None:
-        raise CertificationRefused(f"no approved, active {language} "
-                                   f"reference")
+            f"{runtime_identity.pk} for version {version.pk} ({state.state}: "
+            f"{state.reasons[:2]}); certify it first (T6: a run counts only "
+            f"through a binding certified before it ran)")
+    elif reference is not None:
+        from groups.models import LanguageCertification
+
+        header = LanguageCertification.objects.using(using).filter(
+            pk=state.source).first()
+        if header is None or not reference_matches(header, reference):
+            problems.append(
+                f"the {language} certification on runtime "
+                f"{runtime_identity.pk} did not measure reference "
+                f"{reference.pk} at its current revision; re-certify")
+    return language, reference, state, problems
+
+
+def _oracle_row(version, reference, language, case, stdin, output, status,
+                runtime_identity, operator, outcome):
+    from groups.models import OracleExecution
+
+    return OracleExecution(
+        question_id=version.question_id, reference=reference,
+        reference_source_hash=reference.source_hash or "",
+        language=language,
+        case_digest=sha(json.dumps(case.to_json(), sort_keys=True)),
+        input_digest=sha(stdin), produced_output=output,
+        output_digest=sha(output),
+        # Legacy contract names only (GR-94); the wire contract is in
+        # executor.
+        execution_contract_version="", status=status,
+        executed_at=timezone.now(),
+        executor={"operator": getattr(operator, "username", None),
+                  "runner": ("local-standin" if is_standin(runtime_identity)
+                             else runtime_identity.provider),
+                  "wire_contract": CANONICAL_WIRE_CONTRACT,
+                  "outcome": outcome},
+        runtime_identity=runtime_identity, question_version=version,
+        source_class=OracleExecution.SOURCE_HUMAN, case_id=case.id)
+
+
+def _execute_case(spec, case, harness, language, reference, runner, runs):
+    """(case outcome, outputs, detail, oracle status) for one case."""
+    from groups import execution_status, oracle as oracle_module
+    from groups.models import OracleExecution
+
+    stdin = grading.stdin_for(spec, case)
+    source = grading.build(harness, language, reference.source_code)
+    outputs = []
+    for _ in range(runs):
+        try:
+            verdict = runner(source, language, stdin)
+        except Exception as exc:                             # noqa: BLE001
+            from groups import judge0_diagnostics
+            return (CASE_UNAVAILABLE, outputs,
+                    f"the runner raised {type(exc).__name__}: "
+                    f"{judge0_diagnostics.sanitize(str(exc))}"[:300],
+                    OracleExecution.STATUS_ERROR)
+        run = execution_status.classify_judge0(verdict)
+        if not run.attributable:
+            # GR-121: the provider, never the reference.
+            return (CASE_UNAVAILABLE, outputs, run.describe()[:300],
+                    OracleExecution.STATUS_ERROR)
+        if not run.ran_to_completion and \
+                oracle_module.is_possible_contention(run):
+            return (CASE_UNAVAILABLE, outputs,
+                    f"possible provider contention: {run.describe()}"[:300],
+                    OracleExecution.STATUS_ERROR)
+        if not run.ran_to_completion:
+            return (CASE_EXECUTION_FAILED, outputs, run.describe()[:300],
+                    OracleExecution.STATUS_FAILED)
+        outputs.append(k.extract_result(str(verdict.get("stdout") or ""))
+                       or "")
+    if len(set(outputs)) != 1:
+        return (CASE_NONDETERMINISTIC, outputs,
+                f"{runs} identical runs disagreed",
+                OracleExecution.STATUS_NONDETERMINISTIC)
+    return CASE_OK, outputs, "", OracleExecution.STATUS_SUCCESS
+
+
+def oracle_execute_canonical(version, *, runner, runtime_identity, operator,
+                             using="default", runs=ORACLE_REQUIRED_RUNS,
+                             report=None):
+    """
+    Run the reference-language reference on every spec case `runs` times
+    and record every execution (QP-G91: the body of `oracle_execute
+    --version`). Refuses (CertificationRefused) BEFORE any row when the
+    reference is missing, stale or not the one the certification measured,
+    or the reference language is not CERTIFIED on `runtime_identity` (T6).
+
+    Per case: a provider failure, a runner that raised, or possible
+    contention is CASE_UNAVAILABLE (an ERROR row, never negative evidence
+    about the reference, GR-121); a compile/runtime failure of the reference
+    is EXECUTION_FAILED (a FAILED row); disagreeing runs are
+    NONDETERMINISTIC; otherwise `runs` SUCCESS rows carrying the result
+    payload, reconciled against the spec's expected value through the
+    declared comparator (AGREEMENT / CONFLICT). Every row carries case_id,
+    question_version, runtime_identity and source class H.
+
+    Returns the recorded rows; `report`, if a list, receives one dict per
+    case.
+    """
+    spec, problem = question_versions.spec_for(version, using)
+    if spec is None:
+        raise CertificationRefused(problem or "not a canonical version")
+    language, reference, _state, problems = canonical_oracle_problems(
+        version, spec, runtime_identity, runner, using)
+    if problems:
+        raise CertificationRefused("; ".join(problems))
     harness = question_versions.version_artifact(version, "harness",
                                                  language, using)
-    rows = []
+    if harness is None:
+        raise CertificationRefused(f"version {version.pk} records no "
+                                   f"{language} harness")
+    planned = []
+    for case in spec.cases:
+        outcome, outputs, detail, status = _execute_case(
+            spec, case, harness, language, reference, runner, runs)
+        stdin = grading.stdin_for(spec, case)
+        if outcome == CASE_OK:
+            recon = (RECON_AGREEMENT
+                     if rejudge(spec, case, outputs[0]) == grading.ACCEPTED
+                     else RECON_CONFLICT)
+            rows = [_oracle_row(version, reference, language, case, stdin,
+                                outputs[0], status, runtime_identity,
+                                operator, recon) for _ in range(runs)]
+        else:
+            recon = None
+            rows = [_oracle_row(version, reference, language, case, stdin,
+                                outputs[0] if outputs else "", status,
+                                runtime_identity, operator, outcome)]
+        planned.append((case, outcome, recon, detail, rows))
+    recorded = []
     with transaction.atomic(using=using):
-        for case in spec.cases:
-            stdin = grading.stdin_for(spec, case)
-            verdict = runner(grading.build(harness, language,
-                                           reference.source_code),
-                             language, stdin)
-            result = grading.judge(spec, case, verdict)
-            output = result.payload if isinstance(result.payload, str) \
-                else ""
-            row = OracleExecution(
-                question_id=version.question_id, reference=reference,
-                reference_source_hash=reference.source_hash or "",
-                language=language,
-                case_digest=sha(json.dumps(case.to_json(), sort_keys=True)),
-                input_digest=sha(stdin), produced_output=output,
-                output_digest=sha(output),
-                # Legacy contract names only (GR-94); the wire contract is
-                # recorded in executor.
-                execution_contract_version="",
-                status=(OracleExecution.STATUS_SUCCESS
-                        if result.outcome == grading.ACCEPTED
-                        else OracleExecution.STATUS_FAILED),
-                executed_at=timezone.now(),
-                executor={"operator": operator.username,
-                          "runner": ("local-standin"
-                                     if is_standin(runtime_identity)
-                                     else "judge0"),
-                          "wire_contract": CANONICAL_WIRE_CONTRACT,
-                          "outcome": result.outcome},
-                runtime_identity=runtime_identity, question_version=version,
-                source_class=OracleExecution.SOURCE_HUMAN, case_id=case.id)
-            row.save(using=using)
-            rows.append(row)
-    return rows
+        for _case, _outcome, _recon, _detail, rows in planned:
+            for row in rows:
+                row.save(using=using)
+                recorded.append(row)
+    if isinstance(report, list):
+        report.extend({"case_id": case.id, "outcome": outcome,
+                       "reconciliation": recon, "detail": detail,
+                       "rows": [row.pk for row in rows]}
+                      for case, outcome, recon, detail, rows in planned)
+    return recorded
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# The canonical quality gate (QP-G91, S8): the SAME gate
+# (`hidden_test_quality.evaluate_suite`, GR-120 attribution included) on a
+# canonical spec, with its execution plan built from the canonical seam.
+# ═══════════════════════════════════════════════════════════════════════
+
+class CanonicalGateRefused(ValueError):
+    """The canonical campaign cannot be measured as given; nothing ran."""
+
+
+def canonical_gate_cases(spec):
+    """
+    The spec's cases in SPEC ORDER as the gate's case dicts: the wire input
+    the harness reads, the canonical expected value (shown and used for the
+    duplicate check only — kills are judged by `canonical_grading.judge`),
+    and the first category (all categories are passed separately).
+    """
+    return [{"stdin": grading.stdin_for(spec, case),
+             "expected_output": json.dumps(case.expected, sort_keys=True,
+                                           separators=(",", ":")),
+             "category": (str(case.categories[0]) if case.categories
+                          else "")}
+            for case in spec.cases]
+
+
+def canonical_quality_plan(spec, harness, cases):
+    """
+    The ONE canonical execution plan (the canonical counterpart of
+    `GradingService.quality_execution_plan`): a mutant is built into the
+    version's own harness by `canonical_grading.build`, fed the case's wire
+    input unchanged, and judged by `canonical_grading.judge` through the
+    spec's comparator — exactly as certification and the canonical Oracle
+    judge.
+    """
+    from groups import hidden_test_quality as quality
+
+    by_case = {id(case): spec_case for case, spec_case in zip(cases,
+                                                              spec.cases)}
+
+    def judge(case, verdict):
+        return grading.judge(spec, by_case[id(case)], verdict).outcome == \
+            grading.ACCEPTED
+
+    return quality.ExecutionPlan(
+        build_executable=lambda source, language: grading.build(
+            harness, language, source),
+        prepare_stdin=lambda stdin, language: stdin,
+        judge=judge)
+
+
+def evaluate_canonical_suite(spec, harness, language, mutants, runner,
+                             contract, *, substitutions=()):
+    """
+    Refuses (CanonicalGateRefused) before executing anything when a mutant
+    is in another language than the reference — the binding frames only the
+    reference language's harness — or the kind is one canonical grading
+    cannot judge yet (GR-138: a kind that never reaches ACCEPTED would turn
+    every mutant into a false kill).
+    """
+    from groups import hidden_test_quality as quality
+
+    if not isinstance(spec.kind, k.FunctionKind):
+        raise CanonicalGateRefused(
+            f"canonical grading does not judge {spec.kind.kind} problems "
+            f"yet (GR-138); a gate on it would count false kills")
+    foreign = sorted({m.language for m in mutants if m.language != language})
+    if foreign:
+        raise CanonicalGateRefused(
+            f"mutant language(s) {foreign} differ from the reference "
+            f"language {language}: the canonical binding frames only the "
+            f"reference language's harness")
+    cases = canonical_gate_cases(spec)
+    return quality.evaluate_suite(
+        cases, mutants, runner, contract,
+        plan=canonical_quality_plan(spec, harness, cases),
+        substitutions=substitutions,
+        case_categories=[c.categories for c in spec.cases])

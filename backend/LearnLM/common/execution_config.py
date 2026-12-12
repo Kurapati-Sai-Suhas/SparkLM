@@ -4,6 +4,7 @@ configuration (D-core Phase 0).
 
 ── Why this exists ─────────────────────────────────────────────────────────
 
+HISTORICAL (before D-core Phase 0; QP-G90 §13 misread this as current).
 Three places named the Judge0 host, with two different defaults:
 
     LearnLM/settings.py   JUDGE0_API_HOST default "judge0-extra-ce.p.rapidapi.com"
@@ -16,6 +17,14 @@ catalogues, so which runtime a language id named depended on which module
 asked. Nothing actually read the settings value — grading has always used
 `coding_views`' default — so `judge0-ce` is the effective production default
 and becomes the only one.
+
+TODAY (pinned by `test_execution_config` and `test_qpg91_judge0_runner`):
+`DEFAULT_JUDGE0_HOST` below is the single source; `settings.py` holds no
+Judge0 constant; `.env.example` says `judge0-ce.p.rapidapi.com`; the owner's
+local configuration and Render name the same host, and the RapidAPI account
+is subscribed to Judge0 CE only (owner diagnostic, 2026-12-11). The
+certification runner refuses any other RapidAPI host
+(`groups.judge0_certification.host_problems`).
 
 Everything that needs the host, the base URL, the key or the result mode reads
 it here, at call time. The settings constants are gone, so a second default

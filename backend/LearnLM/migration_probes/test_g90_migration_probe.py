@@ -30,6 +30,8 @@ from django.db.migrations.exceptions import IrreversibleError
 from django.db.migrations.loader import MigrationLoader
 from django.db.migrations.recorder import MigrationRecorder
 
+from migration_probes.conftest import PROBE_PREFIXES
+
 QPG87 = ("groups", "0055_quality_run_question_review")
 QPG88 = ("groups", "0056_qpg88_evidence_guards")
 DCORE = ("groups", "0058_dcore_audit_integrity_guards")
@@ -81,7 +83,7 @@ def tables_exist(*names):
 def test_this_is_the_probe_database():
     from django.conf import settings
     assert settings.DATABASES["default"]["TEST"]["NAME"].startswith(
-        "learnlm_g90_probe")
+        PROBE_PREFIXES)
 
 
 # ═════════════════════════════════════════════════════════════
@@ -125,7 +127,7 @@ def test_graph_one_leaf_no_conflict_and_parents():
 def test_fresh_database_has_no_drift_and_the_full_catalog():
     with connection.cursor() as cursor:
         cursor.execute("SELECT current_database()")
-        assert cursor.fetchone()[0].startswith("learnlm_g90_probe")
+        assert cursor.fetchone()[0].startswith(PROBE_PREFIXES)
     assert GUARD in applied()
     out = io.StringIO()
     try:

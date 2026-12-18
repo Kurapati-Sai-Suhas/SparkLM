@@ -642,6 +642,16 @@ class Rehearsal:
                       f"{tag}.educational_review"],
             expect=standin_expect)
 
+        # QP-G94 (GR-144): the canonical version becomes the question's
+        # current content through the one activation writer. Needs no
+        # execution evidence, so it is expected to succeed on either kind
+        # of rehearsal database.
+        self.step(f"{tag}.activation", lambda: self.call(
+            "activate_version", "--version", state["version"].pk,
+            "--reason", "QP-G94 rehearsal activation", "--operator",
+            p["approver"].username, "--local", "--apply", "--confirm"),
+            requires=[f"{tag}.canonical_version"])
+
         # D3 (QP-G91): stand-in evidence never writes trust.
         self.step(f"{tag}.promotion", lambda: self.call(
             "question_promote", "--version", state["version"].pk,
@@ -721,6 +731,7 @@ PLAN = [
     "local x5 -> oracle_execute --version -> quality_gate --version -> "
     "question_review + question_review_record --version -> "
     "educational_review_record -> question_approve --version -> "
+    "activate_version (QP-G94) -> "
     "question_promote --version (expected REFUSED: stand-in, D3) -> "
     "question_status PUBLISHED (expected REFUSED) -> question_trust_report",
 ]

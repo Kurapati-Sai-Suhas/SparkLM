@@ -3462,3 +3462,7 @@ class OperatorIdentityPolicy(models.Model):
             models.CheckConstraint(condition=models.Q(id=1),
                                    name="operator_identity_policy_singleton"),
         ]
+
+
+# QP-G94 (GR-148): the Judge0 execution ledger lives in its own module.
+from groups.judge0_ledger import Judge0LedgerEvent, Judge0LedgerRun  # noqa: E402,F401

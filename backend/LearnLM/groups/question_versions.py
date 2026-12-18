@@ -253,7 +253,8 @@ def snapshot_legacy(question, *, label, created_by=None, using="default"):
             parent=latest, digest=digest, manifest=manifest,
             origin=QuestionVersion.ORIGIN_LEGACY_SNAPSHOT,
             change_classes=classes, change_detail=detail,
-            created_by=created_by, created_by_label=label[:64])
+            created_by_id=getattr(created_by, "pk", None),
+            created_by_label=label[:64])
         QuestionVersionArtifact.objects.using(using).bulk_create([
             QuestionVersionArtifact(version=version, role=p.role,
                                     language=p.language, artifact_id=p.digest)
@@ -383,7 +384,8 @@ def record_canonical(question, spec, *, label, created_by=None,
             question=current, number=latest.number + 1, parent=latest,
             digest=digest, manifest=manifest,
             origin=QuestionVersion.ORIGIN_PIPELINE, change_classes=classes,
-            change_detail=detail, created_by=created_by,
+            change_detail=detail,
+            created_by_id=getattr(created_by, "pk", None),
             created_by_label=label[:64])
         QuestionVersionArtifact.objects.using(using).bulk_create([
             QuestionVersionArtifact(version=version, role=p.role,

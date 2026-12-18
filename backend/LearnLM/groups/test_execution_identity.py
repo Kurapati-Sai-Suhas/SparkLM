@@ -355,8 +355,9 @@ def test_a_submission_records_its_full_provenance(learner, graded_question,
         ei.question_content_digest(graded_question)
     assert row.harness_digest == ei.harness_digest(graded_question, "python")
     assert row.harness_generator_digest == ei.harness_generator_digest()
-    assert row.limits["cpu_time_limit"]["source"] == \
-        ei.LIMIT_PROVIDER_DEFAULT
+    # QP-G94 GR-145: grading sends the one explicit limit policy.
+    assert row.limits["cpu_time_limit"] == {"value": 5.0,
+                                            "source": ei.LIMIT_EXPLICIT}
     assert [c["outcome"] for c in row.case_results] == ["ACCEPTED",
                                                        "ACCEPTED"]
     assert [c["stdout_sha256"] for c in row.case_results] == [
@@ -399,6 +400,41 @@ def test_a_provenance_failure_does_not_fail_the_submission(
     assert _submit(learner, graded_question, monkeypatch).status_code == 200
     assert CodeSubmission.objects.get(
         user=learner).harness_generator_digest is None
+
+
+@pytest.mark.django_db
+def test_limits_invalid_after_the_post_do_not_fail_the_submission(
+        learner, graded_question, monkeypatch):
+    """QP-G94 review G-11: provenance reads the limits AFTER the paid
+    submissions were sent. If they became invalid in between, the learner's
+    submission is still recorded (limits not known), never an HTTP 500."""
+    from groups import execution_contract, services
+
+    for name in execution_config.ENVIRONMENT_VARIABLES + (
+            "JUDGE0_CPU_TIME_LIMIT", "JUDGE0_MEMORY_LIMIT"):
+        monkeypatch.delenv(name, raising=False)
+    graded = {"done": False}
+    real_stats = services.first_case_stats
+    real_limits = execution_contract.judge0_resource_limits
+
+    def stats(results):
+        graded["done"] = True            # every POST has been made
+        return real_stats(results)
+
+    def limits():
+        if graded["done"]:
+            raise execution_config.ExecutionConfigError(
+                "JUDGE0_CPU_TIME_LIMIT became invalid")
+        return real_limits()
+
+    monkeypatch.setattr(services, "first_case_stats", stats)
+    monkeypatch.setattr(execution_contract, "judge0_resource_limits", limits)
+
+    assert _submit(learner, graded_question, monkeypatch).status_code == 200
+    row = CodeSubmission.objects.get(user=learner)
+    assert graded["done"]
+    assert (row.limits or {}).get("cpu_time_limit", {}).get("source") != \
+        ei.LIMIT_EXPLICIT
 
 
 # ═════════════════════════════════════════════════════════════

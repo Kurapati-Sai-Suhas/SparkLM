@@ -87,7 +87,10 @@ CERTIFIABLE_RAPIDAPI_HOSTS = frozenset({execution_config.DEFAULT_JUDGE0_HOST})
 #: 2026-10-04 runtime-identity snapshot recorded as EXPLICIT (and the
 #: provider's defaults then): 5 s CPU, 256000 KB memory. Wall time and stack
 #: stay the provider's defaults and are recorded as such in the identity.
-CERTIFICATION_LIMITS = {"cpu_time_limit": 5.0, "memory_limit": 256000}
+#: QP-G94 (GR-145): these are now the DEFAULTS of the one effective limits
+#: policy, `common.execution_config.judge0_limits()`, which grading sends
+#: too; a runner sends whatever that returns (validated, fail closed).
+CERTIFICATION_LIMITS = execution_config.default_judge0_limits()
 
 #: `/config_info` field that bounds each limit; a limit above it would make
 #: Judge0 reject every submission.
@@ -309,7 +312,7 @@ class Judge0CertificationRunner:
 
     def __init__(self, language, *, max_submissions,
                  deadline_seconds=DEFAULT_DEADLINE_SECONDS, config=None,
-                 strict=True):
+                 strict=True, limits=None):
         lang = languages.get(language)
         if lang is None:
             raise Judge0RunRefused(f"unknown language {language!r}")
@@ -323,15 +326,37 @@ class Judge0CertificationRunner:
         self.deadline = grading_deadline.Deadline(
             _bounded_deadline(deadline_seconds))
         self.provider = Judge0Provider(self.config, sleep=_sleep, http=_http)
-        self.limits = dict(CERTIFICATION_LIMITS)
+        # GR-145: the ONE effective limits policy (grading sends the same).
+        try:
+            self.limits = dict(limits if limits is not None
+                               else execution_config.judge0_limits())
+        except execution_config.ExecutionConfigError as exc:
+            raise Judge0RunRefused(str(exc)) from None
         self.strict = strict
         #: One sanitized record per call: no token, no URL, no key.
         self.ledger = []
+        #: The DURABLE ledger (GR-148, `groups.judge0_ledger.Ledger`), when
+        #: attached: every POST is preceded by a committed INTENT and
+        #: followed by its committed outcome, and a resumed run replays it.
+        self.store = None
+        #: (source sha, stdin sha) -> the occurrence of its CURRENT
+        #: execution; it advances only when an execution completes, so a
+        #: retry of an unfinished one re-polls instead of re-POSTing, and a
+        #: deliberate repeat (the Oracle's second run) is a new execution.
+        self._occurrence = {}
         #: execution key -> the token of its UNFINISHED submission. A call
         #: for a key listed here is a retry: it re-polls, never re-POSTs.
         self._tokens = {}
+        self._attempts = {}
         self._unresolved = set()
         self._fatal = None
+        #: Executions answered from the ledger without any request.
+        self.replayed = 0
+
+    def attach(self, store):
+        """Bind the durable ledger session this run writes through."""
+        self.store = store
+        return self
 
     # ── state ────────────────────────────────────────────────────────
 
@@ -347,10 +372,18 @@ class Judge0CertificationRunner:
         return self._fatal is not None or bool(self._unresolved)
 
     def counts(self):
-        return {"submissions": self.provider.request_counts["submit"],
-                "polls": self.provider.request_counts["poll"],
-                "metadata": self.provider.request_counts["metadata"],
-                "budget": self.budget.limit}
+        counts = {"submissions": self.provider.request_counts["submit"],
+                  "polls": self.provider.request_counts["poll"],
+                  "metadata": self.provider.request_counts["metadata"],
+                  "budget": self.budget.limit}
+        if self.store is not None:
+            counts["replayed"] = self.replayed
+            counts["billed_in_run"] = self.store.possibly_billed()
+        return counts
+
+    @property
+    def fatal(self):
+        return self._fatal
 
     # ── metadata (GET only) ──────────────────────────────────────────
 
@@ -367,6 +400,12 @@ class Judge0CertificationRunner:
         this runner's language and limits. Raises Judge0RunRefused,
         sanitized, when the metadata is unusable.
         """
+        from groups import judge0_ledger
+
+        try:
+            judge0_ledger.assert_no_open_transaction()
+        except judge0_ledger.OpenTransaction as exc:
+            raise Judge0RunRefused(str(exc)) from None
         try:
             about = self.provider.about(self._metadata_timeout())
             config_info = self.provider.config_info(self._metadata_timeout())
@@ -391,14 +430,45 @@ class Judge0CertificationRunner:
         if self._fatal is not None:
             raise self._fatal
         stdin = stdin or ""
-        key = (_sha(source), _sha(stdin))
+        digests = (_sha(source), _sha(stdin))
+        key = digests + (self._occurrence.get(digests, 1),)
+        try:
+            # GR-146: never a provider call inside an open transaction.
+            from groups import judge0_ledger
+            judge0_ledger.assert_no_open_transaction()
+        except Exception as exc:                             # noqa: BLE001
+            return self._stop(key, None, str(exc), outcome="OPEN_TRANSACTION")
         # A pending token for this exact execution means this call is a
         # RETRY of it: poll that token. Otherwise it is a new execution —
         # including a deliberate repeat (the Oracle runs each case twice to
-        # detect nondeterminism, so a completed result is never replayed).
+        # detect nondeterminism, so a COMPLETED result is never replayed
+        # within a run; on RESUME the ledger replays exactly the executions
+        # the interrupted run completed, in the same order).
         token = self._tokens.get(key)
+        attempt = self._attempts.get(key, 1)
         verdict = None
+        if token is None and self.store is not None:
+            state = self.store.state(key)
+            attempt = state.attempt
+            if state.state == "DONE":
+                self.replayed += 1
+                return self._finish(key, None, state.verdict, attempt,
+                                    replay=True)
+            if state.state == "UNKNOWN":
+                return self._stop(key, None, (
+                    f"SAFE STOP: an earlier POST of this execution "
+                    f"(attempt {attempt}) may have been accepted and its "
+                    f"answer was lost; it is never resubmitted "
+                    f"automatically. Reconcile with `judge0_ledger "
+                    f"reconcile --run {self.store.run.run_id}`"),
+                    outcome="OUTCOME_UNKNOWN")
+            if state.state == "REPOLL":
+                token = state.token
+                self._tokens[key] = token
+        self._attempts[key] = attempt
         if token is None:
+            if self.store is not None:
+                self.budget.used = self.store.possibly_billed()
             if not self.budget.take():
                 return self._stop(key, None, (
                     f"submission budget exhausted ({self.budget.used} of "
@@ -409,26 +479,123 @@ class Judge0CertificationRunner:
                 return self._stop(key, None, (
                     f"run deadline reached ({left:.1f}s left) before a "
                     f"submission could start"))
-            token, verdict = self.provider.create_submission(
+            # The INTENT is COMMITTED before the POST is sent: a crash from
+            # here on leaves a record that money may have been spent.
+            if not self._journal("INTENT", key, attempt):
+                self.budget.used -= 1          # nothing was sent
+                return self._stop(key, None, self._fatal_reason,
+                                  outcome="LEDGER_FAILURE")
+            outcome, token, verdict = self.provider.submit(
                 source, self.language_id, stdin, limits=self.limits,
                 timeout=min(POST_TIMEOUT_SECONDS, left))
+            self._last_post = outcome
+            if outcome == "NOT_SUBMITTED":
+                self.budget.used -= 1          # definitely not created
+            if not self._journal(f"POST_{outcome}", key, attempt,
+                                 token=token or "",
+                                 category=(verdict or {}).get(
+                                     "judge0_category", "") or ""):
+                return self._stop(key, token, self._fatal_reason,
+                                  outcome="LEDGER_FAILURE")
             if token:
                 self._tokens[key] = token
         if verdict is None:
+            before = self.provider.request_counts["poll"]
             verdict = self.provider.poll_submission(
                 token, attempts=POLL_MAX_ATTEMPTS,
                 interval=POLL_INTERVAL_SECONDS, deadline=self.deadline,
                 request_timeout=POLL_REQUEST_TIMEOUT_SECONDS)
-        return self._finish(key, token, verdict)
+            if not self._journal(
+                    "POLLED", key, attempt, token=token,
+                    polls=self.provider.request_counts["poll"] - before,
+                    status_id=verdict.get("status_id"),
+                    category=verdict.get("judge0_category", "") or ""):
+                return self._stop(key, token, self._fatal_reason,
+                                  outcome="LEDGER_FAILURE")
+        return self._finish(key, token, verdict, attempt,
+                            replay=False,
+                            journal=not (token is None and verdict is not None
+                                         and self._last_post == "UNKNOWN"))
 
-    def _finish(self, key, token, verdict):
+    #: Provider categories after which a token's result may still be
+    #: fetched later (the submission exists, the poll did not finish).
+    REPOLL_CATEGORIES = frozenset({
+        "polling_deadline", "rate_limited", "quota", "authentication",
+        "not_subscribed", "provider_unavailable"})
+
+    def _result_class(self, token, verdict, status):
+        if status.attributable:
+            return "DONE"
+        if token and "error" in (verdict or {}) and \
+                (verdict.get("judge0_category") or "") in \
+                self.REPOLL_CATEGORIES:
+            return "REPOLL"
+        return "CLOSED"
+
+    def _journal(self, kind, key, attempt, **fields):
+        """Append one durable ledger event (no-op without a ledger). False,
+        and the run is fatally stopped, when the ledger cannot be written:
+        nothing further is sent to the provider."""
+        if self.store is None:
+            return True
+        from groups import judge0_ledger as jl
+
+        try:
+            self.store.append(kind, key=key, attempt=attempt, **fields)
+            return True
+        except jl.RunClosed as exc:
+            self._fatal_reason = (
+                f"ledger run {self.store.run.run_id} was closed "
+                f"({exc.kind}) while this process executed it: stopping "
+                f"before any further request (QP-G94 G-02). Nothing can be "
+                f"recorded for this run")
+            logger.error("judge0 certification %s: %s", self.language,
+                         self._fatal_reason)
+            return False
+        except Exception as exc:                             # noqa: BLE001
+            self._fatal_reason = (
+                f"the execution ledger could not be written "
+                f"({type(exc).__name__}) at {kind}: stopping before any "
+                f"further request (GR-148). The run is INCOMPLETE; resume "
+                f"it once the database is healthy")
+            logger.error("judge0 certification %s: %s", self.language,
+                         self._fatal_reason)
+            return False
+
+    _fatal_reason = ""
+
+    _last_post = ""
+
+    def _finish(self, key, token, verdict, attempt=1, replay=False,
+                journal=True):
         safe = _public(verdict)
         status = execution_status.classify_judge0(verdict)
         self._note(key, token, safe, status.outcome, status)
+        result_class = self._result_class(token, verdict, status)
+        # An UNKNOWN POST gets no RESULT: its POST_UNKNOWN event already
+        # says what is known, and only an operator may close it.
+        if not replay and journal and not self._journal(
+                "RESULT", key, attempt, token=token or "",
+                result_class=result_class, outcome=status.outcome,
+                status_id=safe.get("status_id"),
+                category=status.category or "",
+                verdict=safe if result_class == "DONE" else {},
+                detail={"detail": judge0_diagnostics.sanitize(
+                    status.detail or "")}):
+            # The result was paid for and is not persisted: stop. A resume
+            # re-polls its token (never a new POST).
+            return self._stop(key, token, self._fatal_reason,
+                              outcome="LEDGER_FAILURE")
         if status.attributable:
             self._unresolved.discard(key)
             self._tokens.pop(key, None)
+            self._attempts.pop(key, None)
+            self._occurrence[key[:2]] = key[2] + 1
             return dict(safe)
+        if result_class == "CLOSED":
+            # This attempt is spent; a later attempt is a new POST.
+            self._tokens.pop(key, None)
+            self._attempts[key] = attempt + 1
         reason = (f"provider failure ({status.outcome}"
                   + (f", {status.category}" if status.category else "")
                   + f"): {judge0_diagnostics.sanitize(status.detail)}")
@@ -445,17 +612,31 @@ class Judge0CertificationRunner:
             self._unresolved.add(key)
         else:
             self._fatal = interruption
+            self._journal_stop(key, status.outcome, reason)
         if self.strict:
             raise interruption
         return safe
 
-    def _stop(self, key, token, reason):
-        self._fatal = Judge0RunInterrupted(reason, outcome="RUN_LIMIT")
+    def _journal_stop(self, key, outcome, reason):
+        if self.store is None:
+            return
+        try:
+            self.store.append("STOPPED", outcome=outcome[:40],
+                              detail={"reason": judge0_diagnostics.sanitize(
+                                  reason),
+                                  "source_sha256": key[0][:16]})
+        except Exception:                                    # noqa: BLE001
+            pass        # the run is already stopped; the INTENTs stand
+
+    def _stop(self, key, token, reason, outcome="RUN_LIMIT"):
+        self._fatal = Judge0RunInterrupted(reason, outcome=outcome)
+        if outcome != "LEDGER_FAILURE":
+            self._journal_stop(key, outcome, reason)
         self.ledger.append({"seq": len(self.ledger) + 1,
                             "language": self.language,
                             "source_sha256": key[0][:16],
                             "stdin_sha256": key[1][:16], "token_sha256": "",
-                            "outcome": "RUN_LIMIT", "status_id": None,
+                            "outcome": outcome, "status_id": None,
                             "category": "", "detail": reason})
         logger.warning("judge0 certification %s: %s", self.language, reason)
         if self.strict:
@@ -610,3 +791,124 @@ def judge0_pairing_problems(runner, runtime_identity):
             problems.append(f"runtime identity limit {name} is "
                             f"{entry or None!r}, the runner sends {value!r}")
     return problems
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# QP-G94: re-observation (GR-147) and the durable ledger (GR-148)
+# ═══════════════════════════════════════════════════════════════════════
+
+#: The identity fields an operator needs to see when the runtime drifted.
+_IDENTITY_FIELDS = ("provider", "provider_host", "provider_version",
+                    "language_key", "language_id", "runtime_name",
+                    "compile_cmd", "run_cmd", "compiler_options", "limits",
+                    "config_digest", "image_digest")
+
+
+def identity_differences(spec, runtime_identity):
+    """[field names] on which the observed `spec` and a recorded identity
+    differ (values are not printed: they may be long, and `limits` and the
+    config digest are compared whole)."""
+    return [name for name in _IDENTITY_FIELDS
+            if getattr(spec, name, None) !=
+            getattr(runtime_identity, name, None)]
+
+
+def unsaved_identity(spec, using="default"):
+    """A RuntimeIdentity INSTANCE for `spec`, not saved: the Judge0 command
+    checks pairing before execution and records the row only with the
+    evidence (GR-146: an interrupted run writes no identity). Read on the
+    database the command writes to (review G-06): a row of ANOTHER database
+    would lend its primary key to a reuse lookup here."""
+    from groups.models import RuntimeIdentity
+
+    existing = RuntimeIdentity.objects.using(using).filter(
+        identity_digest=spec.digest()).first()
+    if existing is not None:
+        return existing
+    return RuntimeIdentity(
+        identity_digest=spec.digest(),
+        schema_version=execution_identity.IDENTITY_SCHEMA_VERSION,
+        provider=spec.provider, provider_host=spec.provider_host,
+        provider_version=spec.provider_version,
+        language_key=spec.language_key, language_id=spec.language_id,
+        runtime_name=spec.runtime_name,
+        expected_runtime=spec.expected_runtime,
+        policy_match=spec.policy_match, compile_cmd=spec.compile_cmd,
+        run_cmd=spec.run_cmd, compiler_options=spec.compiler_options,
+        limits=spec.limits, config_digest=spec.config_digest,
+        image_digest=spec.image_digest, assurance=spec.assurance)
+
+
+def reobserve(runner, runtime_identity):
+    """
+    GR-147 (review E-04): re-read `/about`, `/config_info` and
+    `/languages/{id}` through the runner's provider IMMEDIATELY before a
+    Judge0-backed Oracle or quality-gate run, and compare the live runtime
+    with the configured policy AND with the identity the certification is
+    bound to. Returns the observed IdentitySpec; raises Judge0RunRefused —
+    before any submission — on an outage or unusable metadata (the provider
+    is UNAVAILABLE), a runtime that no longer matches policy, limits the
+    provider no longer accepts, or ANY difference from the paired identity
+    (drift, a different provider/host/id, changed limits or configuration).
+    """
+    if runtime_identity is None:
+        raise Judge0RunRefused("no certified runtime identity to compare "
+                               "the live runtime with")
+    spec, config_info = runner.observe()
+    problems = identity_problems(spec, config_info, runner)
+    if spec.digest() != runtime_identity.identity_digest:
+        changed = identity_differences(spec, runtime_identity)
+        problems.append(
+            f"runtime drift: the provider's live identity "
+            f"{spec.digest()[:16]} differs from the certified runtime "
+            f"{runtime_identity.pk} ({runtime_identity.identity_digest[:16]})"
+            f" in {changed or ['the identity digest']}. Evidence would be "
+            f"recorded against a runtime it did not execute on; re-certify "
+            f"on the live runtime (a runtime change is a deliberate "
+            f"certification event)")
+    if problems:
+        raise Judge0RunRefused("refusing before any submission: "
+                               + "; ".join(problems))
+    return spec
+
+
+def attach_ledger(runner, *, purpose, version, observed, runtime_identity,
+                  planned, plan, operator, using="default", resume=None):
+    """
+    Open (or resume) the durable ledger run for `runner` and attach it.
+    Committed before any submission. Raises Judge0RunRefused, with nothing
+    sent, when the ledger refuses: an unfinished run of the same purpose,
+    version and language holds a spend; or a resume names a run of another
+    purpose/version/language/budget/plan, a run whose observed runtime
+    differs from the live one, a closed run, or one with UNKNOWN POSTs.
+    """
+    from groups import judge0_ledger as jl
+
+    try:
+        if resume:
+            store = jl.Ledger.resume(
+                resume, purpose=purpose, version=version,
+                language=runner.language, observed_digest=observed.digest(),
+                max_submissions=runner.budget.limit, plan=plan, using=using)
+        else:
+            store = jl.Ledger.open(
+                purpose=purpose, version=version, language=runner.language,
+                provider=observed.provider,
+                provider_host=observed.provider_host,
+                language_id=observed.language_id,
+                observed_digest=observed.digest(),
+                observation=jl.observation_summary(observed),
+                runtime_identity=runtime_identity, limits=dict(runner.limits),
+                max_submissions=runner.budget.limit,
+                planned_submissions=planned, plan=plan, operator=operator,
+                using=using)
+        store.acquire()
+    except jl.LedgerError as exc:
+        raise Judge0RunRefused(str(exc)) from None
+    try:
+        runner.attach(store)
+        runner.budget.used = store.possibly_billed()
+    except BaseException:
+        store.release()            # never leave the run's lock behind
+        raise
+    return store

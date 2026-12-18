@@ -33,10 +33,28 @@ the Judge0 environment variables directly.
 
 ── What is deliberately NOT configured here ────────────────────────────────
 
-Language ids (`common.languages`) and resource limits
-(`groups.execution_contract.judge0_resource_limits`) keep their own homes: a
-language id is part of a language's identity, and limits are a grading policy.
-This module answers only "which provider, and how do we talk to it".
+Language ids (`common.languages`) keep their own home: a language id is part
+of a language's identity.
+
+── Execution limits: ONE source (QP-G94, GR-145) ──────────────────────────
+
+Until QP-G94 certification sent CPU 5.0 s / memory 256000 KB on every
+submission while learner grading sent `JUDGE0_CPU_TIME_LIMIT` /
+`JUDGE0_MEMORY_LIMIT` only when an operator set them. The two therefore
+recorded DIFFERENT runtime identities, and a routine `runtime_identity
+--record` could switch the configured runtime away from the certified one
+and withdraw eligibility (review E-10). `judge0_limits()` below is now the
+only reader of those two variables and the only definition of the limits
+every Judge0 submission carries — grading, the Oracle, the quality gate and
+certification alike (`groups.execution_contract.judge0_resource_limits`
+delegates here). Unset, each defaults to the value the 2026-10-04 identity
+snapshot recorded as the provider's own default (5.0 s, 256000 KB), so the
+explicit values change nothing the provider did not already apply. An
+invalid value fails CLOSED with a message naming the variable and the fix;
+it is never silently replaced by the default.
+
+This module answers "which provider, how do we talk to it, and under which
+limits".
 
 Plain data — no Django import — for the same reason `common.languages` has
 none: the runner, the oracle command and the settings module all import it.
@@ -80,7 +98,27 @@ ENVIRONMENT_VARIABLES = (
     "JUDGE0_API_HOST", "JUDGE0_URL", "JUDGE0_API_KEY",
     "JUDGE0_RESULT_MODE", "JUDGE0_POLL_ATTEMPTS",
     "JUDGE0_POLL_INTERVAL_SECONDS",
+    "JUDGE0_CPU_TIME_LIMIT", "JUDGE0_MEMORY_LIMIT",
 )
+
+#: The effective execution limits when nothing is configured (GR-145): the
+#: values the 2026-10-04 runtime-identity snapshot recorded as the RapidAPI
+#: CE deployment's own defaults, and the values every certification so far
+#: was bound to.
+DEFAULT_CPU_TIME_LIMIT = 5.0
+DEFAULT_MEMORY_LIMIT = 256000
+
+#: Sanity bounds. Judge0 CE's documented maxima are 15 s CPU and 512000 KB
+#: (`max_cpu_time_limit`, `max_memory_limit`); its minimum memory limit is
+#: 2048 KB. A value outside is a typo, and a submission carrying it would be
+#: rejected by the provider (a 503 for every learner), so it is refused here,
+#: before any request.
+CPU_TIME_LIMIT_BOUNDS = (0.1, 15.0)
+MEMORY_LIMIT_BOUNDS = (2048, 512000)
+
+#: Judge0 payload field -> the environment variable that overrides it.
+LIMIT_VARIABLES = (("cpu_time_limit", "JUDGE0_CPU_TIME_LIMIT"),
+                   ("memory_limit", "JUDGE0_MEMORY_LIMIT"))
 
 
 class ExecutionConfigError(ValueError):
@@ -157,6 +195,67 @@ def _positive_float(raw, name, default):
     if value <= 0:
         raise ExecutionConfigError(f"{name} must be positive, got {value}")
     return value
+
+
+def _limit_fix(name, default):
+    return (f"Set {name} to a value within the bounds, or unset it to use "
+            f"the default {default!r} (the value certification is bound "
+            f"to); a changed value is a new runtime identity and needs "
+            f"re-certification.")
+
+
+def default_judge0_limits():
+    """The limits with nothing configured (a fresh dict)."""
+    return {"cpu_time_limit": DEFAULT_CPU_TIME_LIMIT,
+            "memory_limit": DEFAULT_MEMORY_LIMIT}
+
+
+def judge0_limits(environ=None):
+    """
+    The EFFECTIVE execution limits every Judge0 submission carries
+    (QP-G94, GR-145): `{"cpu_time_limit": float, "memory_limit": int}`.
+
+    Read at call time from `environ` (default `os.environ`). Each variable
+    unset or empty takes its default; a value that is not a finite number
+    in bounds (CPU seconds), or not a whole number of KB in bounds (memory),
+    raises `ExecutionConfigError` naming the variable and the fix. Never a
+    silent fall-back: a misconfiguration must stop execution before any
+    request, not run under limits nobody chose.
+    """
+    env = os.environ if environ is None else environ
+    limits = default_judge0_limits()
+    cpu_raw = (env.get("JUDGE0_CPU_TIME_LIMIT") or "").strip()
+    if cpu_raw:
+        low, high = CPU_TIME_LIMIT_BOUNDS
+        try:
+            cpu = float(cpu_raw)
+        except ValueError:
+            raise ExecutionConfigError(
+                f"JUDGE0_CPU_TIME_LIMIT must be a number of seconds, got "
+                f"{cpu_raw!r}. "
+                + _limit_fix("JUDGE0_CPU_TIME_LIMIT", DEFAULT_CPU_TIME_LIMIT))
+        if not math.isfinite(cpu) or not low <= cpu <= high:
+            raise ExecutionConfigError(
+                f"JUDGE0_CPU_TIME_LIMIT must be within [{low:g}, {high:g}] "
+                f"seconds, got {cpu_raw!r}. "
+                + _limit_fix("JUDGE0_CPU_TIME_LIMIT", DEFAULT_CPU_TIME_LIMIT))
+        limits["cpu_time_limit"] = cpu
+    memory_raw = (env.get("JUDGE0_MEMORY_LIMIT") or "").strip()
+    if memory_raw:
+        low, high = MEMORY_LIMIT_BOUNDS
+        if not (memory_raw.isascii() and memory_raw.isdigit()):
+            raise ExecutionConfigError(
+                f"JUDGE0_MEMORY_LIMIT must be a whole number of KB, got "
+                f"{memory_raw!r}. "
+                + _limit_fix("JUDGE0_MEMORY_LIMIT", DEFAULT_MEMORY_LIMIT))
+        memory = int(memory_raw)
+        if not low <= memory <= high:
+            raise ExecutionConfigError(
+                f"JUDGE0_MEMORY_LIMIT must be within [{low}, {high}] KB, "
+                f"got {memory_raw!r}. "
+                + _limit_fix("JUDGE0_MEMORY_LIMIT", DEFAULT_MEMORY_LIMIT))
+        limits["memory_limit"] = memory
+    return limits
 
 
 def judge0_config(environ=None):

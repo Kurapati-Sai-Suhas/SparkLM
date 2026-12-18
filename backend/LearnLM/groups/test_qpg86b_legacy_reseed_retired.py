@@ -1731,23 +1731,19 @@ def test_a_blocked_oracle_run_executes_nothing_and_still_exits_0(
 @pytest.mark.django_db
 def test_oracle_execute_needs_at_least_one_judge0_limit(topic, staff,
                                                         monkeypatch):
-    """`--execute` refuses only when NEITHER limit is set; either one is
-    enough (`if record and not limits`), although its message asks for
-    both."""
+    """QP-G94 GR-145: limits default to the one certified policy (5.0 /
+    256000), so `--execute` runs with neither variable set; a MISCONFIGURED
+    limit is refused before any request."""
     _no_judge0(monkeypatch)
     question = make(topic, "origin_unknown", content=REAL_STATEMENT)
     argv = ["--question", str(question.pk), "--execute", "--operator",
             staff.username]
     for name in ("JUDGE0_CPU_TIME_LIMIT", "JUDGE0_MEMORY_LIMIT"):
         monkeypatch.delenv(name, raising=False)
-    with pytest.raises(CommandError, match="no Judge0 CPU/memory limits"):
+    call_command("oracle_execute", *argv, stdout=StringIO())
+    monkeypatch.setenv("JUDGE0_CPU_TIME_LIMIT", "abc")
+    with pytest.raises(CommandError, match="JUDGE0_CPU_TIME_LIMIT"):
         call_command("oracle_execute", *argv, stdout=StringIO())
-
-    for name, value in (("JUDGE0_CPU_TIME_LIMIT", "2"),
-                        ("JUDGE0_MEMORY_LIMIT", "128000")):
-        with monkeypatch.context() as only:
-            only.setenv(name, value)
-            call_command("oracle_execute", *argv, stdout=StringIO())
 
 
 @pytest.mark.django_db

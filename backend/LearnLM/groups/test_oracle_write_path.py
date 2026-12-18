@@ -314,10 +314,24 @@ def test_every_oracle_gate_probes_the_execution_table():
              and isinstance(node.func, ast.Attribute)
              and node.func.attr == "gate_write_privilege"]
     assert calls
+    canonical = 0
     for call in calls:
         required = next(k.value for k in call.keywords if k.arg == "required")
+        if isinstance(required, ast.Subscript):
+            # QP-G94 D-F2 (P2): the canonical branch ALSO probes its complete
+            # grant list. It is an addition: that list must itself include
+            # the execution-table probe, and it must be THIS command's list.
+            assert isinstance(required.value, ast.Attribute)
+            assert required.value.attr == "CANONICAL_COMMAND_PROBES"
+            assert isinstance(required.slice, ast.Constant)
+            assert required.slice.value == "oracle_execute", ast.dump(required)
+            canonical += 1
+            continue
         assert isinstance(required, ast.Attribute)
         assert required.attr == "ORACLE_EXECUTE_PROBE", ast.dump(required)
+    assert canonical == 1
+    assert set(ops.ORACLE_EXECUTE_PROBE) <= set(
+        ops.CANONICAL_COMMAND_PROBES["oracle_execute"])
 
 
 @pytest.mark.django_db

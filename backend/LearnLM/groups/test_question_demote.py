@@ -457,6 +457,10 @@ def test_the_action_trail_stays_append_only():
     for entry in ops.ACTION_RECORDING_FORBIDDEN:
         if entry in ops.OPERATOR_IDENTITY_FORBIDDEN:   # GR-106, every role
             continue
+        if entry in ops.CANONICAL_EVIDENCE_DENY:       # QP-G94, every role
+            continue
+        if entry in ops.JUDGE0_LEDGER_IMMUTABLE:       # QP-G94 G-08, every role
+            continue
         assert entry[0] == "groups_remediationaction"
         assert entry[2] in ("UPDATE", "DELETE", "TRUNCATE")
 

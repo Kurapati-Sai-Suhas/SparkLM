@@ -12,8 +12,10 @@ The insert takes advisory lock (47033, version) through the 0065 trigger,
 so it serialises with publication and promotion.
 
 Refuses: a REVISE/REJECT without notes; a rubric that does not answer every
-key with true/false; a reviewer who approved this version; production (no
-educational-review role exists yet, runbook section 3).
+key with true/false; a reviewer who approved this version; an ACCEPT by a
+reviewer who recorded a technical review of this content (GR-153: three
+distinct people; an objection is never refused on that ground); production
+(no educational-review role exists yet, runbook section 3).
 """
 
 import json
@@ -92,7 +94,28 @@ class Command(BaseCommand):
                 f"refusing: user {reviewer.username} approved version "
                 f"{version.pk}; the educational reviewer must be another "
                 f"account")
+        if decision == EducationalReview.DECISION_ACCEPT:
+            separation = authoring_evidence.\
+                educational_review_separation_problems(version.pk,
+                                                       reviewer.pk,
+                                                       using=alias)
+            if separation:
+                raise CommandError("refusing:\n  • "
+                                   + "\n  • ".join(separation))
         with transaction.atomic(using=alias):
+            if decision == EducationalReview.DECISION_ACCEPT:
+                # GR-153 under the lock every EducationalReview insert takes
+                # (0065) and `question_review_record` takes for an ACCEPT:
+                # a concurrent technical review by this same person is seen
+                # here, or waits and then sees this row.
+                authoring_evidence.lock_version_for_educational_review(
+                    version.pk, using=alias)
+                late = authoring_evidence.\
+                    educational_review_separation_problems(
+                        version.pk, reviewer.pk, using=alias)
+                if late:
+                    raise CommandError("refusing:\n  • "
+                                       + "\n  • ".join(late))
             review = EducationalReview(version=version,
                                        reviewer_id=reviewer.pk,
                                        decision=decision, rubric=rubric,

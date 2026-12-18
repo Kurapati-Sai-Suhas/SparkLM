@@ -611,7 +611,7 @@ def live_version(question, *, using):
 
 
 def educational_problems(version_id, *, using, require_accept=False,
-                         approver_id=None):
+                         approver_id=None, technical_reviewer_id=None):
     """
     GR-115: an EducationalReview REJECT or REVISE of THIS exact version —
     or of any version of the question with byte-identical content (review
@@ -620,6 +620,13 @@ def educational_problems(version_id, *, using, require_accept=False,
     D4, for canonical PIPELINE versions) additionally demands an ACCEPT of
     this exact version whose rubric affirms every key. Separate from
     QuestionReview: neither substitutes for the other.
+
+    Three distinct people (GR-153, owner policy QP-G94): the approver
+    (`approver_id`) and the technical reviewer the approval rests on
+    (`technical_reviewer_id`) may not have recorded ANY educational review
+    of this content; with `review_problems`' reviewer != approver rule, the
+    technical reviewer, the educational reviewer and the approver are
+    three different accounts. Refused, never weakened.
     """
     from groups.models import EducationalReview
 
@@ -653,6 +660,17 @@ def educational_problems(version_id, *, using, require_accept=False,
                 version_id__in=same_content_version_ids(version_id,
                                                         using=using),
                 reviewer_id=approver_id).order_by("pk"))
+    if technical_reviewer_id is not None:
+        problems.extend(
+            f"user {technical_reviewer_id} recorded the technical review "
+            f"this rests on AND educational review {review.pk} of version "
+            f"{review.version_id}; the technical reviewer, the educational "
+            f"reviewer and the approver must be three different people "
+            f"(GR-153)"
+            for review in EducationalReview.objects.using(using).filter(
+                version_id__in=same_content_version_ids(version_id,
+                                                        using=using),
+                reviewer_id=technical_reviewer_id).order_by("pk"))
     if require_accept and not problems:
         complete = [review for review in reviews
                     if review.decision == EducationalReview.DECISION_ACCEPT
@@ -767,8 +785,78 @@ def approval_version_problems(approval, question, *, using):
             + f". Re-review and re-approve on {target}.")
     problems.extend(educational_problems(
         version.pk, using=using, require_accept=_is_canonical(version),
-        approver_id=approval.approved_by_id))
+        approver_id=approval.approved_by_id,
+        technical_reviewer_id=approval_technical_reviewer_id(approval,
+                                                            using=using)))
     return problems
+
+
+def approval_technical_reviewer_id(approval, *, using):
+    """The account whose technical review `approval` rests on: the
+    recorded review's reviewer (the approval's `reviewed_by` copies it at
+    approval time), or None for a pre-QP-G87 approval with neither."""
+    if approval.review_id is not None:
+        reviewer = (QuestionReview.objects.using(using)
+                    .filter(pk=approval.review_id)
+                    .values_list("reviewer_id", flat=True).first())
+        if reviewer is not None:
+            return reviewer
+    return approval.reviewed_by_id
+
+
+# ═════════════════════════════════════════════════════════════
+# GR-153 (QP-G94): three distinct people, checked when a judgement is
+# RECORDED. Promotion and publication re-check through
+# `approval_version_problems` -> `educational_problems`.
+# ═════════════════════════════════════════════════════════════
+
+def technical_review_separation_problems(version_id, reviewer_id, *, using):
+    """
+    Why `reviewer_id` may not record a technical ACCEPT of this content
+    (any version with the same content digest): they recorded an
+    educational review of it, or approved it. An objection (REJECT) is
+    never refused on these grounds: refusing it could only weaken.
+    """
+    from groups.models import EducationalReview, QuestionApproval
+
+    if version_id is None:
+        return []
+    same = same_content_version_ids(version_id, using=using)
+    problems = [
+        f"user {reviewer_id} recorded educational review {review.pk} of "
+        f"version {review.version_id}; the technical reviewer must be a "
+        f"different person from the educational reviewer (GR-153: three "
+        f"distinct people)"
+        for review in EducationalReview.objects.using(using).filter(
+            version_id__in=same, reviewer_id=reviewer_id).order_by("pk")]
+    problems += [
+        f"user {reviewer_id} approved this content (approval "
+        f"{approval.pk}); the technical reviewer must be a different person "
+        f"from the approver (GR-153: three distinct people)"
+        for approval in QuestionApproval.objects.using(using).filter(
+            question_version_id__in=same,
+            approved_by_id=reviewer_id).order_by("pk")]
+    return problems
+
+
+def educational_review_separation_problems(version_id, reviewer_id, *,
+                                           using):
+    """
+    Why `reviewer_id` may not record an educational ACCEPT of this content:
+    they recorded a technical review (QuestionReview) bound to it. (The
+    approver is refused for every decision already, QP-G90 D-03.)
+    """
+    if version_id is None:
+        return []
+    same = same_content_version_ids(version_id, using=using)
+    return [
+        f"user {reviewer_id} recorded technical review {review.pk} "
+        f"({review.decision}) of version {review.question_version_id}; the "
+        f"educational reviewer must be a different person from the "
+        f"technical reviewer (GR-153: three distinct people)"
+        for review in QuestionReview.objects.using(using).filter(
+            question_version_id__in=same,
+            reviewer_id=reviewer_id).order_by("pk")]
 
 
 # ═════════════════════════════════════════════════════════════
@@ -1145,27 +1233,180 @@ def canonical_activation_problems(version_id, *, using):
     question, and without an activation serving still serves the question's
     LEGACY columns, which no canonical evidence ever measured; promoting
     then would make unmeasured legacy content count for the adaptive model.
-    No activation writer exists yet, so canonical promotion is refused until
-    one is built and authorized.
+    The one writer of activations is `activate_version` (QP-G94, GR-144).
     """
-    from groups.models import QuestionVersion, VersionActivation
+    from groups.models import QuestionVersion
 
     if version_id is None:
         return ["the evidence names no canonical version"]
     question_id = (QuestionVersion.objects.using(using)
                    .filter(pk=version_id)
                    .values_list("question_id", flat=True).first())
-    latest = (VersionActivation.objects.using(using)
-              .filter(question_id=question_id)
-              .order_by("-created_at", "-pk").first())
+    latest = latest_activation(question_id, using=using)
     if latest is None or latest.version_id != version_id:
         return [f"canonical version {version_id} is not ACTIVATED as its "
                 f"question's current content (latest activation: "
                 f"{getattr(latest, 'version_id', None) or 'none'}); until "
                 f"it is, learners are served the question's legacy content, "
                 f"which this evidence never measured, so it cannot make the "
-                f"question trusted, published or eligible (review E-01)"]
+                f"question trusted, published or eligible (review E-01). "
+                f"Activate it with `activate_version --version {version_id}`."]
     return []
+
+
+# ═════════════════════════════════════════════════════════════
+# QP-G94 (GR-144): what `activate_version` checks, read-only
+# ═════════════════════════════════════════════════════════════
+
+def latest_activation(question_id, *, using):
+    """The question's latest VersionActivation (the one in force), or None.
+    The same ordering serving and trust derivation use."""
+    from groups.models import VersionActivation
+
+    if question_id is None:
+        return None
+    return (VersionActivation.objects.using(using)
+            .filter(question_id=question_id)
+            .order_by("-created_at", "-pk").first())
+
+
+def activation_content_problems(version, *, using):
+    """
+    Every reason `version` is not, right now, its question's CURRENT and
+    COMPLETE canonical content — [] means it may be activated. Read-only;
+    `activate_version` runs it before its lock and again under it.
+
+    Recomputed, never trusted from the row:
+
+      * canonical: a PIPELINE version whose linked ProblemSpec parses and
+        validates (a legacy snapshot is never activated by this writer);
+      * intact: the stored manifest hashes to the stored digest, and the
+        artifact links are EXACTLY the manifest's entries, each artifact
+        present and hashing to its digest (nothing missing, nothing extra);
+      * reproducible: the manifest rebuilt NOW from the recorded spec (the
+        starter and harness per language, the generator digests, the graded
+        spec digest) hashes to the stored digest — a version recorded under
+        another binding generator is not what learners would be graded
+        against, so it is refused rather than activated;
+      * current: no NEWER canonical version of the question exists (a
+        superseded version is stale; activate the newest one).
+    """
+    from groups import question_versions
+    from groups.models import Artifact, QuestionVersion, QuestionVersionArtifact
+
+    if version is None:
+        return ["no such version"]
+    if version.origin != QuestionVersion.ORIGIN_PIPELINE:
+        return [f"version {version.pk} is a {version.origin} version, not a "
+                f"canonical (PIPELINE) one; activate_version activates "
+                f"canonical content only"]
+    spec, problem = question_versions.spec_for(version, using)
+    if spec is None:
+        return [f"INCOMPLETE VERSION: version {version.pk} has no usable "
+                f"canonical spec: {problem or 'no problem_spec artifact is linked'}"]
+
+    problems = []
+    manifest = version.manifest if isinstance(version.manifest, dict) else {}
+    stored = question_versions.manifest_digest(manifest)
+    if stored != version.digest:
+        problems.append(
+            f"DIGEST MISMATCH: version {version.pk}'s manifest hashes to "
+            f"{stored}, not its recorded digest {version.digest}")
+
+    entries = manifest.get("artifacts")
+    entries = entries if isinstance(entries, list) else []
+    declared = {(str(e.get("role")), str(e.get("language") or ""),
+                 str(e.get("digest"))) for e in entries if isinstance(e, dict)}
+    linked = set(QuestionVersionArtifact.objects.using(using)
+                 .filter(version_id=version.pk)
+                 .values_list("role", "language", "artifact_id"))
+    missing = sorted(declared - linked)
+    extra = sorted(linked - declared)
+    if missing:
+        problems.append(
+            f"INCOMPLETE VERSION: version {version.pk} declares "
+            f"{len(missing)} artifact(s) it does not link: "
+            f"{[(r, l) for r, l, _d in missing][:5]}")
+    if extra:
+        problems.append(
+            f"INCOMPLETE VERSION: version {version.pk} links {len(extra)} "
+            f"artifact(s) its manifest does not declare: "
+            f"{[(r, l) for r, l, _d in extra][:5]}")
+    digests = {d for _r, _l, d in declared}
+    contents = dict(Artifact.objects.using(using).filter(digest__in=digests)
+                    .values_list("digest", "content"))
+    absent = sorted(digests - set(contents))
+    if absent:
+        problems.append(f"INCOMPLETE VERSION: {len(absent)} artifact(s) of "
+                        f"version {version.pk} are missing")
+    corrupt = sorted(d for d, text in contents.items()
+                     if question_versions.sha256_text(text or "") != d)
+    if corrupt:
+        problems.append(f"DIGEST MISMATCH: {len(corrupt)} artifact(s) of "
+                        f"version {version.pk} no longer hash to their digest")
+
+    try:
+        parts, _unsupported = question_versions.canonical_parts(spec)
+        rebuilt = question_versions.canonical_manifest(
+            spec, parts,
+            reference_language=manifest.get("reference_language") or "python")
+        rebuilt_digest = question_versions.manifest_digest(rebuilt)
+    except Exception as exc:                                 # noqa: BLE001
+        rebuilt_digest = f"UNBUILDABLE:{type(exc).__name__}"
+    if rebuilt_digest != version.digest:
+        problems.append(
+            f"DIGEST MISMATCH: version {version.pk} rebuilt from its spec now "
+            f"is {rebuilt_digest}, not its recorded {version.digest}: the "
+            f"bindings (starter/harness generator) changed since it was "
+            f"recorded. Record a new version (version_record_canonical) and "
+            f"activate that.")
+
+    newer = (QuestionVersion.objects.using(using)
+             .filter(question_id=version.question_id,
+                     origin=QuestionVersion.ORIGIN_PIPELINE,
+                     number__gt=version.number)
+             .order_by("-number").first())
+    if newer is not None:
+        problems.append(
+            f"STALE VERSION: version {version.number} (id {version.pk}) is "
+            f"superseded by canonical version {newer.number} (id "
+            f"{newer.pk}); only the newest canonical version is activated")
+    return problems
+
+
+#: `activation_decision` outcomes.
+ACTIVATE = "ACTIVATE"
+ALREADY_ACTIVE = "ALREADY_ACTIVE"
+
+
+def activation_decision(version, *, using):
+    """
+    (decision, latest, problems) — the idempotency policy (GR-144):
+
+      * the latest activation already names `version`  -> ALREADY_ACTIVE
+        (a no-op: no second row);
+      * no activation, or one naming legacy content (NULL) or an OLDER
+        version                                         -> ACTIVATE
+        (first activation / supersession);
+      * the latest activation names a NEWER version     -> refused: an
+        older version is never re-activated over a newer one.
+    """
+    from groups.models import QuestionVersion
+
+    latest = latest_activation(version.question_id, using=using)
+    if latest is None or latest.version_id is None:
+        return ACTIVATE, latest, []
+    if latest.version_id == version.pk:
+        return ALREADY_ACTIVE, latest, []
+    active = (QuestionVersion.objects.using(using)
+              .filter(pk=latest.version_id).values("number").first())
+    if active is not None and active["number"] > version.number:
+        return None, latest, [
+            f"OLDER VERSION: activation {latest.pk} made version "
+            f"{active['number']} (id {latest.version_id}) current; version "
+            f"{version.number} (id {version.pk}) is older and is never "
+            f"re-activated over it"]
+    return ACTIVATE, latest, []
 
 
 def canonical_promotion_runtime_problems(run, *, using):

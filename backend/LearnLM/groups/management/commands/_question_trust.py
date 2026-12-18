@@ -317,9 +317,13 @@ def canonical_runner(kind, language, alias, *, max_submissions=None,
                        f" (given: {authorized})"))
     from groups import judge0_certification
 
+    # QP-G94: the runner's hard cap is the OPERATOR's authorised ceiling
+    # (>= the plan), not the bare plan, so the interruption reserve the
+    # operator authorised is usable by a resume; the durable ledger counts
+    # every possibly-billed POST of the run against it across restarts.
     try:
         runner = judge0_certification.Judge0CertificationRunner(
-            language, max_submissions=max_submissions)
+            language, max_submissions=authorized)
     except judge0_certification.Judge0RunRefused as exc:
         raise CommandError(f"refusing: {exc}") from exc
     return runner, runtime

@@ -548,6 +548,15 @@ EVIDENCE_WRITERS = {
     "QuestionApproval": ("groups_questionapproval",
                          ("groups/management/commands/question_approve.py",
                           "groups/management/commands/question_promote.py")),
+    # QP-G94 GR-144: the only reviewed writer of an activation.
+    "VersionActivation": ("groups_versionactivation",
+                          ("groups/management/commands/activate_version.py",)),
+    # QP-G94 GR-148: the durable Judge0 execution ledger, written only by
+    # the ledger module (runner journaling; the reconcile/abandon command
+    # goes through it).
+    "Judge0LedgerRun": ("groups_judge0ledgerrun", ("groups/judge0_ledger.py",)),
+    "Judge0LedgerEvent": ("groups_judge0ledgerevent",
+                          ("groups/judge0_ledger.py",)),
 }
 
 _EVIDENCE_WRITE_METHODS = WRITE_METHODS | {"save"}

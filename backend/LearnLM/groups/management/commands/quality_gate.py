@@ -90,6 +90,11 @@ class Command(trust.VersionFlagMixin, BaseCommand):
         trust.add_version_argument(parser)
         trust.add_submission_budget_argument(parser)
         parser.add_argument(
+            "--resume", metavar="RUN_ID", default=None,
+            help="Canonical branch with --runner judge0: resume an unfinished "
+                 "Judge0 ledger run (QP-G94); completed results are "
+                 "replayed, pending tokens re-polled, nothing paid twice.")
+        parser.add_argument(
             "--runner", choices=("local", "judge0"), default="judge0",
             help="Canonical branch only: `local` = the labelled stand-in "
                  "runtime (test databases only, D3); `judge0` = the "
@@ -147,6 +152,11 @@ class Command(trust.VersionFlagMixin, BaseCommand):
                                      "record a quality-gate run", identity)
 
         if options.get("version_id") is not None:
+            # QP-G94 D-F2 (P2): a canonical gate run bills submissions even
+            # as a preview; check the COMPLETE proved grant list (reads
+            # included) before the first provider call.
+            ops.gate_write_privilege(
+                alias, required=ops.CANONICAL_COMMAND_PROBES["quality_gate"])
             return self._handle_canonical(options, alias, operator, identity,
                                           recording)
         trust.require_question(options)
@@ -312,6 +322,60 @@ class Command(trust.VersionFlagMixin, BaseCommand):
         if runtime is not None and certification.is_standin(runtime):
             from groups import trust_derivation as td
             self.stdout.write(self.style.WARNING(f"  {td.STANDIN_LABEL}"))
+        if options.get("resume") and (structural or
+                                      options["runner"] != "judge0"):
+            raise CommandError("--resume applies to a --runner judge0 "
+                               "campaign only")
+        store = None
+        if not structural:
+            store = self._judge0_ledger(options, runner, runtime, version,
+                                        spec, reference, spec_bytes,
+                                        len(mutants), operator, alias)
+        try:
+            return self._campaign(options, alias, operator, recording,
+                                  structural, version, spec, question,
+                                  reference, language, spec_bytes, contract,
+                                  mutants, substitutions, runner, runtime,
+                                  harness, store)
+        finally:
+            if store is not None:
+                store.release()
+
+    def _judge0_ledger(self, options, runner, runtime, version, spec,
+                       reference, spec_bytes, mutant_count, operator, alias):
+        """QP-G94: Judge0 runner only — re-observe the live runtime against
+        the certified identity (GR-147) and open or resume the durable
+        execution ledger (GR-148), before any submission."""
+        from groups import judge0_certification as j0
+        import hashlib
+
+        if not isinstance(runner, j0.Judge0CertificationRunner):
+            return None
+        try:
+            observed = j0.reobserve(runner, runtime)
+            self.stdout.write(
+                f"  runtime re-observed {observed.digest()[:16]} == certified "
+                f"runtime {runtime.pk} (GR-147)")
+            return j0.attach_ledger(
+                runner, purpose="QUALITY_GATE", version=version,
+                observed=observed, runtime_identity=runtime,
+                planned=min(mutant_count * (len(spec.cases) + 1),
+                            runner.budget.limit),
+                plan={"version": version.pk, "reference": reference.pk,
+                      "reference_source_hash": reference.source_hash,
+                      "spec_sha256": hashlib.sha256(spec_bytes).hexdigest(),
+                      "record": bool(options["record"])},
+                operator=operator, using=alias, resume=options.get("resume"))
+        except j0.Judge0RunRefused as exc:
+            raise CommandError(f"refusing to run the canonical gate "
+                               f"(nothing sent): {exc}") from exc
+
+    def _campaign(self, options, alias, operator, recording, structural,
+                  version, spec, question, reference, language, spec_bytes,
+                  contract, mutants, substitutions, runner, runtime, harness,
+                  store):
+        from groups import certification
+
         try:
             report = certification.evaluate_canonical_suite(
                 spec, harness, language, [] if structural else mutants,
@@ -320,7 +384,30 @@ class Command(trust.VersionFlagMixin, BaseCommand):
             raise CommandError(f"refusing to run the canonical gate: "
                                f"{exc}") from exc
         self._render(question, report, structural)
-        if structural or not recording:
+        if store is not None and getattr(runner, "incomplete", False):
+            from groups import judge0_ledger as jl
+
+            fatal = getattr(runner, "fatal", None)
+            if getattr(fatal, "outcome", "") == "LEDGER_FAILURE":
+                # GR-157: the DATABASE refused (a missing grant, a closed
+                # run, a disk full) — the provider did nothing wrong.
+                cause = (f"the execution ledger refused the campaign: "
+                         f"{fatal.reason}")
+            else:
+                cause = ("the provider failed during the campaign. A "
+                         "provider failure is never evidence about the "
+                         "question")
+            raise CommandError(
+                f"INCOMPLETE — nothing recorded: {cause}. "
+                f"[{runner.counts()}] {jl.next_step(store)}")
+        if structural:
+            return
+        if not recording:
+            if store is not None:
+                with transaction.atomic(using=alias):
+                    store.complete({"artifact": None, "preview": True,
+                                    **runner.counts()})
+                store.note_completed()
             return
         if getattr(runner, "incomplete", False):
             # Review E-02: a provider failure (HTTP 429, timeout, status
@@ -364,6 +451,13 @@ class Command(trust.VersionFlagMixin, BaseCommand):
                     + "\nNothing was recorded.")
             run.full_clean()
             run.save(using=alias)
+            if store is not None:
+                store.complete({"artifact": "QualityRun",
+                                "quality_run": run.pk, **runner.counts()})
+        if store is not None:
+            store.note_completed()
+            self.stdout.write(f"  ledger run          {store.run.run_id} "
+                              f"COMPLETED [{runner.counts()}]")
         self.stdout.write(self.style.SUCCESS(
             f"  quality run {run.pk} recorded ({run.verdict}) on version "
             f"{version.number} (id {version.pk}), runtime {runtime.pk}"))

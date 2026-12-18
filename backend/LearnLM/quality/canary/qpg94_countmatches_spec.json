@@ -1,0 +1,233 @@
+{
+  "spec_version": 1,
+  "kind": {
+    "kind": "function",
+    "signature": {
+      "name": "countMatches",
+      "params": [
+        {
+          "name": "nums",
+          "type": "list<int32>"
+        },
+        {
+          "name": "target",
+          "type": "int32"
+        }
+      ],
+      "returns": "int32"
+    }
+  },
+  "comparator": {
+    "kind": "exact"
+  },
+  "output_order": "ordered",
+  "constraints": [],
+  "limits": {
+    "cpu_ms": 2000,
+    "wall_ms": 5000,
+    "memory_kb": 128000
+  },
+  "statement": {
+    "narrative": "Count how many entries equal target."
+  },
+  "cases": [
+    {
+      "id": "c01",
+      "input": {
+        "args": [
+          [
+            1,
+            2,
+            1
+          ],
+          1
+        ]
+      },
+      "expected": 2,
+      "categories": [
+        "typical"
+      ]
+    },
+    {
+      "id": "c02",
+      "input": {
+        "args": [
+          [],
+          5
+        ]
+      },
+      "expected": 0,
+      "categories": [
+        "typical"
+      ]
+    },
+    {
+      "id": "c03",
+      "input": {
+        "args": [
+          [
+            7
+          ],
+          7
+        ]
+      },
+      "expected": 1,
+      "categories": [
+        "typical"
+      ]
+    },
+    {
+      "id": "c04",
+      "input": {
+        "args": [
+          [
+            3,
+            3,
+            3,
+            3
+          ],
+          3
+        ]
+      },
+      "expected": 4,
+      "categories": [
+        "typical"
+      ]
+    },
+    {
+      "id": "c05",
+      "input": {
+        "args": [
+          [
+            1,
+            2,
+            3
+          ],
+          4
+        ]
+      },
+      "expected": 0,
+      "categories": [
+        "typical"
+      ]
+    },
+    {
+      "id": "c06",
+      "input": {
+        "args": [
+          [
+            -1,
+            -1,
+            2
+          ],
+          -1
+        ]
+      },
+      "expected": 2,
+      "categories": [
+        "typical"
+      ]
+    },
+    {
+      "id": "c07",
+      "input": {
+        "args": [
+          [
+            2147483647
+          ],
+          2147483647
+        ]
+      },
+      "expected": 1,
+      "categories": [
+        "typical"
+      ]
+    },
+    {
+      "id": "c08",
+      "input": {
+        "args": [
+          [
+            -2147483648,
+            0
+          ],
+          0
+        ]
+      },
+      "expected": 1,
+      "categories": [
+        "typical"
+      ]
+    },
+    {
+      "id": "c09",
+      "input": {
+        "args": [
+          [
+            5,
+            4,
+            5,
+            4,
+            5
+          ],
+          5
+        ]
+      },
+      "expected": 3,
+      "categories": [
+        "typical"
+      ]
+    },
+    {
+      "id": "c10",
+      "input": {
+        "args": [
+          [
+            9,
+            8,
+            7
+          ],
+          8
+        ]
+      },
+      "expected": 1,
+      "categories": [
+        "typical"
+      ]
+    },
+    {
+      "id": "c11",
+      "input": {
+        "args": [
+          [
+            0,
+            0
+          ],
+          0
+        ]
+      },
+      "expected": 2,
+      "categories": [
+        "typical"
+      ]
+    },
+    {
+      "id": "c12",
+      "input": {
+        "args": [
+          [
+            10,
+            20,
+            30,
+            10
+          ],
+          10
+        ]
+      },
+      "expected": 2,
+      "categories": [
+        "typical"
+      ]
+    }
+  ]
+}

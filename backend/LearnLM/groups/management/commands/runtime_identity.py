@@ -20,6 +20,16 @@ observations are what keep an identity MONITORED (see
 `common.languages.EXPECTED_RUNTIMES`, or when the provider's wait-mode flag
 disagrees with the configured result mode: the two conditions a scheduled
 probe exists to catch.
+
+QP-G94 (GR-145). The identity carries the ONE effective limits policy
+(`common.execution_config.judge0_limits()`, the limits grading and
+certification both send), so a routine probe records the SAME identity a
+certification is bound to. A misconfigured limit refuses before any
+request. And `--record` never SILENTLY moves the configured runtime away
+from a certified one: when a language's observed identity differs from the
+configured identity that holds a PASS certification, nothing is recorded
+unless the operator passes `--accept-identity-change` (a deliberate
+certification event: eligibility on the old identity is withdrawn).
 """
 
 import json
@@ -28,7 +38,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
 from common import execution_config, languages
-from groups import execution_contract, execution_identity
+from groups import execution_identity
 from groups.execution_provider import Judge0Provider, ProviderMetadataError
 
 
@@ -45,9 +55,21 @@ class Command(BaseCommand):
                             help="Also write the observed identities here.")
         parser.add_argument("--check", action="store_true",
                             help="Exit non-zero on a policy mismatch.")
+        parser.add_argument(
+            "--accept-identity-change", action="store_true",
+            dest="accept_identity_change",
+            help="With --record: record even when an observed identity "
+                 "differs from a CERTIFIED configured identity (withdraws "
+                 "eligibility on it until re-certification).")
 
     def handle(self, *args, **options):
-        config = execution_config.judge0_config()
+        try:
+            config = execution_config.judge0_config()
+            # GR-145: validated BEFORE any request; never a silent default.
+            limits_sent = execution_config.judge0_limits()
+        except execution_config.ExecutionConfigError as exc:
+            raise CommandError(f"refusing before any request: {exc}") \
+                from exc
         provider = Judge0Provider(config)
         write = self.stdout.write
 
@@ -57,8 +79,14 @@ class Command(BaseCommand):
         except ProviderMetadataError as exc:
             raise CommandError(f"provider metadata unavailable: {exc}")
 
-        limits_sent = execution_contract.judge0_resource_limits()
         identities, problems = [], []
+        for name, value in limits_sent.items():
+            maximum = config_info.get("max_" + name)
+            if isinstance(maximum, (int, float)) and \
+                    not isinstance(maximum, bool) and value > maximum:
+                problems.append(f"{name}={value} exceeds the provider's "
+                                f"max_{name}={maximum}: every submission "
+                                f"would be rejected")
         for lang in languages.REGISTRY:
             try:
                 meta = provider.language(lang.judge0_id)
@@ -116,12 +144,53 @@ class Command(BaseCommand):
             write(f"  wrote           {options['json']}")
 
         if options["record"]:
+            limit_problems = [p for p in problems if "exceeds" in p]
+            if limit_problems:
+                raise CommandError("refusing to record: "
+                                   + "; ".join(limit_problems))
+            changes = self._certified_changes(identities, options["alias"])
+            for change in changes:
+                write(self.style.WARNING(f"  ! {change}"))
+            if changes and not options["accept_identity_change"]:
+                raise CommandError(
+                    f"refusing to record (nothing written): "
+                    f"{len(changes)} language(s) would move the configured "
+                    f"runtime away from a CERTIFIED identity, withdrawing "
+                    f"eligibility until re-certification. Restore the "
+                    f"previous configuration (e.g. JUDGE0_CPU_TIME_LIMIT / "
+                    f"JUDGE0_MEMORY_LIMIT), or pass --accept-identity-change "
+                    f"to record it deliberately (GR-145).")
             self._record(identities, options["alias"],
                          {"provider_enable_wait_result": wait_enabled,
                           "result_mode": config.result_mode})
 
         if options["check"] and problems:
             raise CommandError(f"{len(problems)} runtime policy problem(s)")
+
+    @staticmethod
+    def _certified_changes(identities, alias):
+        """One line per language whose observed identity differs from the
+        CONFIGURED identity on which a PASS certification is recorded."""
+        from groups import judge0_certification as j0
+        from groups.models import LanguageCertification
+
+        changes = []
+        for spec in identities:
+            observation = execution_identity.latest_observation(
+                spec.language_key, alias)
+            current = None if observation is None else observation.identity
+            if current is None or current.identity_digest == spec.digest():
+                continue
+            if not LanguageCertification.objects.using(alias).filter(
+                    runtime_identity=current,
+                    verdict=LanguageCertification.VERDICT_PASS).exists():
+                continue
+            changes.append(
+                f"{spec.language_key}: the observed identity "
+                f"{spec.digest()[:16]} differs from the certified configured "
+                f"identity {current.pk} ({current.identity_digest[:16]}) in "
+                f"{j0.identity_differences(spec, current)}")
+        return changes
 
     def _record(self, identities, alias, detail):
         from groups.models import RuntimeIdentity, RuntimeObservation

@@ -741,9 +741,16 @@ class ProgressionService:
         # that is not learner state belongs under the profile lock. Never
         # raises — a provenance defect leaves a field empty, it does not fail
         # the learner's submission.
+        try:
+            limits_sent = execution_contract.judge0_resource_limits()
+        except ValueError:
+            # QP-G94 review G-11: read here AFTER the paid submissions were
+            # sent; a configuration that became invalid meanwhile must not
+            # turn them into an HTTP 500. The limits are then recorded as
+            # not known (never as a guess).
+            limits_sent = None
         provenance = execution_identity.submission_provenance(
-            question, language, grade,
-            limits_sent=execution_contract.judge0_resource_limits())
+            question, language, grade, limits_sent=limits_sent)
         if canonical is not None:
             provenance.update(canonical.provenance(language))
 

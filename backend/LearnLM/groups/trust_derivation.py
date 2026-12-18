@@ -66,6 +66,101 @@ NOT_ELIGIBLE = "NOT_ELIGIBLE"
 SOURCE_HUMAN, SOURCE_LLM = "H", "L"
 
 
+# ═══════════════════════════════════════════════════════════════════════
+# QP-G94: machine-readable reason codes
+# ═══════════════════════════════════════════════════════════════════════
+#
+# Every reason the certification and eligibility readers give is a `Reason`:
+# the human sentence (a `str`, so every reader and test that reads text keeps
+# working) PLUS the `code` of the check that produced it. A code is attached
+# where the check runs — never inferred afterwards from the wording (QP-G91
+# matched the substring "is stale"; one rephrased sentence would have
+# silently changed a serving decision's label). Consumers branch on codes.
+
+# ── certification of (version, language, runtime) ──
+NO_CERTIFICATION = "NO_CERTIFICATION"
+STALE_CERTIFICATION = "STALE_CERTIFICATION"
+INCOMPLETE_CERTIFICATION = "INCOMPLETE_CERTIFICATION"
+FAILED_CERTIFICATION = "FAILED_CERTIFICATION"
+MISSING_REFERENCE = "MISSING_REFERENCE"
+UNSUPPORTED_LANGUAGE = "UNSUPPORTED_LANGUAGE"
+NO_RUNTIME = "NO_RUNTIME"
+NOT_CANONICAL_VERSION = "NOT_CANONICAL"
+# ── the runtime eligibility is decided on ──
+STANDIN_ONLY = "STANDIN_ONLY"
+WRONG_RUNTIME = "WRONG_RUNTIME"
+ASSURANCE_UNKNOWN = "ASSURANCE_UNKNOWN"
+# ── the version / question ──
+NO_VERSION = "NO_VERSION"
+NOT_CURRENT = "NOT_CURRENT"
+NOT_ACTIVATED = "NOT_ACTIVATED"
+NOT_PUBLISHED = "NOT_PUBLISHED"
+STATUS_NOT_SERVABLE = "STATUS_NOT_SERVABLE"
+# ── the approval chain ──
+NO_PROMOTED_APPROVAL = "NO_PROMOTED_APPROVAL"
+NOT_ORACLE_VERIFIED = "NOT_ORACLE_VERIFIED"
+EDUCATIONAL_BLOCK = "EDUCATIONAL_BLOCK"
+TECHNICAL_REJECTION = "TECHNICAL_REJECTION"
+APPROVAL_CHAIN_INVALID = "APPROVAL_CHAIN_INVALID"
+#: A reason with no code (a plain string from an older or foreign reader).
+UNCODED = "UNCODED"
+
+#: Codes that describe the LANGUAGE's certification on its runtime.
+CERTIFICATION_CODES = frozenset({
+    NO_CERTIFICATION, STALE_CERTIFICATION, INCOMPLETE_CERTIFICATION,
+    FAILED_CERTIFICATION, MISSING_REFERENCE, NO_RUNTIME, STANDIN_ONLY,
+    WRONG_RUNTIME, ASSURANCE_UNKNOWN})
+#: Codes that describe the VERSION/QUESTION (the same in every language).
+VERSION_CODES = frozenset({
+    NOT_CANONICAL_VERSION, NO_VERSION, NOT_CURRENT, NOT_ACTIVATED,
+    NOT_PUBLISHED, STATUS_NOT_SERVABLE, NO_PROMOTED_APPROVAL,
+    NOT_ORACLE_VERIFIED, EDUCATIONAL_BLOCK, TECHNICAL_REJECTION,
+    APPROVAL_CHAIN_INVALID})
+ALL_CODES = CERTIFICATION_CODES | VERSION_CODES | {UNSUPPORTED_LANGUAGE}
+
+
+class Reason(str):
+    """A human-readable reason that also carries a machine-readable `code`."""
+
+    __slots__ = ("code",)
+
+    def __new__(cls, code, text):
+        obj = super().__new__(cls, str(text))
+        obj.code = code
+        return obj
+
+    def __reduce__(self):
+        return (Reason, (self.code, str(self)))
+
+    def __repr__(self):
+        return f"Reason({self.code!r}, {str(self)!r})"
+
+    def to_json(self):
+        return {"code": self.code, "message": str(self)}
+
+
+def reason_code(reason):
+    """The code of one reason; UNCODED for a plain string."""
+    return getattr(reason, "code", None) or UNCODED
+
+
+def reason_codes(reasons):
+    """The codes of `reasons`, in order, without duplicates."""
+    seen = []
+    for reason in reasons or ():
+        code = reason_code(reason)
+        if code not in seen:
+            seen.append(code)
+    return seen
+
+
+def coded(code, reasons):
+    """Each of `reasons` as a `Reason` with `code` (an existing code is
+    kept: the innermost check that produced a reason names it)."""
+    return [reason if isinstance(reason, Reason) else Reason(code, reason)
+            for reason in reasons or ()]
+
+
 @dataclass
 class Derived:
     state: str
@@ -77,9 +172,14 @@ class Derived:
     #: header that certifies it (QP-G91: the artifact a canonical approval
     #: binds names it). None otherwise.
     source: object = None
+    #: QP-G94: the primary machine-readable code of a non-success state
+    #: (e.g. NO_CERTIFICATION vs STALE_CERTIFICATION), None on success.
+    code: str = None
 
     def to_json(self):
         return {"state": self.state, "reasons": list(self.reasons),
+                "code": self.code,
+                "reason_codes": reason_codes(self.reasons),
                 "since": None if self.since is None else str(self.since)}
 
 
@@ -199,17 +299,22 @@ def language_certification(supported, support_reasons, evidence, case_ids,
     if require_reference:
         risk_tier = 3
     if not supported:
-        return Derived(UNSUPPORTED, list(support_reasons))
+        return Derived(UNSUPPORTED,
+                       coded(UNSUPPORTED_LANGUAGE, support_reasons),
+                       code=UNSUPPORTED_LANGUAGE)
     if runtime_identity_id is None:
-        return Derived(NOT_CERTIFIED, ["no runtime identity to certify on"])
+        return Derived(NOT_CERTIFIED, [Reason(
+            NO_RUNTIME, "no runtime identity to certify on")], code=NO_RUNTIME)
     relevant = [e for e in evidence
                 if e.get("runtime_identity_id") == runtime_identity_id
                 and e.get("harness_digest") == harness_digest
                 and e.get("generator_digest") == generator_digest]
     if any(e.get("outcome") == "FAIL" for e in relevant):
         return Derived(FAILED, [
-            f"{e['probe']} failed{' for case ' + e['case_id'] if e.get('case_id') else ''}"
-            for e in relevant if e.get("outcome") == "FAIL"])
+            Reason(FAILED_CERTIFICATION,
+                   f"{e['probe']} failed{' for case ' + e['case_id'] if e.get('case_id') else ''}")
+            for e in relevant if e.get("outcome") == "FAIL"],
+            code=FAILED_CERTIFICATION)
 
     def passing(probe, case_id=None):
         return [e for e in relevant
@@ -234,7 +339,10 @@ def language_certification(supported, support_reasons, evidence, case_ids,
     if not passed("STARTER_COMPILE"):
         reasons.append("the starter has not been shown to compile")
     if reasons:
-        return Derived(NOT_CERTIFIED, reasons)
+        # Some probe evidence on this exact binding, but not all of it:
+        # INCOMPLETE; none at all: NO_CERTIFICATION.
+        code = INCOMPLETE_CERTIFICATION if relevant else NO_CERTIFICATION
+        return Derived(NOT_CERTIFIED, coded(code, reasons), code=code)
     # Certified from the moment the LAST required probe first passed.
     needed = [passing("NEGATIVE_PROBE"), passing("STARTER_COMPILE")]
     needed += [passing("ROUND_TRIP", c) for c in case_ids]
@@ -359,16 +467,23 @@ def certification_state(version, language, runtime_identity, using=None):
     alias = using or "default"
     spec, problem = question_versions.spec_for(version, alias)
     if spec is None:
-        return Derived(NOT_CERTIFIED, [problem or "a legacy snapshot is not "
-                                                  "certifiable"])
+        return Derived(NOT_CERTIFIED, [Reason(
+            NOT_CANONICAL_VERSION,
+            problem or "a legacy snapshot is not certifiable")],
+            code=NOT_CANONICAL_VERSION)
     supported, reasons = spec.language_support()[language]
     if not supported:
-        return Derived(UNSUPPORTED, list(reasons))
+        return Derived(UNSUPPORTED, coded(UNSUPPORTED_LANGUAGE, reasons),
+                       code=UNSUPPORTED_LANGUAGE)
     if runtime_identity is None:
-        return Derived(NOT_CERTIFIED, ["no runtime identity to certify on"])
+        return Derived(NOT_CERTIFIED, [Reason(
+            NO_RUNTIME, "no runtime identity to certify on")], code=NO_RUNTIME)
     drift = certification.binding_problems(version, spec, language, alias)
     if drift:
-        return Derived(NOT_CERTIFIED, drift)
+        # The version's own binding no longer matches the generator: any
+        # certification of it is stale (re-record, then re-certify).
+        return Derived(NOT_CERTIFIED, coded(STALE_CERTIFICATION, drift),
+                       code=STALE_CERTIFICATION)
     current = certification.current_digests(version, spec, language, alias)
     # The reference in force now is part of the content address (review
     # D-01): a header measured against a retired or replaced reference, or
@@ -385,30 +500,51 @@ def certification_state(version, language, runtime_identity, using=None):
     for header in headers:
         differing = [key for key in HEADER_DIGESTS
                      if getattr(header, key) != current[key]]
+        content = [key for key in differing if key in CONTENT_DIGESTS]
+        if content and header.version_id != version.pk:
+            # GR-150 / E-07: a header of ANOTHER version that measured
+            # different CONTENT never certified this version. It is not
+            # "stale" for this version — this version has no certification
+            # (unless another header applies).
+            excluded.append(Reason(
+                NO_CERTIFICATION,
+                f"certification {header.pk} (version {header.version_id}) "
+                f"measured other content and does not apply to version "
+                f"{version.pk}: {content[0]} changed"))
+            continue
         if differing:
-            excluded.append(f"certification {header.pk} (version "
-                            f"{header.version_id}) is stale: {differing[0]} "
-                            f"changed")
+            excluded.append(Reason(
+                STALE_CERTIFICATION,
+                f"certification {header.pk} (version {header.version_id}) "
+                f"is stale: {differing[0]} changed"))
             continue
         if (header.verdict == LanguageCertification.VERDICT_PASS
                 and not certification.reference_matches(header, reference)):
             excluded.append(
-                f"certification {header.pk} (version {header.version_id}) "
-                f"is stale: the {language} reference it measured is no "
-                f"longer the approved, active reference"
+                Reason(STALE_CERTIFICATION,
+                       f"certification {header.pk} (version "
+                       f"{header.version_id}) is stale: the {language} "
+                       f"reference it measured is no longer the approved, "
+                       f"active reference")
                 if reference is not None else
-                f"certification {header.pk} (version {header.version_id}) "
-                f"cannot stand: no approved, active {language} reference")
+                Reason(MISSING_REFERENCE,
+                       f"certification {header.pk} (version "
+                       f"{header.version_id}) cannot stand: no approved, "
+                       f"active {language} reference"))
             continue
         if header.verdict != LanguageCertification.VERDICT_PASS:
             rows = CertificationEvidence.objects.using(alias).filter(
                 version_id=header.version_id, language=language,
                 detail__run_id=str(header.run_id))
             if rows.filter(outcome="FAIL").exists():
-                return Derived(FAILED, list(header.blockers or [])
-                               or [f"certification {header.pk} failed"])
-            excluded.append(f"certification {header.pk} did not pass: "
-                            f"{(header.blockers or ['?'])[0]}")
+                return Derived(FAILED, coded(
+                    FAILED_CERTIFICATION, list(header.blockers or [])
+                    or [f"certification {header.pk} failed"]),
+                    code=FAILED_CERTIFICATION)
+            excluded.append(Reason(
+                INCOMPLETE_CERTIFICATION,
+                f"certification {header.pk} did not pass: "
+                f"{(header.blockers or ['?'])[0]}"))
             continue
         evidence = [
             {"probe": e.probe, "case_id": e.case_id, "outcome": e.outcome,
@@ -428,10 +564,39 @@ def certification_state(version, language, runtime_identity, using=None):
         if state.state == CERTIFIED:
             state.source = header.pk
             return state
-        excluded.append(f"certification {header.pk}: {state.reasons[:1]}")
-    return Derived(NOT_CERTIFIED, excluded or [
-        f"no {CERT_POLICY_VERSION} certification of {language} on runtime "
-        f"{runtime_identity.pk}"])
+        excluded.append(Reason(
+            INCOMPLETE_CERTIFICATION,
+            f"certification {header.pk}: {state.reasons[:1]}"))
+    if not excluded:
+        excluded = [Reason(
+            NO_CERTIFICATION,
+            f"no {CERT_POLICY_VERSION} certification of {language} on "
+            f"runtime {runtime_identity.pk}")]
+    return Derived(NOT_CERTIFIED, excluded,
+                   code=_primary_certification_code(excluded))
+
+
+#: The digests that describe the VERSION's own content (graded spec, suite,
+#: generated starter and harness). A header of another version differing in
+#: one of these certified different content. The others (wire contract,
+#: generator, grader) are the environment: a difference there means the
+#: certification went STALE.
+CONTENT_DIGESTS = ("graded_spec_digest", "suite_digest", "starter_digest",
+                   "harness_digest")
+
+#: When no header certifies, the state is the most advanced one any header
+#: reached: a header that matched the content but is incomplete beats a
+#: stale one, which beats a missing reference, which beats none at all.
+_CERTIFICATION_PRECEDENCE = (INCOMPLETE_CERTIFICATION, STALE_CERTIFICATION,
+                             MISSING_REFERENCE, NO_CERTIFICATION)
+
+
+def _primary_certification_code(reasons):
+    codes = set(reason_codes(reasons))
+    for code in _CERTIFICATION_PRECEDENCE:
+        if code in codes:
+            return code
+    return NO_CERTIFICATION
 
 
 def current_version_id(question, alias):
@@ -587,34 +752,13 @@ def derive(version, language, using=None, now=None, policy=POLICY,
 STANDIN_LABEL = "LOCAL STAND-IN — ASSURANCE UNKNOWN — NOT ELIGIBLE"
 
 
-#: Stable reason CODES for `canonical_language_eligibility` reasons
-#: (QP-G91, for serving). `eligibility_reason_code(reason)` maps one reason
-#: string to one code; every staleness reason contains the substring
-#: "is stale" (code STALE). Order matters: first match wins.
-ELIGIBILITY_REASON_CODES = (
-    ("STANDIN", (STANDIN_LABEL,)),
-    ("STALE", ("is stale",)),
-    ("UNSUPPORTED", ("is UNSUPPORTED", "is not a certifiable language")),
-    ("NOT_CANONICAL", ("is not a canonical version",)),
-    ("NOT_CURRENT", ("is not the current canonical version",)),
-    ("NOT_SERVABLE", ("is never served",)),
-    ("NOT_PUBLISHED", ("not PUBLISHED",)),
-    ("NO_RUNTIME", ("no runtime for",)),
-    ("ASSURANCE_UNKNOWN", ("assurance is UNKNOWN",)),
-    ("NOT_CERTIFIED", (" on runtime ",)),
-    ("NOT_APPROVED", ("no approval is bound",)),
-    ("NOT_PROMOTED", ("has not been promoted", "not ORACLE_VERIFIED")),
-    ("EDUCATIONAL", ("educational",)),
-)
-
-
 def eligibility_reason_code(reason):
-    """The stable code of one eligibility reason ("OTHER" if none)."""
-    text = str(reason)
-    for code, needles in ELIGIBILITY_REASON_CODES:
-        if any(needle in text for needle in needles):
-            return code
-    return "OTHER"
+    """
+    The stable code of one eligibility reason: the `code` the check that
+    produced it attached (QP-G94). UNCODED for a plain string — no wording
+    is ever inspected (the QP-G91 substring table is gone).
+    """
+    return reason_code(reason)
 
 
 def configured_runtime(language, using="default"):
@@ -640,30 +784,41 @@ def canonical_language_eligibility(version, language, *,
     """
     STABLE INTERFACE (QP-G91, for serving — Agent C). READ-ONLY.
 
-    (eligible: bool, reasons: list[str]) — whether canonical `version` may
-    be served as TRUSTED in `language`. `eligible` is True only when EVERY
-    reason list is empty:
+    (eligible: bool, reasons: list[Reason]) — whether canonical `version`
+    may be served as TRUSTED in `language`. `eligible` is True only when
+    EVERY reason list is empty. Each reason is a `Reason` (a `str`) whose
+    `code` names the check that produced it (QP-G94); consumers branch on
+    codes, never on wording.
 
       1. `version` is a canonical (PIPELINE) version with a valid spec, and
-         `language` is supported by the spec;
+         `language` is supported by the spec          [NOT_CANONICAL,
+                                                       UNSUPPORTED_LANGUAGE];
       2. `version` is the question's CURRENT canonical version
-         (`authoring_evidence.current_canonical_version`);
-      3. the question is PUBLISHED (unless `require_published=False`) and is
-         not RETIRED/BLOCKED (GR-124);
+         (`authoring_evidence.current_canonical_version`)      [NOT_CURRENT]
+         and is ACTIVATED (review E-01)                       [NOT_ACTIVATED];
+      3. the question is PUBLISHED (unless `require_published=False`)
+         [NOT_PUBLISHED] and is not RETIRED/BLOCKED (GR-124)
+         [STATUS_NOT_SERVABLE];
       4. the runtime — `runtime_identity`, else the CONFIGURED runtime for
-         `language` (`configured_runtime`) — exists, is NOT the local
-         stand-in (a stand-in yields `STANDIN_LABEL` and is never
-         eligible, D3), and its latest observation is fresh (assurance not
-         UNKNOWN);
+         `language` (`configured_runtime`) — exists [NO_RUNTIME], is NOT
+         the local stand-in (`STANDIN_LABEL`, never eligible, D3)
+         [STANDIN_ONLY], is for this language [WRONG_RUNTIME], and its
+         latest observation is fresh [ASSURANCE_UNKNOWN];
       5. `language` is CERTIFIED on that runtime for this version
-         (`certification_state`, content-addressed, cert-policy-1);
+         (`certification_state`, content-addressed, cert-policy-1) — the
+         reason carries the certification's own code [NO_CERTIFICATION,
+         STALE_CERTIFICATION, INCOMPLETE_CERTIFICATION,
+         FAILED_CERTIFICATION, MISSING_REFERENCE];
       6. a schema-2 QuestionApproval bound to exactly this version exists,
-         is PROMOTED, the question is ORACLE_VERIFIED, and the whole chain
-         it rests on re-validates NOW (quality run, technical review,
-         educational ACCEPT with a complete rubric, no REJECT/REVISE of the
-         content, the reference and its certification, the canonical
-         Oracle evidence, the v2 artifact digest)
-         (`authoring_evidence.canonical_promoted_approval_problems`).
+         is PROMOTED [NO_PROMOTED_APPROVAL], the question is
+         ORACLE_VERIFIED [NOT_ORACLE_VERIFIED], and the whole chain it rests
+         on re-validates NOW
+         (`authoring_evidence.canonical_promoted_approval_problems`, the ONE
+         composition promotion and publication use — its decision is never
+         re-implemented here). Its reasons are coded by WHICH sub-check
+         produced them: an educational REJECT/REVISE or missing ACCEPT
+         [EDUCATIONAL_BLOCK], a technical REJECT of the artifact
+         [TECHNICAL_REJECTION], anything else [APPROVAL_CHAIN_INVALID].
 
     Never raises for a missing piece; every gap is a reason. Database errors
     propagate (a reader that cannot read must not answer "eligible").
@@ -678,32 +833,44 @@ def canonical_language_eligibility(version, language, *,
     alias = using or "default"
     reasons = []
     if version is None:
-        return False, ["no version"]
+        return False, [Reason(NO_VERSION, "no version")]
     spec, problem = question_versions.spec_for(version, alias)
     if version.origin != QuestionVersion.ORIGIN_PIPELINE or spec is None:
-        return False, [problem or f"version {version.pk} is not a canonical "
-                                  f"version (a legacy snapshot is served "
-                                  f"by the legacy predicate only)"]
+        return False, [Reason(
+            NOT_CANONICAL_VERSION,
+            problem or f"version {version.pk} is not a canonical version (a "
+                       f"legacy snapshot is served by the legacy predicate "
+                       f"only)")]
     support = spec.language_support()
     if language not in support:
-        return False, [f"{language!r} is not a certifiable language"]
+        return False, [Reason(UNSUPPORTED_LANGUAGE,
+                              f"{language!r} is not a certifiable language")]
     supported, why = support[language]
     if not supported:
-        return False, [f"{language} is UNSUPPORTED by this spec: {why}"]
+        return False, [Reason(UNSUPPORTED_LANGUAGE,
+                              f"{language} is UNSUPPORTED by this spec: "
+                              f"{why}")]
 
     question = Question.objects.using(alias).get(pk=version.question_id)
     current = authoring_evidence.current_canonical_version(question, alias)
     if current is None or current.pk != version.pk:
-        reasons.append(
+        reasons.append(Reason(
+            NOT_CURRENT,
             f"version {version.pk} is not the current canonical version of "
             f"question {question.pk} (current: "
-            f"{getattr(current, 'pk', None)})")
+            f"{getattr(current, 'pk', None)})"))
+    activation = authoring_evidence.canonical_activation_problems(
+        version.pk, using=alias)
+    reasons.extend(coded(NOT_ACTIVATED, activation))
     if question.status in (Question.STATUS_RETIRED, Question.STATUS_BLOCKED):
-        reasons.append(f"question {question.pk} is {question.status} and is "
-                       f"never served (GR-124)")
+        reasons.append(Reason(
+            STATUS_NOT_SERVABLE,
+            f"question {question.pk} is {question.status} and is never "
+            f"served (GR-124)"))
     elif require_published and question.status != Question.STATUS_PUBLISHED:
-        reasons.append(f"question {question.pk} is {question.status}, not "
-                       f"PUBLISHED")
+        reasons.append(Reason(
+            NOT_PUBLISHED,
+            f"question {question.pk} is {question.status}, not PUBLISHED"))
 
     if runtime_identity is None:
         identity, assurance = configured_runtime(language, alias)
@@ -720,23 +887,241 @@ def canonical_language_eligibility(version, language, *,
             identity, None if observation is None else observation.observed_at,
             timezone.now())
     if identity is None:
-        reasons.append(f"no runtime for {language} has been observed on the "
-                       f"configured provider; nothing can be certified on it")
+        reasons.append(Reason(
+            NO_RUNTIME,
+            f"no runtime for {language} has been observed on the configured "
+            f"provider; nothing can be certified on it"))
     elif certification.is_standin(identity):
-        reasons.append(f"{STANDIN_LABEL}: runtime {identity.pk} is the local "
-                       f"stand-in ({identity.runtime_name})")
+        reasons.append(Reason(
+            STANDIN_ONLY,
+            f"{STANDIN_LABEL}: runtime {identity.pk} is the local stand-in "
+            f"({identity.runtime_name})"))
     else:
         if identity.language_key != language:
-            reasons.append(f"runtime {identity.pk} is for "
-                           f"{identity.language_key}, not {language}")
+            reasons.append(Reason(
+                WRONG_RUNTIME,
+                f"runtime {identity.pk} is for {identity.language_key}, not "
+                f"{language}"))
         if assurance.state == execution_identity.ASSURANCE_UNKNOWN:
-            reasons.append(f"runtime {identity.pk} assurance is UNKNOWN: "
-                           f"{assurance.reasons[:1]}")
+            reasons.append(Reason(
+                ASSURANCE_UNKNOWN,
+                f"runtime {identity.pk} assurance is UNKNOWN: "
+                f"{assurance.reasons[:1]}"))
         state = certification_state(version, language, identity,
                                     using=alias)
         if state.state != CERTIFIED:
-            reasons.append(f"{language} is {state.state} on runtime "
-                           f"{identity.pk}: {state.reasons[:2]}")
-    reasons.extend(authoring_evidence.canonical_promoted_approval_problems(
-        version, using=alias))
+            reasons.append(Reason(
+                state.code or NO_CERTIFICATION,
+                f"{language} is {state.state} on runtime {identity.pk}: "
+                f"{[str(r) for r in state.reasons[:2]]}"))
+    reasons.extend(_approval_chain_reasons(version, question, alias,
+                                           already=reasons))
     return (not reasons), reasons
+
+
+def _approval_chain_reasons(version, question, alias, *, already=()):
+    """
+    `authoring_evidence.canonical_promoted_approval_problems(version)` — the
+    ONE decision promotion and publication use — with each reason coded by
+    the sub-check that produced it. A reason is matched to a sub-check by
+    EXACT equality with that sub-check's own output for the same inputs
+    (the same function, called again, returns the same sentence), never by
+    a substring. A reason already given (e.g. the activation refusal, which
+    the chain repeats) is not repeated.
+    """
+    from groups import authoring_evidence
+    from groups.models import Question
+
+    problems = authoring_evidence.canonical_promoted_approval_problems(
+        version, using=alias)
+    if not problems:
+        return []
+    approval = authoring_evidence.canonical_approval_for(version, using=alias)
+    by_check = {}
+
+    def tag(code, sentences):
+        for sentence in sentences or ():
+            by_check.setdefault(str(sentence), code)
+
+    # The composition's documented order: no approval -> one sentence;
+    # else "not promoted" (if so), then "not ORACLE_VERIFIED" (if so), then
+    # the chain. Pinned by test_qpg94_trust_codes.
+    index = 0
+    if approval is None:
+        tag(NO_PROMOTED_APPROVAL, problems[:1])
+    else:
+        if approval.promoted_at is None:
+            tag(NO_PROMOTED_APPROVAL, problems[index:index + 1])
+            index += 1
+        if question.trust_state != Question.TRUST_ORACLE_VERIFIED:
+            tag(NOT_ORACLE_VERIFIED, problems[index:index + 1])
+    tag(NOT_ACTIVATED, authoring_evidence.canonical_activation_problems(
+        version.pk, using=alias))
+    if approval is not None:
+        # The same call the chain makes (review G-10): without the
+        # technical reviewer the GR-153 sentence never matched and was
+        # coded APPROVAL_CHAIN_INVALID.
+        tag(EDUCATIONAL_BLOCK, authoring_evidence.educational_problems(
+            version.pk, using=alias, require_accept=True,
+            approver_id=approval.approved_by_id,
+            technical_reviewer_id=authoring_evidence
+            .approval_technical_reviewer_id(approval, using=alias)))
+        tag(TECHNICAL_REJECTION, authoring_evidence.rejection_problems(
+            question, approval.artifact_digest, using=alias))
+    given = {str(reason) for reason in already}
+    return [Reason(by_check.get(str(problem), APPROVAL_CHAIN_INVALID),
+                   problem)
+            for problem in problems if str(problem) not in given]
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# QP-G94 (GR-149): what an eligibility decision depends on
+# ═══════════════════════════════════════════════════════════════════════
+
+#: Bump when the fingerprint's composition changes (old entries then miss).
+#: elig-fp-2 (QP-G94 review G-01): per-language inputs cover the reference
+#: language and the quality campaign's runtime language too.
+FINGERPRINT_VERSION = "elig-fp-2"
+
+
+def eligibility_fingerprint(version, language, using="default"):
+    """
+    (key, expires_at) — a cache key covering EVERY input of
+    `canonical_language_eligibility(version, language)` with the configured
+    runtime, and the instant after which a decision must not be reused.
+    READ-ONLY. Raises on any database error (the caller then bypasses the
+    cache: fail closed).
+
+    The key holds, in order:
+      * the fingerprint and trust-policy identity: FINGERPRINT_VERSION,
+        cert-policy-1, the quality policy version, the canonical contract,
+        the derivation policy version, the wire contract, the grader digest
+        and this language's generator digest;
+      * the exact version: id, digest, origin; the newest canonical version
+        of its question (a newer one makes this one not current);
+      * the question: status and trust state (publication, GR-124
+        withdrawal, promotion/demotion);
+      * the ACTIVATION in force: its id and version id;
+      * every APPROVAL bound to the version: id and promotion stamp;
+      * EDUCATIONAL reviews of the version and its identical-content
+        siblings (a REJECT/REVISE of either blocks it): max id and count;
+      * TECHNICAL reviews of the question (ACCEPT or REJECT of the
+        artifact): max id and count;
+      * quality runs and Oracle executions of the version: max id and count;
+      * every reference of the question: id, language, active flag, review
+        state, source hash, approval time (references are mutable rows);
+      * per DEPENDENT language — this language, the version's reference
+        language, and the language of every runtime a quality run of the
+        version measured on (the approval chain every language re-derives
+        reads the reference language's certification and the campaign
+        runtime's configured state; QP-G94 review G-01) — the certification
+        headers and probe rows for the question (max id and count) and the
+        CONFIGURED runtime (latest observation's id and identity).
+
+    Every evidence table is append-only, so a new row changes a max id; the
+    mutable inputs (question status, references, promotion stamp) are read
+    by value. `expires_at` is the EARLIEST moment any dependent language's
+    latest observation leaves the monitor window (assurance then becomes
+    UNKNOWN by the passage of time alone, with no row changing), or None
+    when nothing was observed (a negative decision, which time cannot make
+    positive).
+    """
+    from django.db.models import Count, Max
+
+    from groups import authoring_evidence, certification
+    from groups import canonical_grading
+    from groups.canonical import bindings
+    from groups.models import (
+        CertificationEvidence, EducationalReview, LanguageCertification,
+        OracleExecution, Question, QualityRun, QuestionApproval,
+        QuestionReview, QuestionVersion, ReferenceSolution, VersionActivation,
+    )
+
+    alias = using or "default"
+
+    def agg(queryset):
+        row = queryset.aggregate(top=Max("pk"), n=Count("pk"))
+        return (row["top"], row["n"])
+
+    question_id = version.question_id
+    question = (Question.objects.using(alias).filter(pk=question_id)
+                .values_list("status", "trust_state").first())
+    activation = (VersionActivation.objects.using(alias)
+                  .filter(question_id=question_id)
+                  .order_by("-created_at", "-pk")
+                  .values_list("pk", "version_id").first())
+    newest = (QuestionVersion.objects.using(alias)
+              .filter(question_id=question_id,
+                      origin=QuestionVersion.ORIGIN_PIPELINE)
+              .order_by("-number").values_list("pk", flat=True).first())
+    stored = (QuestionVersion.objects.using(alias).filter(pk=version.pk)
+              .values_list("digest", "origin").first())
+    siblings = authoring_evidence.same_content_version_ids(version.pk,
+                                                           using=alias)
+    approvals = tuple(QuestionApproval.objects.using(alias)
+                      .filter(question_version_id=version.pk).order_by("pk")
+                      .values_list("pk", "promoted_at"))
+    references = tuple(ReferenceSolution.objects.using(alias)
+                       .filter(question_id=question_id).order_by("pk")
+                       .values_list("pk", "language", "is_active",
+                                    "review_state", "source_hash",
+                                    "approved_at"))
+    from groups.models import RuntimeIdentity
+
+    reference_language = ((stored_manifest(version, alias) or {})
+                          .get("reference_language") or "python")
+    campaign_languages = set(
+        RuntimeIdentity.objects.using(alias)
+        .filter(pk__in=QualityRun.objects.using(alias)
+                .filter(question_version_id=version.pk,
+                        runtime_identity__isnull=False)
+                .values("runtime_identity_id"))
+        .values_list("language_key", flat=True))
+    dependent = sorted({language, reference_language} | campaign_languages)
+    per_language = []
+    observed = []
+    for each in dependent:
+        observation = execution_identity.latest_observation(each, alias)
+        if observation is not None:
+            observed.append(observation.observed_at)
+        per_language.append((
+            each,
+            agg(LanguageCertification.objects.using(alias)
+                .filter(version__question_id=question_id, language=each)),
+            agg(CertificationEvidence.objects.using(alias)
+                .filter(version__question_id=question_id, language=each)),
+            None if observation is None else (observation.pk,
+                                              observation.identity_id)))
+    key = (
+        FINGERPRINT_VERSION, CERT_POLICY_VERSION,
+        authoring_evidence.QUALITY_POLICY_VERSION,
+        authoring_evidence.CANONICAL_CONTRACT, POLICY["version"],
+        certification.CANONICAL_WIRE_CONTRACT,
+        canonical_grading.grader_digest(),
+        bindings.generator_digest(language),
+        alias, language,
+        version.pk, version.digest, version.origin, stored, newest,
+        question, activation, approvals,
+        agg(EducationalReview.objects.using(alias)
+            .filter(version_id__in=siblings)),
+        agg(QuestionReview.objects.using(alias)
+            .filter(question_id=question_id)),
+        agg(QualityRun.objects.using(alias)
+            .filter(question_version_id=version.pk)),
+        agg(OracleExecution.objects.using(alias)
+            .filter(question_version_id=version.pk)),
+        references,
+        tuple(per_language),
+    )
+    expires_at = (min(observed) + execution_identity.MONITOR_WINDOW
+                  if observed else None)
+    return key, expires_at
+
+
+def stored_manifest(version, alias):
+    """The version's manifest as STORED (the fingerprint must not trust an
+    in-memory instance for which language is the reference)."""
+    from groups.models import QuestionVersion
+
+    return (QuestionVersion.objects.using(alias).filter(pk=version.pk)
+            .values_list("manifest", flat=True).first())

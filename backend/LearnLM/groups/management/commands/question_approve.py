@@ -195,8 +195,11 @@ class Command(trust.VersionFlagMixin, BaseCommand):
         else:
             problems.extend(evidence.evidence_version_problems(
                 version, run, review))
+            # GR-153: technical reviewer, educational reviewer and approver
+            # are three different people.
             problems.extend(evidence.educational_problems(
-                version.pk, using=alias, approver_id=operator.pk))
+                version.pk, using=alias, approver_id=operator.pk,
+                technical_reviewer_id=self._reviewer_of(review)))
 
         # ── Already approved ────────────────────────────────────────────
         #
@@ -236,8 +239,9 @@ class Command(trust.VersionFlagMixin, BaseCommand):
             # here or waits for this commit (0065 advisory lock, GR-115).
             evidence.lock_version_for_educational_review(version.pk,
                                                          using=alias)
-            late = evidence.educational_problems(version.pk, using=alias,
-                                                 approver_id=operator.pk)
+            late = evidence.educational_problems(
+                version.pk, using=alias, approver_id=operator.pk,
+                technical_reviewer_id=self._reviewer_of(review))
             if late:
                 raise CommandError(
                     "refusing to approve:\n  • " + "\n  • ".join(late))
@@ -337,7 +341,8 @@ class Command(trust.VersionFlagMixin, BaseCommand):
         problems += evidence.evidence_version_problems(version, run, review)
         problems += evidence.educational_problems(
             version.pk, using=alias, require_accept=True,
-            approver_id=operator.pk)
+            approver_id=operator.pk,
+            technical_reviewer_id=self._reviewer_of(review))
         duplicate = (QuestionApproval.objects.using(alias)
                      .filter(question=question, question_version=version,
                              artifact_digest=recomputed)
@@ -368,7 +373,8 @@ class Command(trust.VersionFlagMixin, BaseCommand):
                                                          using=alias)
             late = evidence.educational_problems(
                 version.pk, using=alias, require_accept=True,
-                approver_id=operator.pk)
+                approver_id=operator.pk,
+                technical_reviewer_id=self._reviewer_of(review))
             late += evidence.canonical_version_problems(version, using=alias)
             if late:
                 raise CommandError("refusing to approve:\n  • "
@@ -396,6 +402,11 @@ class Command(trust.VersionFlagMixin, BaseCommand):
         write(f"  approved by {operator.username}")
         write(f"Trust is UNCHANGED. Promotion is separate: question_promote "
               f"--version {version.pk}.")
+
+    @staticmethod
+    def _reviewer_of(review):
+        """The technical reviewer this approval would rest on, or None."""
+        return review.reviewer_id if review is not None else None
 
     def _render_plan(self, question, reference, artifact, recomputed,
                      operator, executed_by, executed_at, identity, alias,

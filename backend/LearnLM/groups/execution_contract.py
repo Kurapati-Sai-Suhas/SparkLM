@@ -96,7 +96,6 @@ type it holds.
 """
 
 import json
-import os
 import re
 
 from groups import execution_adapter, structural_types
@@ -150,21 +149,28 @@ class UnknownExecutionContract(Exception):
 # omitted entirely unless an operator sets them — which restores exactly the
 # behaviour that shipped, while still allowing the limits to be pinned once
 # someone can confirm what the deployment accepts.
+#
+# QP-G94 (GR-145) SUPERSEDES the opt-in above. The deployment's limits are no
+# longer unknown: the 2026-10-04 identity snapshot read `/config_info`
+# (cpu_time_limit 5.0 / max 15, memory_limit 256000 / max 512000), and
+# certification has always sent exactly 5.0 / 256000 explicitly. Grading
+# sending NOTHING while certification sent those values made the two record
+# different runtime identities (review E-10). Every submission now carries
+# the ONE effective policy, `common.execution_config.judge0_limits()`:
+# 5.0 s / 256000 KB unless JUDGE0_CPU_TIME_LIMIT / JUDGE0_MEMORY_LIMIT
+# override them, validated against Judge0 CE's documented maxima so a typo
+# fails closed instead of turning every learner submission into a 503.
 def judge0_resource_limits():
     """
-    The limit fields to merge into a Judge0 submission, or {} when unset.
-
-    Empty is the default and means "whatever the instance is configured for",
-    which is what production has always done.
+    The limit fields merged into EVERY Judge0 submission (grading, Oracle,
+    quality gate, certification): the effective limits from
+    `common.execution_config.judge0_limits()` — never empty. Raises
+    `ExecutionConfigError` (a ValueError) for a misconfigured value, before
+    any request is built.
     """
-    limits = {}
-    cpu = os.getenv("JUDGE0_CPU_TIME_LIMIT", "").strip()
-    memory = os.getenv("JUDGE0_MEMORY_LIMIT", "").strip()
-    if cpu:
-        limits["cpu_time_limit"] = float(cpu)
-    if memory:
-        limits["memory_limit"] = int(memory)
-    return limits
+    from common import execution_config
+
+    return execution_config.judge0_limits()
 
 
 # ─────────────────────────────────────────────────────────────

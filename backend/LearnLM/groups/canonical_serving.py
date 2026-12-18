@@ -46,10 +46,14 @@ learner messages name no hidden case, expected output, reference or harness.
 The predicate's own reasons stay server-side (`LanguageState.reasons`).
 """
 
+import contextlib
+import contextvars
+import functools
 import hashlib
 import html
 import logging
 import os
+import threading
 from dataclasses import dataclass, field
 
 from common import languages as language_registry
@@ -79,6 +83,12 @@ LANGUAGE_NOT_CERTIFIED = "language_not_certified"
 CERTIFICATION_STALE = "certification_stale"
 #: The shared predicate is missing or raised: fail closed.
 PREDICATE_UNAVAILABLE = "eligibility_predicate_unavailable"
+#: Per language: the VERSION is not eligible (not current/activated, not
+#: published, no promoted approval, an educational or technical block...).
+QUESTION_NOT_ELIGIBLE = "question_not_eligible"
+#: Flag ON: the question fails a deliverability quarantine every served
+#: question must pass (placeholder statement, M17 structural escape).
+NOT_DELIVERABLE = "question_not_deliverable"
 
 #: Learner-facing text per code. Generic on purpose.
 MESSAGES = {
@@ -94,6 +104,9 @@ MESSAGES = {
     CERTIFICATION_STALE: "This language's certification for this question "
                          "is out of date.",
     PREDICATE_UNAVAILABLE: "This language cannot be offered right now.",
+    QUESTION_NOT_ELIGIBLE: "This question is not available in this language "
+                           "right now.",
+    NOT_DELIVERABLE: "This question is not available right now.",
 }
 
 RUN_MODE_CANONICAL = "canonical_harness"
@@ -159,8 +172,31 @@ def _predicate():
     return getattr(trust_derivation, "canonical_language_eligibility", None)
 
 
-def language_eligibility(version, language, using="default"):
-    """(eligible, reasons, code) from the shared predicate. Fails CLOSED."""
+def serving_code(reasons):
+    """
+    The serving refusal code for a NOT-eligible decision, from the
+    predicate's structured reason CODES (QP-G94) — never from their wording.
+    Most specific first: an unsupported language, a stale certification,
+    any other certification gap, then a version-level gap. A reason with no
+    known code (a plain string) gives the generic LANGUAGE_NOT_CERTIFIED:
+    the label is only a label, and the decision is already "not eligible".
+    """
+    from groups import trust_derivation as td
+
+    codes = set(td.reason_codes(reasons))
+    if td.UNSUPPORTED_LANGUAGE in codes:
+        return LANGUAGE_UNSUPPORTED
+    if td.STALE_CERTIFICATION in codes:
+        return CERTIFICATION_STALE
+    if codes & td.CERTIFICATION_CODES:
+        return LANGUAGE_NOT_CERTIFIED
+    if codes and codes <= td.VERSION_CODES:
+        return QUESTION_NOT_ELIGIBLE
+    return LANGUAGE_NOT_CERTIFIED
+
+
+def _evaluate(version, language, using):
+    """(eligible, reasons, code) straight from the shared predicate."""
     predicate = _predicate()
     if predicate is None:
         return False, ["trust_derivation.canonical_language_eligibility is "
@@ -174,13 +210,209 @@ def language_eligibility(version, language, using="default"):
                        language)
         return False, [f"the predicate raised {type(exc).__name__}"], \
             PREDICATE_UNAVAILABLE
-    reasons = [str(reason) for reason in (reasons or [])]
-    if eligible is True:
+    reasons = list(reasons or [])
+    if eligible is True and not reasons:
         return True, reasons, None
-    code = (CERTIFICATION_STALE
-            if any("is stale" in reason.lower() for reason in reasons)
-            else LANGUAGE_NOT_CERTIFIED)
-    return False, reasons, code
+    if eligible is True:
+        # "Eligible" with reasons is ambiguous: fail closed.
+        return False, reasons, LANGUAGE_NOT_CERTIFIED
+    return False, reasons, serving_code(reasons)
+
+
+def language_eligibility(version, language, using="default"):
+    """(eligible, reasons, code) from the shared predicate, through the
+    GR-149 cache (`eligibility_cache`). Fails CLOSED."""
+    return eligibility_cache.decide(version, language, using)
+
+
+# ═════════════════════════════════════════════════════════════
+# GR-149: caching eligibility decisions (must exist before D6)
+# ═════════════════════════════════════════════════════════════
+#
+# Two layers, both keyed so that a decision is never reused across a change
+# of anything it depends on:
+#
+#   1. a PER-REQUEST memo (`request_scope`): one decision per (alias,
+#      version id, version digest, language) for the life of one request or
+#      agent tool call, so the predicate runs once per language however many
+#      times `_servable_questions()` is evaluated. Always on inside a scope.
+#   2. an optional PROCESS cache with a short TTL, OFF unless
+#      `SPARKLM_ELIGIBILITY_CACHE_TTL` is a positive number of seconds
+#      (capped at MAX_TTL_SECONDS). Its key is
+#      `trust_derivation.eligibility_fingerprint`: every input of the
+#      decision (version id + digest, activation, approvals + promotion
+#      stamps, educational and technical reviews, quality runs, Oracle
+#      executions, references, certification headers and probes, the
+#      configured runtime's latest observation, question status/trust, and
+#      the trust-policy identity). Any change -> a different key -> a miss.
+#
+# Fail closed: if the fingerprint cannot be computed the cache is BYPASSED
+# (a fresh decision is made). A decision is stored only when the
+# fingerprint read AFTER the decision equals the one read before it (state
+# that moved mid-decision is never cached). A predicate failure is never
+# cached. An entry expires at the earlier of its TTL and the moment the
+# runtime observation leaves the monitor window.
+
+#: Process-cache TTL, seconds. Unset, empty, non-numeric or <= 0 -> OFF.
+CACHE_TTL_ENV = "SPARKLM_ELIGIBILITY_CACHE_TTL"
+MAX_TTL_SECONDS = 60
+MAX_ENTRIES = 4096
+
+_REQUEST_MEMO = contextvars.ContextVar("canonical_eligibility_memo",
+                                       default=None)
+
+
+@contextlib.contextmanager
+def request_scope():
+    """One per-request memo of eligibility decisions (nested scopes share
+    the outermost one)."""
+    if _REQUEST_MEMO.get() is not None:
+        yield
+        return
+    token = _REQUEST_MEMO.set({})
+    try:
+        yield
+    finally:
+        _REQUEST_MEMO.reset(token)
+
+
+def per_request(function):
+    """Run `function` inside `request_scope()`."""
+    @functools.wraps(function)
+    def wrapper(*args, **kwargs):
+        with request_scope():
+            return function(*args, **kwargs)
+    return wrapper
+
+
+def cache_ttl_seconds():
+    # The literal name: common/test_feature_flags.py scans for it.
+    raw = os.getenv("SPARKLM_ELIGIBILITY_CACHE_TTL", "").strip()
+    try:
+        value = float(raw)
+    except ValueError:
+        return 0.0
+    if value != value or value <= 0:                       # NaN or off
+        return 0.0
+    return min(value, float(MAX_TTL_SECONDS))
+
+
+class EligibilityCache:
+    """See the section comment. Thread-safe; one per process."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._entries = {}
+        self.stats = {"hits": 0, "misses": 0, "stored": 0, "bypassed": 0,
+                      "unstable": 0}
+
+    def clear(self):
+        with self._lock:
+            self._entries.clear()
+            for key in self.stats:
+                self.stats[key] = 0
+
+    def __len__(self):
+        with self._lock:
+            return len(self._entries)
+
+    # ── the two layers ──────────────────────────────────────────
+
+    def decide(self, version, language, using="default"):
+        memo = _REQUEST_MEMO.get()
+        memo_key = (using, version.pk, getattr(version, "digest", None),
+                    language)
+        if memo is not None and memo_key in memo:
+            return self._copy(memo[memo_key])
+        result = self._decide(version, language, using)
+        if memo is not None:
+            memo[memo_key] = self._freeze(result)
+        return self._copy(result)
+
+    def _decide(self, version, language, using):
+        ttl = cache_ttl_seconds()
+        if ttl <= 0:
+            return _evaluate(version, language, using)
+        from django.utils import timezone
+
+        from groups import trust_derivation as td
+
+        try:
+            key, observed_until = td.eligibility_fingerprint(
+                version, language, using)
+        except Exception as exc:                             # noqa: BLE001
+            self._count("bypassed")
+            logger.warning("eligibility fingerprint unavailable (%s); "
+                           "cache bypassed", type(exc).__name__)
+            return _evaluate(version, language, using)
+        now = timezone.now()
+        hit = self._get(key, now)
+        if hit is not None:
+            self._count("hits")
+            return hit
+        self._count("misses")
+        result = _evaluate(version, language, using)
+        if result[2] == PREDICATE_UNAVAILABLE:
+            return result
+        try:
+            after, _ = td.eligibility_fingerprint(version, language, using)
+        except Exception:                                    # noqa: BLE001
+            self._count("bypassed")
+            return result
+        if after != key:
+            # Something the decision depends on changed while it was being
+            # made: the decision may mix two states. Not cached.
+            self._count("unstable")
+            return result
+        import datetime
+
+        expires = now + datetime.timedelta(seconds=ttl)
+        if observed_until is not None:
+            expires = min(expires, observed_until)
+        if expires > now:
+            self._put(key, result, expires)
+        return result
+
+    # ── storage ─────────────────────────────────────────────────
+
+    @staticmethod
+    def _freeze(result):
+        eligible, reasons, code = result
+        return (eligible, tuple(reasons), code)
+
+    @staticmethod
+    def _copy(result):
+        eligible, reasons, code = result
+        return eligible, list(reasons), code
+
+    def _count(self, name):
+        with self._lock:
+            self.stats[name] += 1
+
+    def _get(self, key, now):
+        with self._lock:
+            entry = self._entries.get(key)
+            if entry is None:
+                return None
+            expires, result = entry
+            if expires <= now:
+                del self._entries[key]
+                return None
+            return self._copy(result)
+
+    def _put(self, key, result, expires):
+        with self._lock:
+            if len(self._entries) >= MAX_ENTRIES:
+                # Drop the entries closest to expiry (oldest first).
+                for stale in sorted(self._entries,
+                                    key=lambda k: self._entries[k][0])[
+                                        :max(1, MAX_ENTRIES // 8)]:
+                    del self._entries[stale]
+            self._entries[key] = (expires, self._freeze(result))
+            self.stats["stored"] += 1
+
+
+eligibility_cache = EligibilityCache()
 
 
 # ═════════════════════════════════════════════════════════════
@@ -369,11 +601,33 @@ def _gradable(spec):
         spec.kind, (k.OperationsKind, k.IoStreamKind))
 
 
-def serving_for(question, using="default", *, version=None):
+def _undeliverable(question_ids, using):
+    """
+    The ids among `question_ids` that fail a deliverability quarantine every
+    served question must pass (review E-12): a placeholder statement, or a
+    declared structure its contract cannot build
+    (`deliverability.undeliverable_ids`, M17). GR-124 is checked by status.
+    The legacy "has hidden test cases" quarantine is NOT applied: a
+    canonical question is graded from its version's spec, not its legacy
+    suite.
+    """
+    from groups import deliverability
+    from groups.models import Question
+
+    rows = Question.objects.using(using).filter(pk__in=list(question_ids))
+    bad = set(rows.filter(content__icontains=Question.PLACEHOLDER_MARKER)
+              .values_list("pk", flat=True))
+    bad |= set(deliverability.undeliverable_ids(rows))
+    return bad
+
+
+def serving_for(question, using="default", *, version=None,
+                undeliverable=None):
     """
     None for a question this module does not govern (legacy); otherwise the
     `Serving` of its canonical-current version. With the flag OFF it is
-    always withheld and nothing is evaluated.
+    always withheld and nothing is evaluated. `undeliverable`: the ids
+    already known to fail deliverability (a batch caller computes it once).
     """
     from groups import question_versions
     from groups.canonical import bindings
@@ -389,6 +643,11 @@ def serving_for(question, using="default", *, version=None):
         return serving
     if question.status in NOT_SERVABLE_STATUSES:
         serving.code = STATUS_NOT_SERVABLE
+        return serving
+    if undeliverable is None:
+        undeliverable = _undeliverable([question.pk], using)
+    if question.pk in undeliverable:
+        serving.code = NOT_DELIVERABLE
         return serving
     spec, _problem = question_versions.spec_for(version, using)
     if spec is None:
@@ -447,10 +706,14 @@ def restrict(legacy_queryset, using="default"):
     if not enabled():
         return queryset
     versions = {row.pk: row for row in _versions(current.values(), using)}
+    # E-12: a re-added canonical question passes the same deliverability
+    # quarantines as every legacy one (and GR-124, in `serving_for`).
+    undeliverable = _undeliverable(current, using)
     servable = []
     for question in Question.objects.using(using).filter(pk__in=sorted(current)):
         serving = serving_for(question, using,
-                              version=versions.get(current[question.pk]))
+                              version=versions.get(current[question.pk]),
+                              undeliverable=undeliverable)
         if serving is not None and serving.servable:
             servable.append(question.pk)
     if not servable:

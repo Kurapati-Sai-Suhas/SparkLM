@@ -211,8 +211,10 @@ def test_refusal_codes_stale_unsupported_and_predicate_missing(
     def stale(version, language, **_):
         if language == "python":
             return True, []
-        return False, ["certification 4 (version 2) is stale: "
-                       "harness_digest changed"]
+        # QP-G94: serving maps the reason's CODE, never its wording.
+        return False, [td.Reason(td.STALE_CERTIFICATION,
+                                 "certification 4 (version 2) is stale: "
+                                 "harness_digest changed")]
 
     monkeypatch.setattr(td, "canonical_language_eligibility", stale,
                         raising=False)

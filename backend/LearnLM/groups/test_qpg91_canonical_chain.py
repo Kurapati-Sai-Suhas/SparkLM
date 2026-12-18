@@ -176,6 +176,14 @@ def approve(version, people, run, review, digest, who="approver", *extra):
                    "--confirm", *extra)
 
 
+def activate(version, people, reason, who="approver"):
+    """`activate_version` (QP-G94, GR-144): the canonical version becomes
+    the question's current content — the step before promotion."""
+    return run_cmd("activate_version", "--version", version.pk, "--reason",
+                   reason, "--operator", people[who].username, "--local",
+                   "--apply", "--confirm")
+
+
 def promote(version, people, who="approver"):
     return run_cmd("question_promote", "--version", version.pk,
                    "--operator", people[who].username, "--confirm")
@@ -746,11 +754,10 @@ def test_full_chain_on_the_configured_runtime_fake(question, people,
     eligible, reasons = td.canonical_language_eligibility(
         version, "python", require_published=False)
     assert not eligible and any("not ACTIVATED" in r for r in reasons)
-    # No activation writer exists yet (owner decision); the test records one
-    # directly, as that future writer would.
-    VersionActivation.objects.create(question=question, version=version,
-                                     activated_by=people["approver"],
-                                     reason="g92 E-01 test activation")
+    # The activation writer (QP-G94, GR-144), through the real command.
+    activate(version, people, "g92 E-01 test activation")
+    assert VersionActivation.objects.get(question=question).version_id == \
+        version.pk
 
     promote(version, people)
     question.refresh_from_db()
@@ -927,9 +934,27 @@ def test_e02_a_provider_failure_mid_campaign_records_nothing(
                 "judge0", "--record", "--confirm", "--max-submissions",
                 GATE_BUDGET)
     assert not QualityRun.objects.filter(question_version=version).exists()
-    # The provider recovers: a clean run records PASS and is not
-    # contradicted by any stored provider-failure run.
+    # QP-G94 (GR-148): the interrupted run holds a (possibly) billed spend in
+    # the durable ledger, so a FRESH run is refused before any POST — it
+    # would pay for the completed executions again.
+    from groups.judge0_ledger import Judge0LedgerRun
+    ledger_run = Judge0LedgerRun.objects.get(purpose="QUALITY_GATE")
     fake.on_post = None
+    posts = fake.posts
+    with pytest.raises(CommandError, match="unfinished") as caught:
+        run_cmd("quality_gate", "--version", version.pk, "--spec", spec,
+                "--operator", people["author"].username, "--runner",
+                "judge0", "--record", "--confirm", "--max-submissions",
+                GATE_BUDGET)
+    assert str(ledger_run.run_id) in str(caught.value)
+    assert fake.posts == posts
+    assert not QualityRun.objects.filter(question_version=version).exists()
+    # The operator abandons the interrupted run (an attributed decision);
+    # the provider has recovered: a clean run records PASS and is not
+    # contradicted by any stored provider-failure run.
+    run_cmd("judge0_ledger", "abandon", "--run", ledger_run.run_id,
+            "--operator", people["approver"].username, "--reason",
+            "provider recovered; re-running the campaign", "--confirm")
     run_cmd("quality_gate", "--version", version.pk, "--spec", spec,
             "--operator", people["author"].username, "--runner", "judge0",
             "--record", "--confirm", "--max-submissions", GATE_BUDGET)
@@ -956,9 +981,7 @@ def _approved_and_activated_on_fake(question, people, tmp_path):
     review = record_review(version, people, run, digest)
     educate(version, people)
     approve(version, people, run, review, digest)
-    VersionActivation.objects.create(question=question, version=version,
-                                     activated_by=people["approver"],
-                                     reason="g92 mutation-gap test")
+    activate(version, people, "g92 mutation-gap test")
     return version, run
 
 

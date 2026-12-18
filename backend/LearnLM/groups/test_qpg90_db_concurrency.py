@@ -137,6 +137,18 @@ def at_commit(event, statement, locktype, mode):
         "transactionid", "COMMIT", "transactionid", "ShareLock")
 
 
+def at_educational_lock(event, statement, locktype, mode):
+    """QP-G94 (GR-153): a technical ACCEPT re-checks reviewer separation
+    under the educational advisory lock (47033) that publication also
+    holds, so it now waits BEFORE its insert rather than at COMMIT."""
+    return (event, statement, locktype, mode) == (
+        "advisory", "SELECT", "advisory", "ExclusiveLock")
+
+
+def at_commit_or_educational_lock(*row):
+    return at_commit(*row) or at_educational_lock(*row)
+
+
 def ready_to_publish(world):
     world.through_quality()
     world.record()
@@ -213,12 +225,13 @@ def test_b_an_accept_recorded_during_publication_waits_for_it(
                                            decision="accept"))
     recorder.start()
     try:
-        waits = wait_until_lock_wait(recorder, at_commit)
+        waits = wait_until_lock_wait(recorder, at_commit_or_educational_lock)
         OBSERVED["B"] = waits
         assert waits is not None, (
             f"the ACCEPT committed while publication held the question lock "
             f"(error: {recorder.error!r})")
-        assert any(at_commit(*row) for row in waits), waits
+        assert any(at_commit_or_educational_lock(*row) for row in waits), \
+            waits
     finally:
         release.set()
         publisher.join(DEADLINE)

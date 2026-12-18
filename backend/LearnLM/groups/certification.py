@@ -437,8 +437,40 @@ def certify(version, language, *, runner, runtime_identity, recorded_by,
     (header or None, created, plan) for one certification run. Refuses
     (CertificationRefused) before executing anything when a precondition
     fails; `record=False` executes nothing and writes nothing.
+
+    QP-G94 (GR-146): the three phases are also available separately —
+    `prepare_certification` (validate, no execution, no write),
+    `run_probes` (execution, NO transaction open) and
+    `write_certification` (one short transaction) — so the Judge0 command
+    can record its runtime identity and close its execution ledger in the
+    same short transaction as the evidence.
     """
-    from groups.models import CertificationEvidence, LanguageCertification
+    prepared = prepare_certification(version, language, runner=runner,
+                                     runtime_identity=runtime_identity,
+                                     using=using)
+    if prepared["reusable"] is not None:
+        return prepared["reusable"], False, prepared["plan"]
+    if not record:
+        return None, False, prepared["plan"]
+    rows, blockers = run_probes(version, prepared["spec"], language, runner,
+                                prepared["reference"], using)
+    header = write_certification(prepared, rows, blockers,
+                                 runtime_identity=runtime_identity,
+                                 recorded_by=recorded_by, using=using)
+    return header, True, prepared["plan"]
+
+
+def prepare_certification(version, language, *, runner, runtime_identity,
+                          using="default"):
+    """
+    Every precondition of a certification run, checked BEFORE execution:
+    {"spec", "digests", "reference", "plan", "reusable"}. `reusable` is an
+    identical PASS header already recorded on a SAVED `runtime_identity`
+    (content-addressed reuse), else None. `runtime_identity` may be an
+    UNSAVED instance (the Judge0 command records its identity only with the
+    evidence): its pairing is checked, reuse is not possible.
+    """
+    from groups.models import LanguageCertification
 
     spec, problem = question_versions.spec_for(version, using)
     if spec is None:
@@ -463,24 +495,65 @@ def certify(version, language, *, runner, runtime_identity, recorded_by,
             "standin": is_standin(runtime_identity),
             "reference": reference.pk if reference else None, **digests}
 
-    latest = (LanguageCertification.objects.using(using)
-              .filter(version=version, language=language,
-                      runtime_identity=runtime_identity,
-                      verdict=LanguageCertification.VERDICT_PASS,
-                      policy_version=POLICY_VERSION)
-              .order_by("-created_at", "-pk").first())
-    # Reuse only what was measured against the reference that is current now
-    # (QP-G90 review D-01): cert-policy-1 requires REFERENCE_PARITY (D2), so
-    # a replaced reference, or none at all, is a different certification.
-    if latest is not None and reference is not None and all(
-            getattr(latest, key) == value for key, value in digests.items()) \
-            and reference_matches(latest, reference):
-        return latest, False, plan
-    if not record:
-        return None, False, plan
+    reusable = None
+    if runtime_identity.pk is not None:
+        latest = (LanguageCertification.objects.using(using)
+                  .filter(version=version, language=language,
+                          runtime_identity=runtime_identity,
+                          verdict=LanguageCertification.VERDICT_PASS,
+                          policy_version=POLICY_VERSION)
+                  .order_by("-created_at", "-pk").first())
+        # Reuse only what was measured against the reference that is
+        # current now (QP-G90 review D-01): cert-policy-1 requires
+        # REFERENCE_PARITY (D2), so a replaced reference, or none at all, is
+        # a different certification.
+        if latest is not None and reference is not None and all(
+                getattr(latest, key) == value
+                for key, value in digests.items()) \
+                and reference_matches(latest, reference):
+            reusable = latest
+    return {"spec": spec, "digests": digests, "reference": reference,
+            "plan": plan, "reusable": reusable, "version": version,
+            "language": language}
 
-    rows, blockers = run_probes(version, spec, language, runner, reference,
-                                using)
+
+def binding_changes(prepared, using="default"):
+    """
+    Why the certification prepared BEFORE execution no longer describes the
+    version (GR-132 shape, re-derived at write time): a generator, grader,
+    harness or the reference in force moved while the probes ran. [] when
+    the measurement still describes it.
+    """
+    version, language = prepared["version"], prepared["language"]
+    problems = []
+    if current_digests(version, prepared["spec"], language,
+                       using) != prepared["digests"]:
+        problems.append("the binding (generator, grader, starter or "
+                        "harness) changed while the probes ran")
+    fresh = reference_for(version.question_id, language, using)
+    before = prepared["reference"]
+    if (fresh is None) != (before is None) or (
+            fresh is not None and (fresh.pk != before.pk
+                                   or fresh.source_hash !=
+                                   before.source_hash)):
+        problems.append("the reference in force changed while the probes "
+                        "ran")
+    return problems
+
+
+def write_certification(prepared, rows, blockers, *, runtime_identity,
+                        recorded_by, using="default", before_commit=None):
+    """
+    The header and its evidence rows, in ONE short transaction under the
+    version's advisory lock (47032). `before_commit(header)`, if given, runs
+    inside the same transaction (the Judge0 command closes its execution
+    ledger there): it either commits with the evidence or not at all.
+    """
+    from groups.models import CertificationEvidence, LanguageCertification
+
+    version, language = prepared["version"], prepared["language"]
+    spec, digests = prepared["spec"], prepared["digests"]
+    reference = prepared["reference"]
     run_id = uuid.uuid4()
     now = timezone.now()
     for row in rows:
@@ -532,7 +605,9 @@ def certify(version, language, *, runner, runtime_identity, recorded_by,
             blockers=blockers, recorded_by_id=recorded_by.pk, **digests)
         header.full_clean()
         header.save(using=using)
-    return header, True, plan
+        if before_commit is not None:
+            before_commit(header)
+    return header
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -707,7 +782,7 @@ def _execute_case(spec, case, harness, language, reference, runner, runs):
 
 def oracle_execute_canonical(version, *, runner, runtime_identity, operator,
                              using="default", runs=ORACLE_REQUIRED_RUNS,
-                             report=None):
+                             report=None, before_commit=None):
     """
     Run the reference-language reference on every spec case `runs` times
     and record every execution (QP-G91: the body of `oracle_execute
@@ -757,12 +832,22 @@ def oracle_execute_canonical(version, *, runner, runtime_identity, operator,
                                 outputs[0] if outputs else "", status,
                                 runtime_identity, operator, outcome)]
         planned.append((case, outcome, recon, detail, rows))
+    if getattr(runner, "incomplete", False):
+        # QP-G94 (GR-148, corrects E-08): a Judge0 run the provider
+        # interrupted records NOTHING — not even UNAVAILABLE rows. Its
+        # completed executions stay in the execution ledger, and a resume
+        # (`--resume RUN_ID`) replays them without paying again.
+        raise (getattr(runner, "fatal", None)
+               or judge0_certification.Judge0RunInterrupted(
+                   "the Oracle run is incomplete", outcome="INCOMPLETE"))
     recorded = []
     with transaction.atomic(using=using):
         for _case, _outcome, _recon, _detail, rows in planned:
             for row in rows:
                 row.save(using=using)
                 recorded.append(row)
+        if before_commit is not None:
+            before_commit(recorded)
     if isinstance(report, list):
         report.extend({"case_id": case.id, "outcome": outcome,
                        "reconciliation": recon, "detail": detail,

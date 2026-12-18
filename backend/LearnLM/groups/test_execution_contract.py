@@ -616,9 +616,11 @@ def _capture_judge0_payload(monkeypatch):
     return captured
 
 
-def test_judge0_limits_are_omitted_unless_configured(monkeypatch):
+def test_judge0_limits_default_to_the_one_certified_policy(monkeypatch):
     """
-    The correction from P2.6's own adversarial review.
+    QP-G94 (GR-145) supersedes the P2.6 opt-in below: every submission now
+    carries the ONE effective limit policy (5.0 s / 256000 KB unless
+    overridden) that certification is bound to. Historical note from P2.6:
 
     Sending limits unconditionally looked free — they were "Judge0 CE's
     documented defaults" — but Judge0 enforces max_cpu_time_limit server-side
@@ -633,8 +635,8 @@ def test_judge0_limits_are_omitted_unless_configured(monkeypatch):
 
     captured = _capture_judge0_payload(monkeypatch)
 
-    assert "cpu_time_limit" not in captured
-    assert "memory_limit" not in captured
+    assert captured["cpu_time_limit"] == 5.0
+    assert captured["memory_limit"] == 256000
 
 
 def test_judge0_limits_are_sent_when_an_operator_configures_them(monkeypatch):

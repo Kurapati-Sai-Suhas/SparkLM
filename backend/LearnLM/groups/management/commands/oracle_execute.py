@@ -46,11 +46,17 @@ from django.contrib.auth import get_user_model
 from django.core.management.base import BaseCommand, CommandError
 
 from common import languages
-from groups import oracle_pipeline
+from groups import judge0_certification, oracle_pipeline
 from groups.execution_contract import judge0_resource_limits
 from groups.management.commands import _preimage_ops as ops
 from groups.management.commands import _question_trust as trust
 from groups.models import Question
+
+
+def certification_module():
+    from groups import certification
+
+    return certification
 
 
 class Command(trust.VersionFlagMixin, BaseCommand):
@@ -76,6 +82,11 @@ class Command(trust.VersionFlagMixin, BaseCommand):
                  "database access only — Judge0 is reached over HTTP.")
         trust.add_version_argument(parser)
         trust.add_submission_budget_argument(parser)
+        parser.add_argument(
+            "--resume", metavar="RUN_ID", default=None,
+            help="Canonical branch with --runner judge0: resume an unfinished "
+                 "Judge0 ledger run (QP-G94). Completed results are replayed, "
+                 "pending tokens re-polled; nothing is paid twice.")
         parser.add_argument(
             "--runner", choices=("local", "judge0"), default="judge0",
             help="Canonical branch only: `local` executes on this machine "
@@ -104,7 +115,13 @@ class Command(trust.VersionFlagMixin, BaseCommand):
             ops.render_identity(self, identity, operator)
             self.stdout.write("")
 
-        limits = judge0_resource_limits()
+        try:
+            # QP-G94 (GR-145): the ONE effective limits policy, never empty;
+            # a misconfigured value refuses before any request.
+            limits = judge0_resource_limits()
+        except ValueError as exc:
+            raise CommandError(f"refusing before any request: {exc}") \
+                from exc
         if record and not limits:
             # An unbounded execution has no defined semantics: a case that
             # "passed" may simply have been given more time than a learner
@@ -168,6 +185,8 @@ class Command(trust.VersionFlagMixin, BaseCommand):
         if options.get("questions") or options["all"]:
             raise CommandError("--version selects the question; do not "
                                "combine it with --question or --all")
+        if options.get("resume") and options["runner"] != "judge0":
+            raise CommandError("--resume applies to --runner judge0 only")
         version, spec, _question = trust.resolve_canonical(
             options["version_id"], None, alias)
         problems = evidence.canonical_version_problems(version, using=alias)
@@ -182,6 +201,10 @@ class Command(trust.VersionFlagMixin, BaseCommand):
             else:
                 ops.gate_write_privilege(alias,
                                          required=ops.ORACLE_EXECUTE_PROBE)
+            # QP-G94 D-F2 (P2): the COMPLETE canonical grant list, reads
+            # included, before the first billed submission.
+            ops.gate_write_privilege(
+                alias, required=ops.CANONICAL_COMMAND_PROBES["oracle_execute"])
             # No env-limit check here: the Judge0 certification runner sends
             # its own explicit limits, and pairing requires the identity to
             # record exactly those (Agent B, S12).
@@ -219,14 +242,42 @@ class Command(trust.VersionFlagMixin, BaseCommand):
                 f"{certification.ORACLE_REQUIRED_RUNS}x each; nothing "
                 f"executed or recorded. Re-run with --execute."))
             return
+        store = self._judge0_ledger(options, runner, runtime, version, spec,
+                                    operator, alias)
         report = []
+        close = None
+        if store is not None:
+            def _close(recorded):
+                store.complete({"artifact": "OracleExecution",
+                                "rows": len(recorded),
+                                **runner.counts()})
+            close = _close
         try:
             rows = certification.oracle_execute_canonical(
                 version, runner=runner, runtime_identity=runtime,
-                operator=operator, using=alias, report=report)
+                operator=operator, using=alias, report=report,
+                before_commit=close)
         except certification.CertificationRefused as exc:
             raise CommandError(f"refusing to run the canonical Oracle: "
                                f"{exc}") from exc
+        except judge0_certification.Judge0RunInterrupted as exc:
+            run_id = store.run.run_id if store is not None else None
+            from groups import judge0_ledger as jl
+
+            advice = (jl.next_step(store) if store is not None else
+                      f"Ledger run {run_id} keeps every submission made; "
+                      f"resume with --resume {run_id}, or close it with "
+                      f"`judge0_ledger abandon --run {run_id}`.")
+            raise CommandError(
+                f"INCOMPLETE — no Oracle row recorded: {exc.reason} "
+                f"[{runner.counts()}]. {advice}") from exc
+        finally:
+            if store is not None:
+                store.release()
+        if store is not None:
+            store.note_completed()
+            write(f"  ledger run          {store.run.run_id} COMPLETED "
+                  f"[{runner.counts()}]")
         for case in report:
             line = (f"  case {case['case_id']}: {case['outcome']}"
                     + (f" {case['reconciliation']}"
@@ -238,6 +289,43 @@ class Command(trust.VersionFlagMixin, BaseCommand):
                      if c["reconciliation"] == certification.RECON_AGREEMENT)
         write(f"  {len(rows)} execution(s) recorded; {agreed}/{len(report)} "
               f"case(s) agree with the spec")
+
+    def _judge0_ledger(self, options, runner, runtime, version, spec,
+                       operator, alias):
+        """
+        QP-G94: for the Judge0 runner only — re-observe the live runtime
+        and compare it with the certified identity (GR-147), then open or
+        resume the durable execution ledger (GR-148). Both happen before
+        any submission; a refusal sends nothing and writes nothing but
+        (for a ledger already opened) the ledger itself.
+        """
+        from groups import judge0_certification as j0
+
+        if not isinstance(runner, j0.Judge0CertificationRunner):
+            if options.get("resume"):
+                raise CommandError("--resume applies to --runner judge0 only")
+            return None
+        _language, reference, _problems = \
+            certification_module().canonical_reference_problems(version,
+                                                                alias)
+        try:
+            observed = j0.reobserve(runner, runtime)
+            self.stdout.write(
+                f"  runtime re-observed {observed.digest()[:16]} == certified "
+                f"runtime {runtime.pk} (GR-147)")
+            return j0.attach_ledger(
+                runner, purpose="ORACLE", version=version, observed=observed,
+                runtime_identity=runtime,
+                planned=len(spec.cases)
+                * certification_module().ORACLE_REQUIRED_RUNS,
+                plan={"version": version.pk, "reference": reference.pk,
+                      "reference_source_hash": reference.source_hash,
+                      "runs": certification_module().ORACLE_REQUIRED_RUNS,
+                      "cases": [case.id for case in spec.cases]},
+                operator=operator, using=alias, resume=options.get("resume"))
+        except j0.Judge0RunRefused as exc:
+            raise CommandError(f"refusing to run the canonical Oracle "
+                               f"(nothing sent): {exc}") from exc
 
     # ── Inputs ────────────────────────────────────────────────────────────
 

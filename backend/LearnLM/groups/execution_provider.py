@@ -48,6 +48,15 @@ from groups import judge0_diagnostics
 #: Judge0 statuses that mean "not finished yet".
 _PENDING_STATUS_IDS = frozenset({1, 2})
 
+#: What `Judge0Provider.submit` knows about the POST it just made (QP-G94,
+#: GR-148). Recorded in the execution ledger; only ACCEPTED and TERMINAL
+#: carry a result path, only NOT_SUBMITTED may be retried without an
+#: operator, and UNKNOWN is never retried automatically.
+SUBMIT_ACCEPTED = "ACCEPTED"
+SUBMIT_TERMINAL = "TERMINAL"
+SUBMIT_NOT_SUBMITTED = "NOT_SUBMITTED"
+SUBMIT_UNKNOWN = "UNKNOWN"
+
 
 class ProviderMetadataError(Exception):
     """A metadata endpoint did not answer with usable data."""
@@ -260,6 +269,32 @@ class Judge0Provider:
         The payload never carries `wait`, `expected_output` or anything but
         the program, its stdin and the explicit `limits`.
         """
+        _outcome, token, verdict = self.submit(
+            source_code, language_id, stdin, limits=limits, timeout=timeout)
+        return token, verdict
+
+    def submit(self, source_code, language_id, stdin="", *, limits=None,
+               timeout=None):
+        """
+        ONE POST, as `create_submission`, plus WHAT IS KNOWN about whether a
+        billable submission now exists at the provider (QP-G94, GR-148):
+
+          SUBMIT_ACCEPTED       a token came back; poll it, never re-POST
+          SUBMIT_TERMINAL       the create response already carried a
+                                terminal status (token, if any, included)
+          SUBMIT_NOT_SUBMITTED  DEFINITELY no submission: the connection was
+                                never established, or the provider refused
+                                the request with a 4xx answer
+          SUBMIT_UNKNOWN        the POST may have been accepted and its
+                                answer was lost (read timeout, connection
+                                dropped after sending, a 5xx from a gateway,
+                                an unreadable 2xx body, a 2xx without a
+                                token). Never resubmitted automatically: the
+                                operator must reconcile (`judge0_ledger`).
+
+        Returns `(outcome, token, verdict)`; the verdict is exactly the one
+        `create_submission` returns.
+        """
         payload = _submission_payload(source_code, language_id, stdin, limits)
         self.request_counts["submit"] += 1
         try:
@@ -270,26 +305,38 @@ class Judge0Provider:
                 timeout=timeout or self.config.request_timeout_seconds)
             response.raise_for_status()
             data = response.json()
+        except requests.ConnectTimeout:
+            # Never connected: nothing was sent, so nothing was created.
+            return SUBMIT_NOT_SUBMITTED, None, _safe(_error(
+                "provider_unavailable", "connection timed out",
+                retryable=True))
         except requests.Timeout:
-            return None, _safe(_error("provider_unavailable",
-                                      "request timed out", retryable=True))
+            return SUBMIT_UNKNOWN, None, _safe(_error(
+                "provider_unavailable", "request timed out", retryable=True))
         except requests.RequestException as exc:
-            return None, _safe(self._failure_from(exc))
+            response = getattr(exc, "response", None)
+            outcome = (SUBMIT_NOT_SUBMITTED
+                       if response is not None
+                       and 400 <= response.status_code < 500
+                       else SUBMIT_UNKNOWN)
+            return outcome, None, _safe(self._failure_from(exc))
         except ValueError:
-            return None, _invalid("submission response is not JSON")
+            return SUBMIT_UNKNOWN, None, _invalid(
+                "submission response is not JSON")
         if not isinstance(data, dict):
-            return None, _invalid("submission response is not an object")
+            return SUBMIT_UNKNOWN, None, _invalid(
+                "submission response is not an object")
         token = data.get("token")
         token = token if isinstance(token, str) and token else None
         status_id = _status_id(data)
         if status_id is not None and status_id not in _PENDING_STATUS_IDS:
-            return token, strict_verdict(data, token)
+            return SUBMIT_TERMINAL, token, strict_verdict(data, token)
         if token is None:
-            return None, _safe(_error(
+            return SUBMIT_UNKNOWN, None, _safe(_error(
                 "protocol_failure",
                 "submission accepted without a token or a terminal status",
                 retryable=False))
-        return token, None
+        return SUBMIT_ACCEPTED, token, None
 
     def poll_submission(self, token, *, attempts, interval, deadline,
                         request_timeout):

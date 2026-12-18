@@ -43,6 +43,20 @@ from groups.models import (CodeSubmission, Question, Topic, UserCodingProfile,
                            UserTopicMastery)
 
 
+def _per_request(function):
+    """GR-149: one canonical eligibility decision per language for the
+    whole tool call (`canonical_serving.request_scope`)."""
+    import functools
+
+    @functools.wraps(function)
+    def wrapper(*args, **kwargs):
+        from groups import canonical_serving
+
+        with canonical_serving.request_scope():
+            return function(*args, **kwargs)
+    return wrapper
+
+
 class ToolError(Exception):
     """A tool refused. The orchestrator turns this into a retry or a stop."""
 
@@ -88,6 +102,7 @@ class RecommendationRejected(Exception):
     """
 
 
+@_per_request
 def validate_recommendation(session, question_id):
     """
     Re-check, at the answer boundary, a question id the model chose.
@@ -229,6 +244,7 @@ def get_learner_state(session):
     }
 
 
+@_per_request
 def get_candidate_problems(session, topic=None, limit=10):
     """
     Questions the backend is willing to serve, and the ONLY ids that become
@@ -361,6 +377,7 @@ def get_routing_signal(session):
     }
 
 
+@_per_request
 def get_problem_context(session, question_id):
     """
     What a learner is allowed to see about one offered question.
@@ -404,6 +421,7 @@ def get_problem_context(session, question_id):
     return context
 
 
+@_per_request
 def get_tutor_context(session, question_id):
     """
     Grounding for an explanation, for a question the learner has attempted.
@@ -445,6 +463,7 @@ def get_tutor_context(session, question_id):
     }
 
 
+@_per_request
 def grade_submission(session, question_id, language, source, commit=False,
                      runner=None):
     """

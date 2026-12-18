@@ -1,0 +1,10 @@
+{
+  "_note": "QP-G94 canary: one reference per language, entered and approved through reference_review (never by hand into the database).",
+  "references": {
+    "python": "class Solution:\n    def countMatches(self, nums, target):\n        return sum(1 for x in nums if x == target)\n",
+    "javascript": "class Solution {\n    countMatches(nums, target) {\n        let c = 0;\n        for (const x of nums) { if (x === target) c++; }\n        return c;\n    }\n}\n",
+    "java": "import java.util.stream.IntStream;\nclass Solution {\n    public int countMatches(int[] nums, int target) {\n        return (int) IntStream.of(nums).filter(x -> x == target).count();\n    }\n}\n",
+    "c": "int countMatches(int* nums, int numsSize, int target) {\n    int c = 0;\n    for (int i = 0; i < numsSize; i++) if (nums[i] == target) c++;\n    return c;\n}\n",
+    "cpp": "class Solution {\npublic:\n    int countMatches(vector<int>& nums, int target) {\n        int c = 0;\n        for (int x : nums) if (x == target) c++;\n        return c;\n    }\n};\n"
+  }
+}

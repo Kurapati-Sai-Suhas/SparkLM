@@ -570,14 +570,17 @@ class CommandTests(PipelineTestCase):
         import os
         from unittest import mock
 
+        # QP-G94 GR-145: limits are never empty now (5.0 / 256000 by
+        # default); what must refuse is a MISCONFIGURED limit.
         cleared = {k: v for k, v in os.environ.items()
                    if not k.startswith("JUDGE0_")}
+        cleared["JUDGE0_CPU_TIME_LIMIT"] = "not-a-number"
         with mock.patch.dict(os.environ, cleared, clear=True):
             with self.assertRaises(CommandError) as caught:
                 call_command("oracle_execute", "--question",
                              str(self.question.pk), "--execute",
                              "--operator", "reviewer")
-        self.assertIn("limits", str(caught.exception))
+        self.assertIn("JUDGE0_CPU_TIME_LIMIT", str(caught.exception))
 
     def test_execute_passes_the_limits_gate_when_limits_are_configured(self):
         """

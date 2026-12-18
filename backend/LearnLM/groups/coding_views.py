@@ -428,11 +428,12 @@ def _run_on_judge0(source_code: str, language: str, stdin: str = "") -> dict:
         "stdin":          base64.b64encode(stdin.encode()).decode() if stdin else "",
         "base64_encoded": True,
     }
-    # Opt-in only, empty unless an operator configures it (M2 P2.6). Judge0
-    # rejects submissions exceeding its server-side max_cpu_time_limit, and
-    # ours is UNKNOWN from this repository — JUDGE0_API_HOST is `sync: false`.
-    # A rejected submission becomes GradingUnavailable, so guessing here risks
-    # a 503 on every submission.
+    # QP-G94 (GR-145): the ONE effective limits policy, always sent
+    # (default 5.0 s / 256000 KB; JUDGE0_CPU_TIME_LIMIT / JUDGE0_MEMORY_LIMIT
+    # override it). Judge0 rejects a submission exceeding its server-side
+    # max_cpu_time_limit / max_memory_limit, which this repository cannot
+    # see: confirm the live maxima with `runtime_identity --check` before
+    # deploying (GR-158). A rejection becomes GradingUnavailable.
     payload.update(execution_contract.judge0_resource_limits())
 
     headers = _request_headers()
@@ -792,6 +793,8 @@ class CodeRunView(APIView):
     throttle_classes = [ClientIPScopedRateThrottle]
     throttle_scope = 'judge0'
 
+    # GR-149: one eligibility decision per language per request.
+    @canonical_serving.per_request
     def post(self, request):
         raw_code = request.data.get('code', '').strip()
         language = request.data.get('language', 'python')
@@ -910,6 +913,8 @@ class CodeSubmitView(APIView):
     throttle_classes = [ClientIPScopedRateThrottle]
     throttle_scope = 'judge0'
 
+    # GR-149: one eligibility decision per language per request.
+    @canonical_serving.per_request
     def post(self, request):
         serializer = CodeSubmitSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -1177,6 +1182,8 @@ class NextProblemView(APIView):
     throttle_classes = [ClientIPScopedRateThrottle]
     throttle_scope = 'recommend'
 
+    # GR-149: one eligibility decision per language per request.
+    @canonical_serving.per_request
     def get(self, request):
         from .hybrid_router import RoutingClassifier
         profile, _ = UserCodingProfile.objects.get_or_create(user=request.user)
@@ -1590,6 +1597,8 @@ class CodingOnboardingView(APIView):
     """
     permission_classes = [IsAuthenticated]
 
+    # GR-149: one eligibility decision per language per request.
+    @canonical_serving.per_request
     def post(self, request):
         known_topics = request.data.get('known_topics', [])
         # Learner-state mutation lives in the service under the profile

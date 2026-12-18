@@ -113,7 +113,9 @@ def test_the_only_write_is_the_recorded_run():
     exactly one `run.save(using=alias)` per branch: the legacy one inside
     `_record`, which `handle` reaches only when `--record` was given
     (QP-G87, GR-102), and the canonical one inside `_handle_canonical`
-    (QP-G91 S8), reached only past `if structural or not recording: return`.
+    (QP-G91 S8), now inside `_campaign` (QP-G94 GR-146: the provider calls
+    run outside any transaction, then one short write), reached only past
+    `if not recording: return`.
     """
     tree = ast.parse(inspect.getsource(cmd))
     writes = [node for node in ast.walk(tree)
@@ -130,14 +132,19 @@ def test_the_only_write_is_the_recorded_run():
                     if isinstance(node, ast.FunctionDef) and node.name == name)
 
     record = function("_record")
-    canonical = function("_handle_canonical")
+    canonical = function("_campaign")
     assert sum(w in list(ast.walk(record)) for w in writes) == 1
     assert sum(w in list(ast.walk(canonical)) for w in writes) == 1
+
+    def negates_recording(test):
+        return isinstance(test, ast.UnaryOp) and \
+            getattr(test.operand, "id", "") == "recording"
+
     guard = [node for node in ast.walk(canonical)
-             if isinstance(node, ast.If) and isinstance(node.test, ast.BoolOp)
-             and any(isinstance(v, ast.UnaryOp)
-                     and getattr(v.operand, "id", "") == "recording"
-                     for v in node.test.values)
+             if isinstance(node, ast.If)
+             and (negates_recording(node.test)
+                  or (isinstance(node.test, ast.BoolOp)
+                      and any(negates_recording(v) for v in node.test.values)))
              and any(isinstance(b, ast.Return) for b in node.body)]
     assert guard, "the canonical write is not guarded by `not recording`"
 

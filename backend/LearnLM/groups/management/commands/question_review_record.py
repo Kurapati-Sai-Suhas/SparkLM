@@ -126,13 +126,15 @@ class Command(trust.VersionFlagMixin, BaseCommand):
             quarantine = content_quarantine.blocker_for(question.pk)
             if quarantine is not None:
                 problems.append(quarantine)
+
+        # GR-115: the review names the recorded version it covered.
+        version = evidence.live_version(question, using=alias)
+        problems += self._separation(decision, version, reviewer, alias)
         if problems:
             raise CommandError(
                 "refusing to record this review:\n  • "
                 + "\n  • ".join(problems))
 
-        # GR-115: the review names the recorded version it covered.
-        version = evidence.live_version(question, using=alias)
         review = QuestionReview(
             question_version=version,
             # Objects read through `alias`, so the row is bound to that
@@ -151,7 +153,7 @@ class Command(trust.VersionFlagMixin, BaseCommand):
             findings=findings,
             reviewed_at=timezone.now(),
             **evidence.review_identity(question, artifact))
-        self._write(alias, review)
+        self._write(alias, review, decision, version, reviewer)
 
         self.stdout.write(self.style.SUCCESS(
             f"Recorded review {review.pk} ({decision}) of question "
@@ -207,6 +209,7 @@ class Command(trust.VersionFlagMixin, BaseCommand):
             quarantine = content_quarantine.blocker_for(question.pk)
             if quarantine is not None:
                 problems.append(quarantine)
+        problems += self._separation(decision, version, reviewer, alias)
         if problems:
             raise CommandError("refusing to record this review:\n  • "
                                + "\n  • ".join(problems))
@@ -230,7 +233,7 @@ class Command(trust.VersionFlagMixin, BaseCommand):
                                           c.oracle_output_digest,
                                           c.agreeing])
                  for c in artifact.cases]))
-        self._write(alias, review)
+        self._write(alias, review, decision, version, reviewer)
         self.stdout.write(self.style.SUCCESS(
             f"Recorded review {review.pk} ({decision}) of version "
             f"{version.number} (id {version.pk})."))
@@ -239,8 +242,34 @@ class Command(trust.VersionFlagMixin, BaseCommand):
         self.stdout.write(f"  reviewer         {reviewer.username}")
 
     @staticmethod
-    def _write(alias, review):
-        """The ONE write of this command (both branches): one row."""
+    def _separation(decision, version, reviewer, alias):
+        """GR-153 (QP-G94): a technical ACCEPT by someone who reviewed this
+        content educationally, or approved it, is refused. A REJECT is an
+        objection and is never refused on these grounds."""
+        if decision != QuestionReview.DECISION_ACCEPT or version is None:
+            return []
+        return evidence.technical_review_separation_problems(
+            version.pk, reviewer.pk, using=alias)
+
+    @classmethod
+    def _write(cls, alias, review, decision, version, reviewer):
+        """
+        The ONE write of this command (both branches): one row. The
+        separation rule is re-checked under the educational advisory lock
+        (47033, the version and its identical-content siblings) that every
+        EducationalReview insert also takes (0065), so a concurrent
+        educational review by the same person either is seen here or
+        waits and then sees this review.
+        """
         with transaction.atomic(using=alias):
+            if decision == QuestionReview.DECISION_ACCEPT and \
+                    version is not None:
+                evidence.lock_version_for_educational_review(version.pk,
+                                                             using=alias)
+                late = cls._separation(decision, version, reviewer, alias)
+                if late:
+                    raise CommandError(
+                        "refusing to record this review:\n  • "
+                        + "\n  • ".join(late))
             review.full_clean()
             review.save(using=alias)

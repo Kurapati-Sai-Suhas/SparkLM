@@ -27,6 +27,8 @@ reviewed for them. One role is refused because it cannot, the other because it
 should not.
 """
 
+import re
+
 from django.core.management.base import CommandError
 from django.db import connections
 
@@ -278,6 +280,33 @@ OPERATOR_IDENTITY_FORBIDDEN = tuple(
     for table in ("groups_operatoridentity", "groups_operatoridentitypolicy")
     for privilege in ("INSERT", "UPDATE", "DELETE", "TRUNCATE"))
 
+#: QP-G94 (GR-144): an activation is a recorded decision, superseded by a
+#: new row and never edited. EVERY writing role's deny-list names these
+#: three (the lists that include `CANONICAL_EVIDENCE_DENY` get them from
+#: there), so no role that could rewrite which content is current passes
+#: any production gate. Proved structurally by
+#: test_qpg94_grants_canonical.test_every_deny_list_protects_activations.
+VERSION_ACTIVATION_IMMUTABLE = tuple(
+    ("groups_versionactivation", None, privilege)
+    for privilege in ("UPDATE", "DELETE", "TRUNCATE"))
+
+#: QP-G94 review G-08: the Judge0 execution ledger is the durable record of
+#: what was (possibly) paid for. Its triggers refuse UPDATE and DELETE, but
+#: TRUNCATE is a privilege boundary only: a role able to truncate it would
+#: erase the spend record that the unfinished-run refusal and the
+#: across-restart budget read — a double-billing path. No role may UPDATE,
+#: DELETE or TRUNCATE either table (the billed commands and the operator
+#: command INSERT only). Proved structurally by
+#: test_qpg94_review_fixes.test_every_deny_list_protects_the_ledger.
+JUDGE0_LEDGER_IMMUTABLE = tuple(
+    (table, None, privilege)
+    for table in ("groups_judge0ledgerrun", "groups_judge0ledgerevent")
+    for privilege in ("UPDATE", "DELETE", "TRUNCATE"))
+
+#: What EVERY writing deny-list carries: the operator-identity mapping
+#: (GR-106) and the ledger's immutability (G-08).
+_IDENTITY_AND_LEDGER = OPERATOR_IDENTITY_FORBIDDEN + JUDGE0_LEDGER_IMMUTABLE
+
 #: QP-G91 (S8): the canonical evidence the authoring chain READS — versions
 #: and their artifacts, certification headers and probes, activations — is
 #: written only by its own writers (version_record_canonical,
@@ -294,19 +323,9 @@ CANONICAL_EVIDENCE_DENY = tuple(
     for table in CANONICAL_EVIDENCE_TABLES
     for privilege in ("INSERT", "UPDATE", "DELETE", "TRUNCATE"))
 
-#: QP-G91 (S8): the extra SELECTs the canonical branch (`--version`) of
-#: oracle_execute, quality_gate, question_review(_record), question_approve,
-#: question_promote and question_status needs, beyond each role's legacy
-#: list. NOT folded into the legacy lists (their minimality tests run the
-#: legacy path); a production role running the canonical branch needs its
-#: legacy list + these. [UNTESTED against a real role: see QP-G91 report.]
-CANONICAL_READ_GRANTS = tuple(
-    f"GRANT SELECT ON {table} TO {{role}}" for table in (
-        CANONICAL_EVIDENCE_TABLES + (
-            "groups_runtimeidentity", "groups_runtimeobservation",
-            "groups_educationalreview", "groups_oracleexecution",
-            "groups_qualityrun", "groups_questionreview",
-            "groups_questionapproval", "groups_referencesolution")))
+#: QP-G91 (S8) proposed one blanket `CANONICAL_READ_GRANTS` list here. QP-G94
+#: (GR-152) replaced it with per-command lists proved against real roles:
+#: see "THE CANONICAL CHAIN, PER COMMAND" below.
 
 
 #: Privileges the operation must NOT hold. Checked at the same moment as the
@@ -322,7 +341,8 @@ STATEMENT_REPAIR_FORBIDDEN = (
     ("groups_question", "execution_contract_version", "UPDATE"),
     ("groups_question", "boilerplate_code", "UPDATE"),
     ("groups_question", "hidden_wrapper_code", "UPDATE"),
-) + OPERATOR_IDENTITY_FORBIDDEN
+) + _IDENTITY_AND_LEDGER + VERSION_ACTIVATION_IMMUTABLE \
+    + CANONICAL_EVIDENCE_DENY
 
 #: The mirror image for hidden-test repair: `content` becomes forbidden and
 #: `hidden_test_cases` becomes the one permitted write.
@@ -336,7 +356,8 @@ HIDDEN_TEST_REPAIR_FORBIDDEN = (
     ("groups_question", "execution_contract_version", "UPDATE"),
     ("groups_question", "boilerplate_code", "UPDATE"),
     ("groups_question", "hidden_wrapper_code", "UPDATE"),
-) + OPERATOR_IDENTITY_FORBIDDEN
+) + _IDENTITY_AND_LEDGER + VERSION_ACTIVATION_IMMUTABLE \
+    + CANONICAL_EVIDENCE_DENY
 
 
 #: And the third mirror: the contract role may change which harness runs, and
@@ -351,7 +372,8 @@ CONTRACT_REPAIR_FORBIDDEN = (
     ("groups_question", "trust_state", "UPDATE"),
     ("groups_question", "boilerplate_code", "UPDATE"),
     ("groups_question", "hidden_wrapper_code", "UPDATE"),
-) + OPERATOR_IDENTITY_FORBIDDEN
+) + _IDENTITY_AND_LEDGER + VERSION_ACTIVATION_IMMUTABLE \
+    + CANONICAL_EVIDENCE_DENY
 
 #: Boilerplate repair's mirror: the starter becomes the one permitted write and
 #: everything it might be used to reach — the statement, the keys, the contract
@@ -366,7 +388,8 @@ BOILERPLATE_REPAIR_FORBIDDEN = (
     ("groups_question", "trust_state", "UPDATE"),
     ("groups_question", "execution_contract_version", "UPDATE"),
     ("groups_question", "hidden_wrapper_code", "UPDATE"),
-) + OPERATOR_IDENTITY_FORBIDDEN
+) + _IDENTITY_AND_LEDGER + VERSION_ACTIVATION_IMMUTABLE \
+    + CANONICAL_EVIDENCE_DENY
 
 
 #: A status transition writes ONE column of the question.
@@ -424,7 +447,8 @@ STATUS_TRANSITION_FORBIDDEN = (
     ("groups_educationalreview", None, "UPDATE"),
     ("groups_educationalreview", None, "DELETE"),
     ("groups_educationalreview", None, "TRUNCATE"),
-) + OPERATOR_IDENTITY_FORBIDDEN
+) + _IDENTITY_AND_LEDGER + VERSION_ACTIVATION_IMMUTABLE \
+    + CANONICAL_EVIDENCE_DENY
 
 #: The COMPLETE production grant list for `learnlm_status_rw` (M2 P2.7h-8).
 #:
@@ -492,7 +516,7 @@ ORACLE_FORBIDDEN = (
     ("groups_referencesolution", None, "DELETE"),
     ("groups_oracleexecution", None, "UPDATE"),
     ("groups_oracleexecution", None, "DELETE"),
-) + OPERATOR_IDENTITY_FORBIDDEN + CANONICAL_EVIDENCE_DENY
+) + _IDENTITY_AND_LEDGER + CANONICAL_EVIDENCE_DENY
 
 #: Recording a human's approval writes ONE table.
 APPROVAL_PROBE = (("groups_questionapproval", None, "INSERT"),)
@@ -600,6 +624,11 @@ REVIEW_RECORD_ROLE_GRANTS = (
     # GR-115 (QP-G90): the exact QuestionVersion the evidence binds is
     # READ (never written) to resolve the live version.
     "GRANT SELECT ON groups_questionversion TO {role}",
+    # GR-153 (QP-G94): three distinct people. The technical reviewer may
+    # not be the educational reviewer of this content, nor its approver,
+    # so the review step READS both records (never writes them).
+    "GRANT SELECT ON groups_educationalreview TO {role}",
+    "GRANT SELECT ON groups_questionapproval TO {role}",
 )
 
 #: Promotion writes ONE column of the question and TWO of the approval.
@@ -649,7 +678,8 @@ ACTION_RECORDING_FORBIDDEN = (
     (ACTION_RECORDING_APPEND, None, "UPDATE"),
     (ACTION_RECORDING_APPEND, None, "DELETE"),
     (ACTION_RECORDING_APPEND, None, "TRUNCATE"),
-) + OPERATOR_IDENTITY_FORBIDDEN
+) + _IDENTITY_AND_LEDGER + VERSION_ACTIVATION_IMMUTABLE \
+    + CANONICAL_EVIDENCE_DENY
 
 #: Demotion writes ONE column and stamps nothing (M2 P2.7h-35).
 #:
@@ -708,7 +738,7 @@ APPROVAL_FORBIDDEN = (
     ("groups_educationalreview", None, "UPDATE"),
     ("groups_educationalreview", None, "DELETE"),
     ("groups_educationalreview", None, "TRUNCATE"),
-) + OPERATOR_IDENTITY_FORBIDDEN + CANONICAL_EVIDENCE_DENY
+) + _IDENTITY_AND_LEDGER + CANONICAL_EVIDENCE_DENY
 
 #: What `quality_gate --record` must NOT be able to do: everything the oracle
 #: role may not, plus rewriting a recorded run or authoring a review.
@@ -785,7 +815,7 @@ PROMOTION_FORBIDDEN = (
     ("groups_educationalreview", None, "UPDATE"),
     ("groups_educationalreview", None, "DELETE"),
     ("groups_educationalreview", None, "TRUNCATE"),
-) + OPERATOR_IDENTITY_FORBIDDEN + CANONICAL_EVIDENCE_DENY
+) + _IDENTITY_AND_LEDGER + CANONICAL_EVIDENCE_DENY
 
 #: The COMPLETE production grant list for `learnlm_promote_rw` (M2 P2.7h-7).
 #:
@@ -842,6 +872,434 @@ PROMOTION_ROLE_GRANTS = (
     "GRANT SELECT ON groups_questionversion TO {role}",
     "GRANT SELECT ON groups_educationalreview TO {role}",
 )
+
+# ═══════════════════════════════════════════════════════════════════════
+# THE CANONICAL CHAIN, PER COMMAND (QP-G94, GR-152)
+#
+# Each list below is the COMPLETE grant set one canonical (`--version`)
+# command needs, proved by `groups/test_qpg94_grants_canonical.py` against a
+# real NON-SUPERUSER login (NOINHERIT, `-c role=<service role>`, exactly as
+# production connects): with the list the real command succeeds through the
+# PRODUCTION gates, and with any one line removed it refuses before writing.
+# A production role is the UNION of the lists of the commands it runs
+# (`production_role_grants`); the same test proves each union still
+# passes every one of its commands' forbidden checks.
+#
+# `CANONICAL_READ_GRANTS` (QP-G91) was one blanket list of fourteen SELECTs
+# for every role. It is superseded by these per-command lists and kept only
+# as their union of SELECTs, for the documents that cite it.
+# ═══════════════════════════════════════════════════════════════════════
+
+#: The ONLY roles permitted to record a canonical QuestionVersion (and the
+#: legacy snapshot it descends from). Writes the version tables and nothing
+#: else: never the question, never any evidence about it.
+ALLOWED_VERSION_ROLES = frozenset({"learnlm_version_rw"})
+
+#: The ONLY roles permitted to record a language certification: the header,
+#: its per-probe evidence, and the runtime identity/observation it binds.
+ALLOWED_CERTIFY_ROLES = frozenset({"learnlm_certify_rw"})
+
+#: The ONLY roles permitted to record an educational review. A separate role
+#: from the technical reviewer and the approver: three people, three logins,
+#: and no technical role can record an educational judgement.
+ALLOWED_EDUCATIONAL_ROLES = frozenset({"learnlm_educate_rw"})
+
+#: What each new writer is about to do, for its production gate.
+VERSION_RECORD_PROBE = (
+    ("groups_questionversion", None, "INSERT"),
+    ("groups_artifact", None, "INSERT"),
+    ("groups_questionversionartifact", None, "INSERT"),
+)
+CERTIFY_PROBE = (
+    ("groups_languagecertification", None, "INSERT"),
+    ("groups_certificationevidence", None, "INSERT"),
+    ("groups_runtimeidentity", None, "INSERT"),
+    ("groups_runtimeobservation", None, "INSERT"),
+)
+EDUCATIONAL_REVIEW_PROBE = (("groups_educationalreview", None, "INSERT"),)
+
+#: Every column of `groups_question`: no canonical writer below may UPDATE
+#: any of them (table-level UPDATE is true when ANY column is granted, so the
+#: table-level check in the deny-lists covers every column at once).
+_QUESTION_WRITES = tuple(
+    ("groups_question", None, privilege)
+    for privilege in ("INSERT", "UPDATE", "DELETE", "TRUNCATE"))
+
+
+def _deny(*tables):
+    """INSERT, UPDATE, DELETE, TRUNCATE on each table."""
+    return tuple((table, None, privilege) for table in tables
+                 for privilege in ("INSERT", "UPDATE", "DELETE", "TRUNCATE"))
+
+
+#: The judgement and execution evidence no version/certification/education
+#: writer may touch.
+_JUDGEMENT_TABLES = (
+    "groups_questionapproval", "groups_questionreview", "groups_qualityrun",
+    "groups_oracleexecution", "groups_referencesolution",
+    "groups_remediationaction", "groups_remediationbatch",
+    "groups_questionpreimage",
+)
+
+VERSION_RECORD_FORBIDDEN = (
+    _QUESTION_WRITES + _deny(*_JUDGEMENT_TABLES)
+    + _deny("groups_educationalreview", "groups_languagecertification",
+            "groups_certificationevidence", "groups_versionactivation",
+            "groups_runtimeidentity", "groups_runtimeobservation")
+    + (("groups_questionversion", None, "UPDATE"),
+       ("groups_questionversion", None, "DELETE"),
+       ("groups_questionversion", None, "TRUNCATE"),
+       ("groups_artifact", None, "UPDATE"),
+       ("groups_artifact", None, "DELETE"),
+       ("groups_artifact", None, "TRUNCATE"),
+       ("groups_questionversionartifact", None, "UPDATE"),
+       ("groups_questionversionartifact", None, "DELETE"),
+       ("groups_questionversionartifact", None, "TRUNCATE"))
+    + _IDENTITY_AND_LEDGER)
+
+CERTIFY_FORBIDDEN = (
+    _QUESTION_WRITES + _deny(*_JUDGEMENT_TABLES)
+    + _deny("groups_educationalreview", "groups_versionactivation",
+            "groups_questionversion", "groups_questionversionartifact",
+            "groups_artifact")
+    + tuple((table, None, privilege)
+            for table in ("groups_languagecertification",
+                          "groups_certificationevidence",
+                          "groups_runtimeidentity",
+                          "groups_runtimeobservation")
+            for privilege in ("UPDATE", "DELETE", "TRUNCATE"))
+    + _IDENTITY_AND_LEDGER)
+
+EDUCATIONAL_REVIEW_FORBIDDEN = (
+    _QUESTION_WRITES + _deny(*_JUDGEMENT_TABLES) + CANONICAL_EVIDENCE_DENY
+    + _deny("groups_runtimeidentity", "groups_runtimeobservation")
+    + (("groups_educationalreview", None, "UPDATE"),
+       ("groups_educationalreview", None, "DELETE"),
+       ("groups_educationalreview", None, "TRUNCATE"))
+    + _IDENTITY_AND_LEDGER)
+
+def _reads(*tables):
+    """One `GRANT SELECT` line per table: minimality is proved per line."""
+    return tuple(f"GRANT SELECT ON {table} TO {{role}}" for table in tables)
+
+
+def _appends(*tables):
+    return tuple(f"GRANT INSERT ON {table} TO {{role}}" for table in tables)
+
+
+_PREREQUISITES = (
+    "GRANT CONNECT ON DATABASE {database} TO {role}",
+    "GRANT USAGE ON SCHEMA public TO {role}",
+)
+
+#: `full_clean` validates a new row's actor FK on the write connection: the
+#: primary key and nothing else (never a password hash or an email).
+_USER_ID = ("GRANT SELECT (id) ON groups_user TO {role}",)
+
+#: What every canonical branch reads to resolve and re-derive one version:
+#: the version, its manifest links and artifact contents, the question.
+_VERSION_READS = _reads("groups_question", "groups_questionversion",
+                        "groups_questionversionartifact", "groups_artifact")
+
+#: Certification works from the version alone: it never reads the question.
+_VERSION_READS_NO_QUESTION = _VERSION_READS[1:]
+
+#: ... and to re-derive certification on the runtime it ran on.
+_CERTIFICATION_READS = _reads(
+    "groups_referencesolution", "groups_runtimeidentity",
+    "groups_runtimeobservation", "groups_languagecertification",
+    "groups_certificationevidence")
+
+#: Recording a review or an approval never re-reads the runtime observation.
+_CERTIFICATION_READS_NO_OBSERVATION = tuple(
+    g for g in _CERTIFICATION_READS if "runtimeobservation" not in g)
+
+#: ... and the whole technical + educational evidence chain.
+_CHAIN_READS = _reads(
+    "groups_versionactivation", "groups_oracleexecution",
+    "groups_qualityrun", "groups_questionreview", "groups_educationalreview")
+
+#: Agent B's durable Judge0 ledger (GR-148): every billed campaign appends a
+#: run header and its events BEFORE and AFTER each provider call. Append
+#: only: read (resume / unfinished-run refusal) and insert, never rewrite.
+_LEDGER = (_reads("groups_judge0ledgerrun", "groups_judge0ledgerevent")
+           + _appends("groups_judge0ledgerrun", "groups_judge0ledgerevent"))
+_LEDGER_WRITES = frozenset({("groups_judge0ledgerrun", "INSERT"),
+                            ("groups_judge0ledgerevent", "INSERT")})
+
+#: `version_record_canonical` (learnlm_version_rw).
+VERSION_ROLE_GRANTS = (
+    _PREREQUISITES + _VERSION_READS
+    + _appends("groups_questionversion", "groups_artifact",
+               "groups_questionversionartifact"))
+
+#: `certify_language --runner judge0 --record` (learnlm_certify_rw).
+CERTIFY_ROLE_GRANTS = (
+    _PREREQUISITES + _VERSION_READS_NO_QUESTION + _CERTIFICATION_READS
+    + _USER_ID
+    + _LEDGER
+    + _appends("groups_runtimeidentity", "groups_runtimeobservation",
+               "groups_languagecertification",
+               "groups_certificationevidence"))
+
+#: `educational_review_record` (learnlm_educate_rw). Reads the technical
+#: review and the approval because the three-person rule (GR-153) compares
+#: the educator with both recorded actors.
+EDUCATIONAL_ROLE_GRANTS = (
+    _PREREQUISITES
+    + _reads("groups_questionversion", "groups_questionreview",
+             "groups_questionapproval", "groups_educationalreview")
+    + _USER_ID + _appends("groups_educationalreview"))
+
+#: `oracle_execute --version --runner judge0 --execute` (learnlm_oracle_rw).
+CANONICAL_ORACLE_EXECUTE_GRANTS = (
+    _PREREQUISITES + _VERSION_READS + _CERTIFICATION_READS
+    + _reads("groups_versionactivation", "groups_oracleexecution")
+    + _USER_ID + _LEDGER + _appends("groups_oracleexecution"))
+
+#: `quality_gate --version --runner judge0 --record` (learnlm_oracle_rw).
+CANONICAL_QUALITY_RUN_GRANTS = (
+    _PREREQUISITES + _VERSION_READS + _CERTIFICATION_READS
+    + _reads("groups_versionactivation", "groups_qualityrun")
+    + _USER_ID + _LEDGER + _appends("groups_qualityrun"))
+
+#: `question_review --version` (read-only digest preview, approve role).
+CANONICAL_REVIEW_PREVIEW_GRANTS = (
+    _PREREQUISITES + _VERSION_READS + _CERTIFICATION_READS + _CHAIN_READS)
+
+#: `question_review_record --version` (learnlm_approve_rw).
+CANONICAL_REVIEW_RECORD_GRANTS = (
+    _PREREQUISITES + _VERSION_READS + _CERTIFICATION_READS_NO_OBSERVATION
+    + _CHAIN_READS
+    # GR-153: the three-person rule compares the reviewer with the approval.
+    + _reads("groups_questionapproval") + _USER_ID
+    + _appends("groups_questionreview"))
+
+#: `question_approve --version` (learnlm_approve_rw).
+CANONICAL_APPROVAL_GRANTS = (
+    _PREREQUISITES + _VERSION_READS + _CERTIFICATION_READS_NO_OBSERVATION
+    + _CHAIN_READS
+    + _reads("groups_questionapproval") + _USER_ID
+    + _appends("groups_questionapproval"))
+
+#: `question_promote --version` (learnlm_promote_rw). Column-scoped UPDATE
+#: exactly as the legacy list; it is also what lets it lock both rows.
+CANONICAL_PROMOTION_GRANTS = (
+    _PREREQUISITES + _VERSION_READS + _CERTIFICATION_READS + _CHAIN_READS
+    + _reads("groups_questionapproval")
+    + ("GRANT UPDATE (trust_state, verified_language) ON groups_question "
+       "TO {role}",
+       "GRANT UPDATE (promoted_at, promoted_by_id) ON "
+       "groups_questionapproval TO {role}"))
+
+#: `question_status --to PUBLISHED` on a canonical question
+#: (learnlm_status_rw).
+CANONICAL_STATUS_GRANTS = (
+    _PREREQUISITES + _VERSION_READS + _CERTIFICATION_READS + _CHAIN_READS
+    + _reads("groups_questionapproval", "groups_remediationbatch",
+             "groups_questionpreimage", "groups_remediationaction")
+    + ("GRANT UPDATE (status) ON groups_question TO {role}",)
+    + _appends("groups_remediationaction"))
+
+#: `question_trust_report --version` (read-only; the census role).
+CANONICAL_TRUST_REPORT_GRANTS = (
+    _PREREQUISITES + _VERSION_READS + _CERTIFICATION_READS + _CHAIN_READS
+    + _reads("groups_questionapproval"))
+
+_GRANT_LINE = re.compile(
+    r"^GRANT (?P<privileges>[A-Z, ]+?)(?: \((?P<columns>[^)]*)\))? ON "
+    r"(?P<table>groups_\w+) TO \{role\}$")
+
+
+def privilege_probe(grants):
+    """
+    The (table, column-or-None, privilege) triples a grant list confers on
+    tables — the form `gate_write_privilege(required=...)` checks. Derived
+    from the list itself, so a production gate built on it refuses BEFORE
+    any read, provider call or write when ANY line is missing, rather than
+    at the first statement that needs it (QP-G94 finding D-F2: a missing
+    SELECT was found only after the Judge0 submissions were billed).
+    CONNECT, schema USAGE and function EXECUTE lines are not table
+    privileges and are skipped.
+    """
+    probe = []
+    for grant in grants:
+        match = _GRANT_LINE.match(grant)
+        if match is None:
+            continue
+        columns = ([c.strip() for c in match["columns"].split(",")]
+                   if match["columns"] else [None])
+        for privilege in (p.strip() for p in match["privileges"].split(",")):
+            probe.extend((match["table"], column, privilege)
+                         for column in columns)
+    return tuple(probe)
+
+
+#: The proposed activation writer (GR-144, Agent A's `activate_version`).
+ALLOWED_ACTIVATION_ROLES = frozenset({"learnlm_activate_rw"})
+
+#: An activation writes ONE table.
+ACTIVATION_PROBE = (("groups_versionactivation", None, "INSERT"),)
+
+#: An activation role may not rewrite or remove an activation, write any
+#: other canonical evidence, change the question (content, status or trust
+#: — table-level UPDATE covers every column), author an approval, review or
+#: quality run, or write the operator-identity mapping.
+ACTIVATION_FORBIDDEN = tuple(
+    entry for entry in CANONICAL_EVIDENCE_DENY
+    if entry != ("groups_versionactivation", None, "INSERT")) + _deny(
+    "groups_question", "groups_questionapproval", "groups_questionreview",
+    "groups_qualityrun", "groups_educationalreview",
+    "groups_referencesolution", "groups_oracleexecution",
+) + _IDENTITY_AND_LEDGER
+
+#: Row locks (QP-G94 decision, proved by test_qpg94_grants_locking): any
+#: row lock needs UPDATE on at least one column, and ONE column grant
+#: enables every lock mode AND that column's write. The activation role
+#: therefore holds NO UPDATE on groups_question; it takes the question-row
+#: FOR UPDATE through the owner-defined SECURITY DEFINER function migration
+#: 0067 creates (PUBLIC revoked), granted EXECUTE here.
+ACTIVATION_LOCK_FUNCTION = "groups_lock_question_for_activation"
+ACTIVATION_LOCK_GRANT = (f"GRANT EXECUTE ON FUNCTION "
+                         f"{ACTIVATION_LOCK_FUNCTION}(bigint) TO {{role}}")
+
+#: `activate_version --apply --confirm` (learnlm_activate_rw).
+ACTIVATION_ROLE_GRANTS = (
+    _PREREQUISITES + _VERSION_READS + _reads("groups_versionactivation")
+    + _USER_ID + _appends("groups_versionactivation")
+    + (ACTIVATION_LOCK_GRANT,))
+
+#: `judge0_ledger reconcile|abandon` (QP-G94 review G-08): an operator's
+#: attributed decision on a Judge0 run of the Oracle/gate role or the
+#: certification role — the two roles whose commands open runs. It reads the
+#: run and its events and appends events; nothing else.
+ALLOWED_LEDGER_OPERATOR_ROLES = ALLOWED_ORACLE_ROLES | ALLOWED_CERTIFY_ROLES
+LEDGER_OPERATOR_GRANTS = (
+    _PREREQUISITES
+    + _reads("groups_judge0ledgerrun", "groups_judge0ledgerevent")
+    + _appends("groups_judge0ledgerevent"))
+LEDGER_OPERATOR_PROBE = (
+    ("groups_judge0ledgerrun", None, "SELECT"),
+    ("groups_judge0ledgerevent", None, "SELECT"),
+    ("groups_judge0ledgerevent", None, "INSERT"),
+)
+#: What neither ledger role may hold (both legitimately INSERT their own
+#: evidence, so only the boundaries they share are listed): the question,
+#: approvals, reviews and educational reviews, activations, the identity
+#: mapping and any rewrite of the ledger itself.
+LEDGER_OPERATOR_FORBIDDEN = (
+    _QUESTION_WRITES
+    + _deny("groups_questionapproval", "groups_questionreview",
+            "groups_educationalreview", "groups_versionactivation")
+    # The evidence the Oracle role appends: never rewritten or removed
+    # (QP-G88 F-15: a list naming evidence forbids destroying it).
+    + tuple((table, None, privilege)
+            for table in ("groups_qualityrun", "groups_oracleexecution")
+            for privilege in ("UPDATE", "DELETE", "TRUNCATE"))
+    + _IDENTITY_AND_LEDGER)
+
+#: Per canonical command: (production role, complete grant list, the
+#: privileges it WRITES). The write set is exact: a role built from the
+#: list may hold no other INSERT/UPDATE/DELETE/TRUNCATE/TRIGGER/REFERENCES,
+#: table- or column-level, on any table (proved exhaustively).
+CANONICAL_COMMAND_GRANTS = {
+    "version_record_canonical": (
+        "learnlm_version_rw", VERSION_ROLE_GRANTS,
+        frozenset({("groups_questionversion", "INSERT"),
+                   ("groups_artifact", "INSERT"),
+                   ("groups_questionversionartifact", "INSERT")})),
+    "certify_language": (
+        "learnlm_certify_rw", CERTIFY_ROLE_GRANTS,
+        frozenset({("groups_runtimeidentity", "INSERT"),
+                   ("groups_runtimeobservation", "INSERT"),
+                   ("groups_languagecertification", "INSERT"),
+                   ("groups_certificationevidence", "INSERT")})
+        | _LEDGER_WRITES),
+    "oracle_execute": (
+        "learnlm_oracle_rw", CANONICAL_ORACLE_EXECUTE_GRANTS,
+        frozenset({("groups_oracleexecution", "INSERT")}) | _LEDGER_WRITES),
+    "quality_gate": (
+        "learnlm_oracle_rw", CANONICAL_QUALITY_RUN_GRANTS,
+        frozenset({("groups_qualityrun", "INSERT")}) | _LEDGER_WRITES),
+    "question_review": (
+        "learnlm_approve_rw", CANONICAL_REVIEW_PREVIEW_GRANTS, frozenset()),
+    "question_review_record": (
+        "learnlm_approve_rw", CANONICAL_REVIEW_RECORD_GRANTS,
+        frozenset({("groups_questionreview", "INSERT")})),
+    "educational_review_record": (
+        "learnlm_educate_rw", EDUCATIONAL_ROLE_GRANTS,
+        frozenset({("groups_educationalreview", "INSERT")})),
+    "question_approve": (
+        "learnlm_approve_rw", CANONICAL_APPROVAL_GRANTS,
+        frozenset({("groups_questionapproval", "INSERT")})),
+    "activate_version": (
+        "learnlm_activate_rw", ACTIVATION_ROLE_GRANTS,
+        frozenset({("groups_versionactivation", "INSERT")})),
+    "question_promote": (
+        "learnlm_promote_rw", CANONICAL_PROMOTION_GRANTS,
+        frozenset({("groups_question.trust_state", "UPDATE"),
+                   ("groups_question.verified_language", "UPDATE"),
+                   ("groups_questionapproval.promoted_at", "UPDATE"),
+                   ("groups_questionapproval.promoted_by_id", "UPDATE")})),
+    "question_status": (
+        "learnlm_status_rw", CANONICAL_STATUS_GRANTS,
+        frozenset({("groups_question.status", "UPDATE"),
+                   ("groups_remediationaction", "INSERT")})),
+    "question_trust_report": (
+        "learnlm_census_ro", CANONICAL_TRUST_REPORT_GRANTS, frozenset()),
+    # G-08: also run by learnlm_certify_rw (ALLOWED_LEDGER_OPERATOR_ROLES);
+    # both roles' own lists already hold these grants (`_LEDGER`).
+    "judge0_ledger": (
+        "learnlm_oracle_rw", LEDGER_OPERATOR_GRANTS,
+        frozenset({("groups_judge0ledgerevent", "INSERT")})),
+}
+
+#: Per canonical command: the complete privilege probe its production gate
+#: should check (patch P2 in the QP-G94 Agent D report wires these in).
+CANONICAL_COMMAND_PROBES = {
+    name: privilege_probe(grants)
+    for name, (_role, grants, _writes) in CANONICAL_COMMAND_GRANTS.items()}
+
+#: The legacy-path lists each existing role keeps (proved by their own
+#: tests on the legacy path). A production role = these + its canonical
+#: lists. The Oracle role's reference/execution lines are the documented
+#: P2.7 grant (docs/P2_7_ORACLE_WRITE_PATH.md).
+ORACLE_LEGACY_ROLE_GRANTS = (
+    "GRANT CONNECT ON DATABASE {database} TO {role}",
+    "GRANT USAGE ON SCHEMA public TO {role}",
+    "GRANT SELECT ON groups_question TO {role}",
+    "GRANT SELECT, INSERT, UPDATE ON groups_referencesolution TO {role}",
+    "GRANT SELECT, INSERT ON groups_oracleexecution TO {role}",
+)
+LEGACY_ROLE_GRANTS = {
+    "learnlm_oracle_rw": ORACLE_LEGACY_ROLE_GRANTS + QUALITY_RUN_ROLE_GRANTS,
+    "learnlm_census_ro": (),
+    "learnlm_approve_rw": APPROVAL_ROLE_GRANTS + REVIEW_RECORD_ROLE_GRANTS,
+    # Demotion (same role) files an action: ACTION_RECORDING_GRANTS.
+    "learnlm_promote_rw": PROMOTION_ROLE_GRANTS + ACTION_RECORDING_GRANTS,
+    "learnlm_status_rw": STATUS_ROLE_GRANTS,
+}
+
+
+def production_role_grants(role):
+    """
+    The COMPLETE production grant list of `role`, de-duplicated in order:
+    its legacy lists, then every canonical command list it runs.
+    """
+    seen = []
+    for grant in LEGACY_ROLE_GRANTS.get(role, ()):
+        if grant not in seen:
+            seen.append(grant)
+    for owner, grants, _writes in CANONICAL_COMMAND_GRANTS.values():
+        if owner == role:
+            seen.extend(g for g in grants if g not in seen)
+    return tuple(seen)
+
+
+#: Superseded (see the header above): the union of every canonical SELECT.
+CANONICAL_READ_GRANTS = tuple(sorted({
+    grant for _role, grants, _w in CANONICAL_COMMAND_GRANTS.values()
+    for grant in grants if grant.startswith("GRANT SELECT ON ")}))
 
 # ═══════════════════════════════════════════════════════════════════════
 # RESEED AUTHORITY (M2 P2.7h-17) — DESIGN ONLY. No role below exists on
@@ -939,7 +1397,8 @@ RESEED_LEDGER_FORBIDDEN = (
     ("groups_codesubmission", None, "INSERT"),
     ("groups_codesubmission", None, "UPDATE"),
     ("groups_codesubmission", None, "DELETE"),
-) + OPERATOR_IDENTITY_FORBIDDEN
+) + _IDENTITY_AND_LEDGER + VERSION_ACTIVATION_IMMUTABLE \
+    + CANONICAL_EVIDENCE_DENY
 
 #: The COMPLETE proposed grant list for `learnlm_reseed_rw`.
 #:
@@ -1020,6 +1479,8 @@ def rollback_privileges(required_writes):
                  ("groups_question", None, "TRUNCATE")]
     forbidden.extend(("groups_question", column, "UPDATE")
                      for column in CAPTURED_COLUMNS if column not in writing)
+    forbidden.extend(_IDENTITY_AND_LEDGER + VERSION_ACTIVATION_IMMUTABLE
+                     + CANONICAL_EVIDENCE_DENY)
     return tuple(required_writes), tuple(forbidden)
 
 

@@ -27,6 +27,7 @@ times (dead password validators, an inert throttle, a non-persisting cache).
 | `CURRICULUM_GATE_ENFORCE` | `false` | Server-side enforcement of DAG prerequisites on `/api/code/next/`. When off, the gate is computed and returned but not enforced. | M7 (2026-07) | **2026-11-01** | **Stays off.** See below. |
 | `AGENT_ORCHESTRATOR_ENABLED` | `false` | Whether `/api/ai/agent/` invokes the LLM orchestrator. Off = the endpoint answers from the deterministic recommender, which is byte-identical to the pre-agent product. | M2 P2.14 (2026-08) | **2026-12-01** | **Off until the agent has run against real learners in staging.** See below. |
 | `SPARKLM_CANONICAL_SERVING` | unset (off) | S10 (QP-G91): serve questions whose ACTIVATED version is canonical, from that version, in the languages the shared predicate `trust_derivation.canonical_language_eligibility` accepts. Only the exact value `on` enables it; anything else is off. Off = every legacy question byte-identical, canonical-current questions withheld on every path. | QP-G91 (2026-12) | **2027-03-31** | **Off: owner decision D6 is deferred.** See below. |
+| `SPARKLM_ELIGIBILITY_CACHE_TTL` | unset (off) | GR-149 (QP-G94): optional per-process cache of canonical eligibility decisions, in seconds (capped at 60). Unset, empty, non-numeric or <= 0 = off. Only consulted when `SPARKLM_CANONICAL_SERVING` is on and a canonical-current question exists. | QP-G94 (2026-12) | **2027-03-31** (with D6) | **Off.** Decide together with D6. See below. |
 
 ### `AGENT_ORCHESTRATOR_ENABLED` — off by default, and safe either way
 
@@ -48,9 +49,10 @@ choose between, so there is little to learn from enabling it in production.
 
 Read at request time by `backend/LearnLM/groups/canonical_serving.py`. A
 question is *canonical-current* when its latest `VersionActivation` names a
-canonical (PIPELINE) version; no activation writer exists yet, so no question
-is canonical-current today and the flag changes nothing in production either
-way.
+canonical (PIPELINE) version. The one activation writer is `activate_version`
+(QP-G94, GR-144); until an operator runs it, no question is canonical-current
+and the flag changes nothing in production either way. After an activation,
+with the flag off, that question is WITHHELD from learners.
 
 - **Off (default, and any value other than `on`).** Legacy serving, grading,
   onboarding and the agent are unchanged (`restrict` returns the legacy
@@ -64,12 +66,44 @@ way.
   the eligible languages only, a public example's input) and graded through
   `canonical_grading` with the version's certified harness; any other
   language is refused with a code (`language_not_certified`,
-  `certification_stale`, `language_unsupported`, ...). Canonical submissions
-  are practice-only (`adaptive_eligible=False`).
+  `certification_stale`, `language_unsupported`, `question_not_eligible`,
+  ...). Canonical submissions are practice-only (`adaptive_eligible=False`).
+  QP-G94: the serving code is mapped from the predicate's machine-readable
+  reason CODES (`trust_derivation.Reason.code`, e.g. NO_CERTIFICATION,
+  STALE_CERTIFICATION, INCOMPLETE_CERTIFICATION, STANDIN_ONLY,
+  NOT_ACTIVATED, NO_PROMOTED_APPROVAL, EDUCATIONAL_BLOCK), never
+  from their wording. A canonical question is also withheld (code
+  `question_not_deliverable`) when it fails a deliverability quarantine
+  every served question passes — a placeholder statement or an M17
+  structural escape (`deliverability.undeliverable_ids`) — and when it is
+  BLOCKED/RETIRED (GR-124) (review E-12).
+
+### `SPARKLM_ELIGIBILITY_CACHE_TTL` — GR-149, off
+
+With the serving flag on, each request evaluates the eligibility predicate
+once per (version, language) — a per-request memo (`request_scope`, applied
+to Run, Submit, next-problem, onboarding and every agent tool). The process
+cache is a second, optional layer: its key
+(`trust_derivation.eligibility_fingerprint`) covers the exact version id and
+digest, language, trust-policy identity (cert-policy-1, quality policy,
+canonical contract, grader and generator digests), the activation in force,
+every approval and its promotion stamp, educational and technical reviews,
+quality runs, Oracle executions, references, and — for EVERY language the
+decision depends on (the served language, the version's reference language,
+and each quality-campaign runtime's language; QP-G94 review G-01) — the
+certification headers and probes and the configured runtime's latest
+observation. Any change gives a new key. The fingerprint is re-read after each decision and the decision is
+stored only if nothing moved; it is bypassed (fresh decision) when the
+fingerprint cannot be read; predicate failures are never stored; an entry
+expires at the TTL or when the earliest of those runtime observations
+leaves the monitor window, whichever is first.
+
+**Resolution condition.** Turn on (a few seconds) only if D6 is taken and
+profiling shows the per-request memo is not enough.
 
 **Resolution condition.** Owner decision D6 (serve only certified languages),
 taken after a canonical version has been certified on the configured Judge0
-runtime (not the local stand-in) and an `activate_version` writer exists.
+runtime (not the local stand-in) and activated with `activate_version`.
 Expiry 2027-03-31: decide on, or remove the module.
 
 ### `CURRICULUM_GATE_ENFORCE` — resolved, stays off
@@ -120,8 +154,8 @@ belongs to M6's decision about whether the routing engine earns further ML inves
 | `JUDGE0_RESULT_MODE` | `poll` | Read only by the `Judge0Provider` metadata/probe path (`common/execution_config.py`). `poll`: POST without waiting, then GET the token until it reaches a terminal status. `wait`: one POST with `wait=true`. The default became `poll` in QP-G89 on U2a's recorded observation (2026-11-30) that the official host answers `wait=true` with HTTP 400 (GR-116: re-verify with the first authorized Judge0 run). **Grading ignores this flag and `JUDGE0_POLL_ATTEMPTS` / `JUDGE0_POLL_INTERVAL_SECONDS`:** the grading runner (`groups/coding_views.py`) always submits with `wait=false` and polls with its own fixed limits under one shared deadline. An unknown value raises at import. | Switching to `wait` only if an authorized run shows the host honours `wait=true`; it never changes grading. |
 | `JUDGE0_POLL_ATTEMPTS` | `10` | Poll mode only: GETs per submission before giving up. Still-queued after the budget is a retryable provider failure (503), never a verdict. | As above. |
 | `JUDGE0_POLL_INTERVAL_SECONDS` | `1.0` | Poll mode only: seconds between polls. | As above. |
-| `JUDGE0_CPU_TIME_LIMIT` | unset | Seconds sent as `cpu_time_limit` on every submission. **Unset means the field is omitted**, which is what production has always done. Judge0 enforces `max_cpu_time_limit` server-side and REJECTS anything above it — a rejected submission becomes `GradingUnavailable`, i.e. a 503 for every learner. Set only after confirming the deployed instance's ceiling. | Pinning a reproducible TLE boundary once the Judge0 deployment's limits are known (M2 P2.6). |
-| `JUDGE0_MEMORY_LIMIT` | unset | KB sent as `memory_limit`. Same omit-by-default rule and the same rejection risk as above. | As above. |
+| `JUDGE0_CPU_TIME_LIMIT` | unset = 5.0 s (QP-G94) | Part of the ONE execution-limits policy every Judge0 submission carries (grading, Oracle, quality gate, certification), read only by `common/execution_config.judge0_limits()`. CPU must be a finite number in [0.1, 15]; an invalid value is refused before any request. A changed value is a new runtime identity, so re-certify; `runtime_identity --record` refuses unless `--accept-identity-change`. Before deploying, confirm the provider's `max_cpu_time_limit` is ≥ 5 (2026-10-04 snapshot: the default). | Owner sets 5 on Render (GR-145). |
+| `JUDGE0_MEMORY_LIMIT` | unset = 256000 KB (QP-G94) | Same policy: a whole number of KB in [2048, 512000]; invalid values refused before any request. | Owner sets 256000 on Render (GR-145). |
 | `JUDGE0_PYTHON_LANGUAGE_ID` | `92` (Python 3.11.2) | Judge0 language id used for **every** Python execution — learner submissions, oracle runs, the quality gate and hidden-test reconciliation all resolve it from `common.languages`. Was `71` (Python 3.8.1), which cannot parse PEP 585 subscripted generics (`list[list[str]]` raises `TypeError: 'type' object is not subscriptable` at class-definition time); 772 of 2,926 Python starters use that syntax and could not execute at all. 3.11 is the oldest available option that supports PEP 585, chosen to minimise drift from 3.8. A non-integer value raises at import rather than falling back. | Rolling the runtime back (set `71`) or forward (`100` = 3.12.5, `109` = 3.13.2, `113` = 3.14.0) — all on the same Judge0 deployment and key, so this is a selection, not an upgrade. Verify equivalence on already-verified questions before changing it: q3309 reproduces all 12 stored outputs identically under both 71 and 92. |
 | `GRADING_REQUEST_BUDGET_SECONDS` | unset → `40` | Total wall-clock budget of ONE grading request (U2a follow-up). The Judge0 share is this minus `GRADING_RESPONSE_RESERVE_SECONDS`, and every hidden case's submission and token polls draw on that single deadline (`groups/grading_deadline.py`), so N cases cannot take N budgets. Exhausting it is a 503 with nothing persisted, never a learner verdict. **Contract (GR-74, `common/grading_budget.py`):** a finite number with 0 < value ≤ **120**; a non-numeric, NaN, infinite, zero, negative or larger value stops startup with `ImproperlyConfigured` (never clamped). **Chosen, not measured:** daphne runs without `--http-timeout`, the Render proxy timeout is UNKNOWN, and no real Judge0 latency has been observable. | Measuring the Render proxy timeout and real Judge0 latency on the largest suites (16 hidden cases); any change to worker count, since a long grade holds the serialised worker. |
 | `GRADING_RESPONSE_RESERVE_SECONDS` | unset → `15` | Part of the request budget kept back for work AFTER grading: the learner-state transaction, the coach webhook (`timeout=10`), serialization and delivery. **Contract (GR-74):** a finite number with 0 ≤ value ≤ **60** and strictly smaller than `GRADING_REQUEST_BUDGET_SECONDS`; anything else stops startup with `ImproperlyConfigured`. If a setting is changed to an invalid value after startup, the Judge0 budget is 0 s and every submission is refused (fail closed, logged), never unbounded. | A change to the coach webhook timeout, or moving the coach off the request path. |

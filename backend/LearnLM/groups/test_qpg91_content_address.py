@@ -70,7 +70,10 @@ def test_a_suite_change_stales_every_language(
     for language in PAIR:
         state = _state(v2, language)
         assert state.state == td.NOT_CERTIFIED, language
-        assert any("is stale" in r for r in state.reasons), state.reasons
+        # QP-G94 (GR-150 / E-07): v1's header measured OTHER content, so v2
+        # has NO certification (it was never certified), not a stale one.
+        assert state.code == td.NO_CERTIFICATION, state.reasons
+        assert td.reason_codes(state.reasons) == [td.NO_CERTIFICATION]
     # v1's own certifications are untouched.
     for language in PAIR:
         assert _state(certified_pair, language).state == td.CERTIFIED

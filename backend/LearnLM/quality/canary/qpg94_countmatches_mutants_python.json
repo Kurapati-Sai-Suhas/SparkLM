@@ -1,0 +1,42 @@
+{
+  "_note": "QP-G94 canary quality-gate spec (reviewed by Agent B against the 12 canary cases). Set 'question' to the canary question's id before use; quality_gate refuses a file naming another question.",
+  "question": 0,
+  "input_contract": {},
+  "mutants": [
+    {
+      "identifier": "t1-presence-only",
+      "tier": 1,
+      "description": "Returns 1 when target occurs at all: confuses 'contains' with 'count'. Dies on c01.",
+      "source": "class Solution:\n    def countMatches(self, nums, target):\n        return 1 if target in nums else 0\n",
+      "language": "python"
+    },
+    {
+      "identifier": "t1-ignores-negatives",
+      "tier": 1,
+      "description": "Only counts non-negative matches (a 'valid index'-style guard). Dies on c06.",
+      "source": "class Solution:\n    def countMatches(self, nums, target):\n        return sum(1 for x in nums if x == target and x >= 0)\n",
+      "language": "python"
+    },
+    {
+      "identifier": "t1-int-max-sentinel",
+      "tier": 1,
+      "description": "Treats 2147483647 as a sentinel and skips it. Dies on c07 (int32 extreme).",
+      "source": "class Solution:\n    def countMatches(self, nums, target):\n        return sum(1 for x in nums if x == target and x != 2147483647)\n",
+      "language": "python"
+    },
+    {
+      "identifier": "t1-skips-last",
+      "tier": 1,
+      "description": "Off-by-one: the loop stops before the last element. Dies on c01.",
+      "source": "class Solution:\n    def countMatches(self, nums, target):\n        return sum(1 for x in nums[:-1] if x == target)\n",
+      "language": "python"
+    },
+    {
+      "identifier": "t2-not-equal",
+      "tier": 2,
+      "description": "Mechanical flip of == to !=. Dies on c01.",
+      "source": "class Solution:\n    def countMatches(self, nums, target):\n        return sum(1 for x in nums if x != target)\n",
+      "language": "python"
+    }
+  ]
+}

@@ -106,6 +106,20 @@ OPEN_LOCK_NAMESPACE = LOCK_NAMESPACE + 2
 
 MAX_VERDICT_BYTES = 65536
 
+#: GR-159 (QP-G95): the provider token is readable only by the roles that
+#: drive and RESUME runs (certification, Oracle/gate). Every event that
+#: carries one also says so in `detail[TOKEN_HELD]` (written by `append`),
+#: so a token-free reader (`Ledger(..., tokens=False)`: `judge0_ledger show`,
+#: `reconcile`, `abandon`, `describe`) classifies each execution exactly as
+#: a token reader does without ever selecting the `token` column. Presence
+#: is not a secret; the value is.
+TOKEN_HELD = "token_held"
+
+#: Kinds that ALWAYS carry a token (a POST answered with one, and a poll of
+#: one). A token-free reader that meets one without the marker is reading a
+#: run written before QP-G95 and refuses rather than guess.
+_ALWAYS_TOKENED = ("POST_ACCEPTED", "POLLED")
+
 #: (alias, run pk) of every run THIS process is executing or deciding on.
 #: A PostgreSQL session lock is re-entrant within its own session, so the
 #: database lock alone cannot see this process's own runs.
@@ -465,9 +479,14 @@ class Ledger:
     its own (durable) before the caller makes its next provider call.
     """
 
-    def __init__(self, run, using="default"):
+    def __init__(self, run, using="default", *, tokens=True):
+        """`tokens=False` (GR-159): a READ-ONLY view that never selects the
+        `token` column, for the roles that may not read it. It classifies
+        every execution exactly as the token view does, and refuses to
+        drive the run (`append`)."""
         self.run = run
         self.using = using
+        self.tokens = tokens
         self._locked = False
         self._reload()
 
@@ -476,8 +495,11 @@ class Ledger:
         self._attempts = {}       # key -> {attempt: {"kinds": set, ...}}
         self._reconciled = set()  # (key, attempt)
         self._terminal = None
-        for event in (Judge0LedgerEvent.objects.using(self.using)
-                      .filter(run=self.run).order_by("pk")):
+        events = (Judge0LedgerEvent.objects.using(self.using)
+                  .filter(run=self.run).order_by("pk"))
+        if not self.tokens:
+            events = events.defer("token")
+        for event in events:
             self._index(event)
 
     # ── creation and resume ─────────────────────────────────────────
@@ -635,11 +657,25 @@ class Ledger:
         attempts = self._attempts.setdefault(key, {})
         entry = attempts.setdefault(event.attempt, {"kinds": set(),
                                                     "token": "",
+                                                    "held": False,
                                                     "result": None,
                                                     "verdict": None})
         entry["kinds"].add(kind)
-        if event.token:
-            entry["token"] = event.token
+        if self.tokens:
+            if event.token:
+                entry["token"] = event.token
+                entry["held"] = True
+        else:
+            # GR-159: presence from the marker; `event.token` is deferred
+            # and is never touched (reading it would SELECT the column).
+            held = bool((event.detail or {}).get(TOKEN_HELD))
+            if kind in _ALWAYS_TOKENED and not held:
+                raise LedgerError(
+                    f"run {self.run.run_id} predates token-presence markers "
+                    f"(QP-G95, GR-159): its {kind} event cannot be "
+                    f"classified without reading the provider token. Read it "
+                    f"through the certification or Oracle role.")
+            entry["held"] = entry["held"] or held
         if kind == Judge0LedgerEvent.RESULT:
             entry["result"] = event.result_class
             entry["verdict"] = event.verdict
@@ -669,13 +705,15 @@ class Ledger:
             if reconciled:
                 return ExecutionState(ExecutionState.NEW, last + 1)
             return ExecutionState(ExecutionState.UNKNOWN, last)
-        if entry["result"] == E.REPOLL and entry["token"]:
+        # `held`, not `token`: identical in a token view, and the only
+        # thing a token-free view knows (GR-159). Its REPOLL carries "".
+        if entry["result"] == E.REPOLL and entry["held"]:
             return ExecutionState(ExecutionState.REPOLL, last,
                                   token=entry["token"])
         if entry["result"] == E.CLOSED or E.POST_NOT_SUBMITTED in kinds:
             return ExecutionState(ExecutionState.NEW, last + 1)
-        if entry["token"] and (E.POST_ACCEPTED in kinds
-                               or E.POST_TERMINAL in kinds):
+        if entry["held"] and (E.POST_ACCEPTED in kinds
+                              or E.POST_TERMINAL in kinds):
             # Accepted, or terminal before its result was persisted:
             # fetch it again by its token, never by a new POST.
             return ExecutionState(ExecutionState.REPOLL, last,
@@ -719,6 +757,13 @@ class Ledger:
     def append(self, kind, key=None, attempt=0, **fields):
         """Write ONE event in its own durable transaction (committed when
         this returns). Refuses inside a caller's open transaction."""
+        if not self.tokens:
+            raise LedgerError("a token-free view of a ledger run is read-only "
+                              "and cannot drive it (GR-159)")
+        if fields.get("token"):
+            # GR-159: presence, never the value, for token-free readers.
+            fields["detail"] = {**(fields.get("detail") or {}),
+                                TOKEN_HELD: True}
         if self._terminal:
             raise LedgerError(f"run {self.run.run_id} is "
                               f"{self._terminal}; nothing may be appended")
@@ -816,7 +861,8 @@ def reconcile(run, *, decision, operator, reason, using="default"):
                           f"(resubmit or abandon)")
     assert_no_open_transaction()
     with operator_decision(run, using):
-        ledger = Ledger(run, using)        # read while nobody can write
+        # read while nobody can write; never the token (GR-159)
+        ledger = Ledger(run, using, tokens=False)
         if ledger.terminal_kind:
             raise RunClosed(f"run {run.run_id} is already "
                             f"{ledger.terminal_kind}", ledger.terminal_kind)
@@ -849,8 +895,8 @@ def abandon(run, *, operator, reason, using="default"):
         raise LedgerError("abandoning a run needs --reason")
     assert_no_open_transaction()
     with operator_decision(run, using):
-        return _abandon_held(run, Ledger(run, using), operator, reason,
-                             using)
+        return _abandon_held(run, Ledger(run, using, tokens=False),
+                             operator, reason, using)
 
 
 @contextlib.contextmanager
@@ -877,8 +923,9 @@ def _abandon_held(run, ledger, operator, reason, using):
 
 
 def describe(run, using="default"):
-    """Operator lines for one run (no token is ever shown)."""
-    ledger = Ledger(run, using)
+    """Operator lines for one run (no token is ever shown — or read:
+    GR-159, a token-free view)."""
+    ledger = Ledger(run, using, tokens=False)
     counts = ledger.counts()
     lines = [
         f"run {run.run_id}  {run.purpose}  version {run.version_id}  "

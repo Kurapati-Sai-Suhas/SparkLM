@@ -14,8 +14,12 @@ so it serialises with publication and promotion.
 Refuses: a REVISE/REJECT without notes; a rubric that does not answer every
 key with true/false; a reviewer who approved this version; an ACCEPT by a
 reviewer who recorded a technical review of this content (GR-153: three
-distinct people; an objection is never refused on that ground); production
-(no educational-review role exists yet, runbook section 3).
+distinct people; an objection is never refused on that ground).
+
+On production the role must be `learnlm_educate_rw`
+(`ALLOWED_EDUCATIONAL_ROLES`), hold every grant of
+`CANONICAL_COMMAND_GRANTS['educational_review_record']` and none of
+`EDUCATIONAL_REVIEW_FORBIDDEN` (GR-155, QP-G95).
 """
 
 import json
@@ -56,10 +60,14 @@ class Command(BaseCommand):
         decision = options["decision"].upper()
         notes = (options["notes"] or "").strip()
         reviewer = trust.resolve_operator(options["operator"], alias)
-        if ops.describe_target(alias)["is_production"]:
-            raise CommandError(
-                "refusing: no educational-review role exists on production "
-                "yet (runbook section 3)")
+        # GR-155 (QP-G95): on production the educational role, its complete
+        # proved grant list and none of its deny-list (no technical-review,
+        # approval or canonical-evidence write) — before anything is read
+        # or written. The three-person rule below is unchanged.
+        ops.gate_canonical_writer(
+            alias, "educational_review_record",
+            allowed=ops.ALLOWED_EDUCATIONAL_ROLES,
+            forbidden=ops.EDUCATIONAL_REVIEW_FORBIDDEN)
         if not options["confirm"]:
             raise CommandError("refusing without --confirm: an educational "
                                "review is a permanent, attributed record")
@@ -103,13 +111,15 @@ class Command(BaseCommand):
                 raise CommandError("refusing:\n  • "
                                    + "\n  • ".join(separation))
         with transaction.atomic(using=alias):
+            # GR-154 (QP-G95, Agent D D-01): EVERY decision takes 47033 on
+            # the version AND its identical-content siblings, ascending —
+            # the set promotion/publication lock — not only the 0065
+            # trigger's single version. For an ACCEPT it is also the GR-153
+            # lock: a concurrent technical review by this same person is
+            # seen here, or waits and then sees this row.
+            authoring_evidence.lock_version_for_educational_review(
+                version.pk, using=alias)
             if decision == EducationalReview.DECISION_ACCEPT:
-                # GR-153 under the lock every EducationalReview insert takes
-                # (0065) and `question_review_record` takes for an ACCEPT:
-                # a concurrent technical review by this same person is seen
-                # here, or waits and then sees this row.
-                authoring_evidence.lock_version_for_educational_review(
-                    version.pk, using=alias)
                 late = authoring_evidence.\
                     educational_review_separation_problems(
                         version.pk, reviewer.pk, using=alias)

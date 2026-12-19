@@ -1,0 +1,85 @@
+OPS = "groups/management/commands/_preimage_ops.py"
+CAN = "scripts/qpg95_canary_campaign.py"
+EDITS = [
+# ── M-1: no non-token writing role may read the provider token ───────────
+(OPS, "__APPEND__",
+'''
+
+# ═══════════════════════════════════════════════════════════════════════
+# GR-159 (QP-G95 review M-1): the provider token is denied to every
+# writing role that does not drive billed runs
+# ═══════════════════════════════════════════════════════════════════════
+
+#: Only `LEDGER_TOKEN_ROLES` (certify, oracle) may read a Judge0 token. The
+#: lists of every other writing role name it, so a role over-granted (e.g.
+#: by production default privileges, §3.1 of PRODUCTION_ROLES_AND_GRANTS)
+#: fails its production gate instead of passing silently. Appended here,
+#: after every list is defined; no proved list holds it, so no list changes.
+LEDGER_TOKEN_DENY = (("groups_judge0ledgerevent", "token", "SELECT"),)
+
+VERSION_RECORD_FORBIDDEN = VERSION_RECORD_FORBIDDEN + LEDGER_TOKEN_DENY
+EDUCATIONAL_REVIEW_FORBIDDEN = EDUCATIONAL_REVIEW_FORBIDDEN + LEDGER_TOKEN_DENY
+APPROVAL_FORBIDDEN = APPROVAL_FORBIDDEN + LEDGER_TOKEN_DENY
+REVIEW_RECORD_FORBIDDEN = APPROVAL_FORBIDDEN
+ACTIVATION_FORBIDDEN = ACTIVATION_FORBIDDEN + LEDGER_TOKEN_DENY
+PROMOTION_FORBIDDEN = PROMOTION_FORBIDDEN + LEDGER_TOKEN_DENY
+STATUS_TRANSITION_FORBIDDEN = STATUS_TRANSITION_FORBIDDEN + LEDGER_TOKEN_DENY
+'''),
+# ── M-4: libpq's own environment cannot redirect the canary ─────────────
+(CAN,
+'''    for name in (*_BLANKED, *_LEGACY_ALIAS_USERS, *alias_users):
+        os.environ[name] = ""
+''',
+'''    for name in (*_BLANKED, *_LEGACY_ALIAS_USERS, *alias_users):
+        os.environ[name] = ""
+    # QP-G95 review M-4: libpq reads its own environment, and PGHOSTADDR
+    # wins over the host name every Python check sees. None of it may steer
+    # the canary connections.
+    for name in _LIBPQ_ENVIRONMENT:
+        if os.environ.pop(name, None) is not None:
+            blanked.append(name)
+'''),
+(CAN,
+'''def isolate_environment(args, *, live):''',
+'''#: libpq variables that could redirect or reconfigure a connection behind
+#: the argument guard (QP-G95 review M-4).
+_LIBPQ_ENVIRONMENT = ("PGHOSTADDR", "PGHOST", "PGSERVICE", "PGSERVICEFILE",
+                      "PGOPTIONS", "PGSSLMODE", "PGDATABASE", "PGUSER",
+                      "PGPORT", "PGPASSFILE", "PGSYSCONFDIR")
+
+
+def isolate_environment(args, *, live):'''),
+(CAN,
+'''        if marker != MARKER:
+            raise Refused(f"database {database!r} does not carry the canary "
+                          f"marker (only a database `prepare` created may be "
+                          f"used)")
+        seen.add(database)''',
+'''        if marker != MARKER:
+            raise Refused(f"database {database!r} does not carry the canary "
+                          f"marker (only a database `prepare` created may be "
+                          f"used)")
+        # QP-G95 review M-4: the server actually reached, not the host name
+        # (NULL over a Unix socket, which is local by definition).
+        with connections[name].cursor() as cursor:
+            cursor.execute("SELECT host(inet_server_addr())")
+            (address,) = cursor.fetchone()
+        if address is not None and \\
+                not ipaddress.ip_address(str(address)).is_loopback:
+            raise Refused(f"alias '{name}' is connected to a non-loopback "
+                          f"server")
+        seen.add(database)'''),
+# ── N-2: the canary's ledger reads never load the token ─────────────────
+(CAN,
+'''    event = (jl.Judge0LedgerEvent.objects.using(alias)
+             .filter(run=run, kind__in=jl.Judge0LedgerEvent.TERMINAL_KINDS)
+             .order_by("pk").first())''',
+'''    event = (jl.Judge0LedgerEvent.objects.using(alias)
+             .filter(run=run, kind__in=jl.Judge0LedgerEvent.TERMINAL_KINDS)
+             .only("kind").order_by("pk").first())'''),
+(CAN,
+'''    for event in jl.Judge0LedgerEvent.objects.using(alias).filter(
+            kind=jl.Judge0LedgerEvent.COMPLETED):''',
+'''    for event in jl.Judge0LedgerEvent.objects.using(alias).filter(
+            kind=jl.Judge0LedgerEvent.COMPLETED).only("run_id", "detail"):'''),
+]

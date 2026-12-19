@@ -21,10 +21,13 @@ superuser), as the fixture it is. Execution runs against Agent B's FAKE of
 the Judge0 HTTP API (no network; `requests` is a tripwire): a test double,
 not Judge0, and nothing here is Judge0 evidence.
 
-Writers whose command still refuses production outright (no role probe yet)
-are run in NON-production mode under the restricted role, and the test
-asserts the blanket production refusal is still in place — so each writer
-is always either refused on production or gated by exactly its list.
+QP-G95 (GR-155): the four writers that refused production outright until
+QP-G95 (version_record_canonical, question_versions --apply, certify_language,
+educational_review_record) now pass real production gates, so EVERY command
+here runs in production mode; `test_no_writer_refuses_production_outright`
+proves no blanket refusal is left. Their full behavioural proof (each grant
+dropped refused BY THE GATE, over-grants, wrong roles, certification refused
+before any provider request) is `groups/test_qpg95_writer_gates.py`.
 """
 
 import contextlib
@@ -77,6 +80,7 @@ GATE_BUDGET = 500
 #: command -> (module, allow-list attribute) the production gate reads.
 ALLOW_LISTS = {
     "version_record_canonical": (ops, "ALLOWED_VERSION_ROLES"),
+    "question_versions": (ops, "ALLOWED_VERSION_ROLES"),
     "certify_language": (ops, "ALLOWED_CERTIFY_ROLES"),
     "oracle_execute": (ops, "ALLOWED_ORACLE_ROLES"),
     "quality_gate": (ops, "ALLOWED_ORACLE_ROLES"),
@@ -90,14 +94,14 @@ ALLOW_LISTS = {
     "question_trust_report": None,       # read-only: no allow-list
 }
 
-#: The writers that refused production outright before QP-G94, and the
-#: refusal text that proves they still do (until their gate is wired).
-BLANKET_REFUSAL = {
-    "version_record_canonical": "refusing to record a canonical version on "
-                                "production",
-    "certify_language": "refused on production",
-    "educational_review_record": "no educational-review role exists on "
-                                 "production",
+#: The writers that refused production outright until QP-G95 (GR-155), and
+#: a phrase of the refusal each one used. None may remain: each now consults
+#: its allow-list, deny-list and complete probe (`ops.gate_canonical_writer`).
+FORMER_BLANKET_REFUSAL = {
+    "version_record_canonical": "version writer has no role probe yet",
+    "question_versions": "this becomes a Phase 5 step",
+    "certify_language": "until the learnlm_certify_rw role and its probe",
+    "educational_review_record": "no educational-review role exists on",
 }
 
 
@@ -115,7 +119,7 @@ def has_command(name):
 
 def production_gated(name):
     """Does the command's own source consult its production allow-list?"""
-    if name not in BLANKET_REFUSAL:
+    if name not in FORMER_BLANKET_REFUSAL:
         return True
     _module, attribute = ALLOW_LISTS[name]
     return attribute in inspect.getsource(command_module(name))
@@ -566,6 +570,8 @@ def gates():
     table = {
         "version_record_canonical": ("VERSION_RECORD_PROBE",
                                      "VERSION_RECORD_FORBIDDEN"),
+        "question_versions": ("VERSION_RECORD_PROBE",
+                              "VERSION_RECORD_FORBIDDEN"),
         "certify_language": ("CERTIFY_PROBE", "CERTIFY_FORBIDDEN"),
         "oracle_execute": ("ORACLE_EXECUTE_PROBE", "ORACLE_FORBIDDEN"),
         "quality_gate": ("QUALITY_RUN_PROBE", "QUALITY_RUN_FORBIDDEN"),
@@ -608,22 +614,21 @@ def test_each_production_role_passes_every_gate_of_its_commands(role):
                 (role, entry, privilege)
 
 
-@pytest.mark.parametrize("name", sorted(BLANKET_REFUSAL))
-def test_an_ungated_writer_is_still_refused_on_production(
-        name, question, people, tmp_path, fake):
-    """Either gated by exactly its list (the main test runs it in production
-    mode) or refused on production outright — never open."""
-    if production_gated(name):
-        pytest.skip(f"{name} now has a production gate")
-    ctx = Ctx(question, people, tmp_path)
-    build_chain_until(name, ctx)
-    _role, grants, _w = command_grants(name)
-    before = state_fingerprint()
-    with service_login(grants, "blk") as (alias, service, _person):
-        with production_as(name, service):
-            with pytest.raises(Exception, match=BLANKET_REFUSAL[name]):
-                STAGE[name](ctx, alias, True)
-    assert state_fingerprint() == before
+@pytest.mark.parametrize("name", sorted(FORMER_BLANKET_REFUSAL))
+def test_no_writer_refuses_production_outright(name):
+    """QP-G95 (GR-155): every former blanket-refusing writer consults its
+    production allow-list (so the main test above runs it in PRODUCTION
+    mode, gated by exactly its list) and its blanket refusal is gone. The
+    behavioural proof is groups/test_qpg95_writer_gates.py."""
+    import groups.test_qpg95_writer_gates as g95
+
+    assert production_gated(name), name
+    assert name in ops.CANONICAL_COMMAND_GRANTS, name
+    source = inspect.getsource(command_module(name))
+    assert FORMER_BLANKET_REFUSAL[name] not in source, name
+    assert "gate_canonical_writer" in source or \
+        "gate_canonical_probe" in source, name
+    assert name in g95.WRITERS
 
 
 def test_noinherit_login_alone_holds_nothing(question):

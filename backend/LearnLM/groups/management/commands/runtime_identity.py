@@ -82,8 +82,15 @@ class Command(BaseCommand):
         identities, problems = [], []
         for name, value in limits_sent.items():
             maximum = config_info.get("max_" + name)
-            if isinstance(maximum, (int, float)) and \
-                    not isinstance(maximum, bool) and value > maximum:
+            if not isinstance(maximum, (int, float)) or \
+                    isinstance(maximum, bool):
+                # QP-G95 D-02: no maximum reported means UNVERIFIED, never
+                # a pass (the certification runner refuses the same case).
+                problems.append(
+                    f"the provider does not report a numeric max_{name} "
+                    f"({maximum!r}); whether it accepts {name}={value} is "
+                    f"UNVERIFIED (GR-158)")
+            elif value > maximum:
                 problems.append(f"{name}={value} exceeds the provider's "
                                 f"max_{name}={maximum}: every submission "
                                 f"would be rejected")
@@ -118,6 +125,10 @@ class Command(BaseCommand):
         write(f"  version         {about.get('version')!r}")
         write(f"  result mode     {config.result_mode} "
               f"(provider enable_wait_result={wait_enabled!r})")
+        write(f"  limits sent     {limits_sent}")
+        write(f"  provider max    "
+              f"cpu={config_info.get('max_cpu_time_limit')!r} "
+              f"memory={config_info.get('max_memory_limit')!r}")
         for spec in identities:
             write(f"  {spec.language_key:<11} id={spec.language_id:<4} "
                   f"{spec.runtime_name:<32} {spec.assurance:<10} "

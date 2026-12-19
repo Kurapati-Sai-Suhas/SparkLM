@@ -234,6 +234,9 @@ def harness_generator_digest():
         services.GENERIC_JS_WRAPPER,
         canonical_json(sorted(execution_contract.V2_WRAPPERS.items())),
         inspect.getsource(services.GradingService._build_executable),
+        # QP-G95 (GR-160): the learner gate is part of what grading runs.
+        inspect.getsource(services.GradingService.build_learner_executable),
+        inspect.getsource(services.learner_wrapper_refusal),
         inspect.getsource(services.GradingService.prepare_stdin),
         inspect.getsource(execution_contract.render_v2),
         inspect.getsource(services.GradingService.grade),

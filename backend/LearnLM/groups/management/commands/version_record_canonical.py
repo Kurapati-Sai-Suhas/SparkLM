@@ -13,8 +13,12 @@ in the manifest).
 
 Refuses: an invalid spec; a question with a legacy hidden suite or legacy
 trust (converting an EXISTING question is the S11 route,
-`canonicalize_question`, with TypeConfirmation — runbook section 7); and
-production (no version-writer role probe yet, runbook section 3, G12).
+`canonicalize_question`, with TypeConfirmation — runbook section 7).
+
+On production `--apply` passes the version writer's gate (GR-155, QP-G95):
+the connected role must be `learnlm_version_rw` (`ALLOWED_VERSION_ROLES`),
+hold every grant of `CANONICAL_COMMAND_GRANTS['version_record_canonical']`
+and none of `VERSION_RECORD_FORBIDDEN`. A dry run is read-only.
 """
 
 import json
@@ -44,11 +48,14 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         alias = options["alias"]
         operator = trust.resolve_operator(options["operator"], alias)
-        if ops.describe_target(alias)["is_production"]:
-            raise CommandError(
-                "refusing to record a canonical version on production: the "
-                "version writer has no role probe yet (runbook section 3, "
-                "G12)")
+        if options["apply"]:
+            # GR-155 (QP-G95): on production the version role, its complete
+            # proved grant list and none of its deny-list; refused before
+            # anything is read or written. A dry run writes nothing.
+            ops.gate_canonical_writer(
+                alias, "version_record_canonical",
+                allowed=ops.ALLOWED_VERSION_ROLES,
+                forbidden=ops.VERSION_RECORD_FORBIDDEN)
         question = trust.resolve_question(options["question"], alias)
         try:
             with open(options["spec"], encoding="utf-8") as handle:

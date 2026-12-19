@@ -40,6 +40,13 @@ wrapper and are unaffected by either version — `wrapper_for()` already takes
 precedence in `_build_executable`, and those questions define their own I/O
 (seed_problems.py, for instance, is comma-separated).
 
+Since QP-G95 (GR-160) that precedence holds for AUTHORING internals only
+(oracle, quality gate, identity digests). Learner execution — Run, Submit, the
+agent — goes through `GradingService.build_learner_executable`, which refuses
+a per-question wrapper unless it is byte-identical to a generated template for
+the language: a person-written wrapper can carry hidden data in any encoding,
+and a learner's program can print its own file. See docs/CUSTOM_WRAPPERS.md.
+
 Three fixes are NOT versioned because they cannot change a pass/fail outcome:
 runtime-error classification (the submission fails either way; only the label
 changes), added Java imports (strictly more code compiles), and explicit Judge0

@@ -27,6 +27,7 @@ mastery row the submission will touch, in ascending topic-id order. The
 fixed order is what precludes deadlocks.
 """
 
+import hashlib
 import logging
 import re
 from dataclasses import dataclass, field
@@ -56,8 +57,10 @@ logger = logging.getLogger(__name__)
 
 # ── Generic language harnesses (LeetCode style) ──────────────────────
 # Used when a question has no per-question hidden_wrapper_code entry for
-# the language. C++ has no generic harness — it always needs a
-# per-question wrapper.
+# the language. C and C++ have no generic harness: under the legacy path the
+# learner's source is self-contained. These three templates are also the ONLY
+# per-question wrappers learner execution accepts (GR-160, QP-G95: see
+# `learner_wrapper_refusal`).
 
 GENERIC_PYTHON_WRAPPER = """{user_code}
 
@@ -291,6 +294,75 @@ def wrapper_for(question, lang_key):
     return None
 
 
+# ── GR-160 (QP-G95): a custom wrapper never reaches a learner ────────
+#
+# `hidden_wrapper_code` is text a person wrote. It is concatenated with the
+# learner's code and executed, and a learner's program can print its own file
+# in any encoding (review D-04), so whatever a wrapper holds is learner-
+# visible. QP-G94 proved the GENERATED harnesses hold no hidden stdin, expected
+# output or reference (test_qpg94_wrapper_invariant.py); nothing can prove the
+# same of arbitrary text — base64, reversal, splitting, character codes and
+# hex all defeat a scan (test_qpg95_custom_wrappers.py shows two of them
+# slipping past one). So the rule is identity, not inspection:
+#
+#   learner execution (Run, Submit, the agent's grade_submission) may use a
+#   per-question wrapper ONLY when it is byte-for-byte a generated template
+#   for that language; every other one is refused before any provider call.
+#
+# Authoring internals (oracle, quality gate, identity digests, example check)
+# still build through `_build_executable` and the question's own wrapper:
+# their output never reaches a learner.
+
+#: Learner-facing refusal code and text. They name nothing hidden: not the
+#: wrapper, its digest, a case, or why it was refused.
+LEARNER_HARNESS_NOT_REVIEWED = "harness_not_reviewed"
+LEARNER_HARNESS_MESSAGE = ("This question is not available in this language "
+                           "right now.")
+
+
+def wrapper_digest(text):
+    """sha256 of a wrapper's exact text (UTF-8, every byte significant)."""
+    return hashlib.sha256(
+        (text or "").encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def generated_wrapper_digests(language):
+    """
+    The digests a stored wrapper for `language` may equal: the generic
+    template the generator itself emits for that language. Read from the
+    module constants at call time, so a template change moves the allow-list
+    with it. C and C++ have none: under the legacy path their source is
+    self-contained, and the 2026-10-14 function binding is served only by the
+    canonical generated harness.
+    """
+    key = languages.canonical((language or "").lower()) or \
+        (language or "").lower()
+    template = {"python": GENERIC_PYTHON_WRAPPER,
+                "java": GENERIC_JAVA_WRAPPER,
+                "javascript": GENERIC_JS_WRAPPER}.get(key)
+    return frozenset() if template is None else \
+        frozenset({wrapper_digest(template)})
+
+
+def learner_wrapper_refusal(question, language):
+    """
+    None when `question` may be executed for a learner in `language`, else
+    the refusal code. THE one predicate: Run, Submit, the agent and the
+    language list NextProblemView offers all ask it. Fails closed: anything
+    unexpected while deciding is a refusal.
+    """
+    try:
+        template = wrapper_for(question, (language or "").lower())
+        if template is None:
+            return None
+        if wrapper_digest(template) in generated_wrapper_digests(language):
+            return None
+    except Exception:                                      # noqa: BLE001
+        logger.warning("learner wrapper check failed for question %s (%s); "
+                       "refused", getattr(question, "pk", "?"), language)
+    return LEARNER_HARNESS_NOT_REVIEWED
+
+
 class GradingUnavailable(Exception):
     """
     The provider could not grade the submission (D-core Phase 0 + U2a,
@@ -350,6 +422,27 @@ class ExecutionContractError(Exception):
     def __init__(self, details):
         super().__init__(details)
         self.details = details
+
+
+class CustomWrapperRefused(ExecutionContractError):
+    """
+    A learner execution reached a question whose own wrapper for the language
+    is not a generated template (GR-160, QP-G95). Raised before any runner
+    call. An `ExecutionContractError`, so every learner path already turns it
+    into a refusal that names nothing hidden (Submit's 409, the agent's
+    ToolError). `details` is operator-only and carries the question, the
+    language and a digest prefix — never the wrapper's text.
+    """
+
+    def __init__(self, question_id, language, digest,
+                 reason=LEARNER_HARNESS_NOT_REVIEWED):
+        super().__init__(
+            f"question {question_id}: its own {language} wrapper (sha256 "
+            f"{(digest or '')[:16]}) is not a generated harness; learner "
+            f"execution refused (GR-160)")
+        self.question_id = question_id
+        self.language = language
+        self.reason = reason
 
 
 @dataclass
@@ -418,7 +511,9 @@ class GradingService:
             return self._grade_within(question, language, raw_code, deadline)
 
     def _grade_within(self, question, language, raw_code, deadline):
-        executable_code, stored_code = self._build_executable(question, language, raw_code)
+        # `grade` is learner execution only (Submit, the agent): GR-160.
+        executable_code, stored_code = self.build_learner_executable(
+            question, language, raw_code)
 
         passed = 0
         results = []
@@ -604,11 +699,32 @@ class GradingService:
         )
 
     @staticmethod
+    def build_learner_executable(question, language, raw_code):
+        """
+        `_build_executable` for code a LEARNER can observe — Run, Submit and
+        the agent (GR-160, QP-G95). Identical output, except that a
+        per-question wrapper which is not a generated template is refused
+        (`CustomWrapperRefused`) before anything is built or run.
+        """
+        refusal = learner_wrapper_refusal(question, language)
+        if refusal is not None:
+            template = wrapper_for(question, (language or "").lower()) or ""
+            raise CustomWrapperRefused(getattr(question, "pk", None),
+                                       language, wrapper_digest(template),
+                                       reason=refusal)
+        return GradingService._build_executable(question, language, raw_code)
+
+    @staticmethod
     def _build_executable(question, language, raw_code):
         """
-        Returns (executable_code, stored_code). Only the database wrapper is
-        trusted for per-question harnessing; otherwise a generic harness is
-        selected by language.
+        Returns (executable_code, stored_code). A per-question wrapper takes
+        precedence; otherwise a generic harness is selected by language.
+
+        NOT for learner execution: Run, Submit and the agent go through
+        `build_learner_executable`, which refuses a custom wrapper that is not
+        a generated template (GR-160). This builder stays for authoring
+        internals (oracle, quality gate, identity digests), whose output no
+        learner sees.
         """
         lang_key = language.lower()
 

@@ -22,6 +22,7 @@ from django.urls import reverse
 from rest_framework.test import APIClient
 
 import groups.coding_views as coding_views
+from groups import services
 from groups.models import CodingPortal, Question, Topic
 
 User = get_user_model()
@@ -88,6 +89,12 @@ def question(db):
 
 
 def run(user, question, runner, monkeypatch, caplog):
+    # GR-160 (QP-G95): a custom wrapper that is not a generated template is
+    # refused for learners before execution (test_qpg95_custom_wrappers.py).
+    # GR-122's redaction is the layer BEHIND that refusal, so it is exercised
+    # here as if this wrapper had been accepted.
+    monkeypatch.setattr(services, "learner_wrapper_refusal",
+                        lambda question, language: None)
     monkeypatch.setattr(coding_views, "_run_on_judge0", runner)
     client = APIClient()
     client.force_authenticate(user=user)

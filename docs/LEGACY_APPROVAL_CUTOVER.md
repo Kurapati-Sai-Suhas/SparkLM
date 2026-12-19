@@ -16,7 +16,7 @@ So a legacy approval is kept as **history**, but it cannot carry a question furt
 |---|---|---|
 | P1 | Migrations through the release leaf are applied (0055–0068 at QP-G94). | deployment runbook §4 |
 | P2 | Roles and grants from `docs/PRODUCTION_ROLES_AND_GRANTS.md` exist and pass the post-grant validation (§6 of that document). | [AUTH] |
-| P3 | `question_versions --apply`, `version_record_canonical` and `educational_review_record` have a production role gate instead of the current blanket production refusal (lead patches P3a–P3c in the QP-G94 Agent D report). **Until then, the cutover cannot start on production:** these steps refuse. | code change + review |
+| P3 | `question_versions --apply`, `version_record_canonical` and `educational_review_record` have a production role gate instead of the current blanket production refusal. **Done (QP-G95, GR-155):** all three, and `certify_language`, pass `ops.gate_canonical_writer`; `question_versions --apply` needs `--operator` on production. Production still needs the roles (PRODUCTION_ROLES_AND_GRANTS §4) and owner authorization. | done locally; roles + authorization |
 | P4 | The version writer assigns its actor by id (patch P1, finding D-F1). Without it, writing a version through any alias other than `default` fails. | code change + review |
 | P5 | Three distinct people with their own logins: technical reviewer, educational reviewer, approver (owner policy QP-G94, GR-153). Per-person logins per `docs/OPERATOR_IDENTITY.md`. | owner |
 | P6 | A Neon branch rehearsal of this whole plan on a copy of production (deployment runbook §2). | [AUTH] |

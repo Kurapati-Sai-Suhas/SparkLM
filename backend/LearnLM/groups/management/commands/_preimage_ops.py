@@ -497,10 +497,11 @@ ORACLE_EXECUTE_PROBE = (
 #: the boundary is the same one: it may say what the reference produced, and it
 #: may never change the question, approve it, or edit the record of either.
 #:
-#: `groups_question` UPDATE is checked at TABLE level here on purpose. The
-#: repair roles hold column-level grants, so a table-level check is true for
-#: them; for this role it must be false for every column, and that is exactly
-#: what the table-level question answers.
+#: `groups_question` UPDATE is named at TABLE level here on purpose: for this
+#: role it must be false for every column. (QP-G95 correction: PostgreSQL's
+#: has_table_privilege does NOT see a column-level grant; since QP-G95
+#: `gate_write_privilege` also refuses any column-level INSERT/UPDATE for a
+#: table-level deny entry, which is what makes "every column" true.)
 ORACLE_FORBIDDEN = (
     ("groups_question", None, "INSERT"),
     ("groups_question", None, "UPDATE"),
@@ -758,9 +759,10 @@ REVIEW_RECORD_FORBIDDEN = APPROVAL_FORBIDDEN
 
 #: A promoter enacts a judgement; it must not be able to author one, nor to
 #: reach any of the grading truth the approved artifact pins down.
-#: Column-scoped throughout, because a table-level UPDATE check returns TRUE
-#: when the role holds UPDATE on ANY column — it cannot tell "may stamp the
-#: promotion" from "may rewrite the approval". Every column of
+#: Column-scoped throughout, because a table-level UPDATE deny entry cannot
+#: tell "may stamp the promotion" from "may rewrite the approval" (since
+#: QP-G95 a table-level deny entry refuses ANY column grant of it, which
+#: would refuse the legitimate stamp). Every column of
 #: `groups_question` except `trust_state`, and every column of
 #: `groups_questionapproval` except the two stamp columns, is named here, so
 #: the deny-list is complete rather than representative.
@@ -919,8 +921,9 @@ CERTIFY_PROBE = (
 EDUCATIONAL_REVIEW_PROBE = (("groups_educationalreview", None, "INSERT"),)
 
 #: Every column of `groups_question`: no canonical writer below may UPDATE
-#: any of them (table-level UPDATE is true when ANY column is granted, so the
-#: table-level check in the deny-lists covers every column at once).
+#: any of them. (QP-G95: has_table_privilege alone does NOT see a column
+#: grant; `gate_write_privilege` adds has_any_column_privilege for every
+#: table-level INSERT/UPDATE deny entry, so this covers every column.)
 _QUESTION_WRITES = tuple(
     ("groups_question", None, privilege)
     for privilege in ("INSERT", "UPDATE", "DELETE", "TRUNCATE"))
@@ -1022,16 +1025,56 @@ _CHAIN_READS = _reads(
 #: Agent B's durable Judge0 ledger (GR-148): every billed campaign appends a
 #: run header and its events BEFORE and AFTER each provider call. Append
 #: only: read (resume / unfinished-run refusal) and insert, never rewrite.
+#:
+#: GR-159 (QP-G95): these are the ONLY lists that may read the provider
+#: submission token (`groups_judge0ledgerevent.token`) — the billed commands
+#: that open and RESUME runs and must re-poll a paid-for submission by it.
+#: Every other ledger reader uses `LEDGER_OPERATOR_GRANTS` below, which
+#: names every event column EXCEPT the token.
 _LEDGER = (_reads("groups_judge0ledgerrun", "groups_judge0ledgerevent")
            + _appends("groups_judge0ledgerrun", "groups_judge0ledgerevent"))
 _LEDGER_WRITES = frozenset({("groups_judge0ledgerrun", "INSERT"),
                             ("groups_judge0ledgerevent", "INSERT")})
+
+#: The two ledger tables, and the one secret column in them.
+LEDGER_TABLES = ("groups_judge0ledgerrun", "groups_judge0ledgerevent")
+LEDGER_TOKEN_COLUMN = ("groups_judge0ledgerevent", "token")
+
+#: GR-159: every column of `groups_judge0ledgerevent` but `token`. Written
+#: out rather than derived from the model, so a column added later is NOT
+#: readable by the token-free roles until someone decides it is not a secret
+#: (test_qpg95_ledger_access proves this list is exactly "all columns minus
+#: the token" for the current model).
+LEDGER_EVENT_PUBLIC_COLUMNS = (
+    "id", "run_id", "kind", "source_sha256", "stdin_sha256", "occurrence",
+    "attempt", "result_class", "outcome", "status_id", "category", "verdict",
+    "detail", "polls", "recorded_by_id", "created_at",
+)
+
+#: GR-159: the production roles whose lists read the token (they drive and
+#: resume billed runs). No other production role holds ANY ledger privilege.
+LEDGER_TOKEN_ROLES = frozenset({"learnlm_oracle_rw", "learnlm_certify_rw"})
+
+#: GR-159: production carries `ALTER DEFAULT PRIVILEGES` (neondb_owner ->
+#: tables -> learnlm_census_ro = SELECT; docs/P2_7_RESEED_MIGRATION_BLOCKED.md
+#: §6), so creating the ledger tables (migration 0068) silently gives the
+#: census role SELECT on them — token included. Run these as the owner
+#: right after 0068 is applied (docs/PRODUCTION_ROLES_AND_GRANTS.md §4).
+LEDGER_CENSUS_REVOKES = tuple(f"REVOKE ALL ON {table} FROM {{role}}"
+                              for table in LEDGER_TABLES)
 
 #: `version_record_canonical` (learnlm_version_rw).
 VERSION_ROLE_GRANTS = (
     _PREREQUISITES + _VERSION_READS
     + _appends("groups_questionversion", "groups_artifact",
                "groups_questionversionartifact"))
+
+#: `question_versions --apply` (learnlm_version_rw, GR-155). A legacy
+#: snapshot reads the question, the latest version and (to classify the
+#: change) its artifacts, and appends the same three version tables: the
+#: same list, proved separately for this command by
+#: test_qpg95_writer_gates.
+QUESTION_VERSIONS_GRANTS = VERSION_ROLE_GRANTS
 
 #: `certify_language --runner judge0 --record` (learnlm_certify_rw).
 CERTIFY_ROLE_GRANTS = (
@@ -1045,10 +1088,16 @@ CERTIFY_ROLE_GRANTS = (
 #: `educational_review_record` (learnlm_educate_rw). Reads the technical
 #: review and the approval because the three-person rule (GR-153) compares
 #: the educator with both recorded actors.
+#: QP-G95 (GR-155): and the question itself — a REVISE/REJECT reports what
+#: is already in force (status / trust, review D-06) AFTER its row commits;
+#: without this read that report failed with "permission denied" once the
+#: review was recorded (proved by test_qpg95_writer_gates
+#: ::test_an_educational_objection_records_in_production). Read only.
 EDUCATIONAL_ROLE_GRANTS = (
     _PREREQUISITES
-    + _reads("groups_questionversion", "groups_questionreview",
-             "groups_questionapproval", "groups_educationalreview")
+    + _reads("groups_question", "groups_questionversion",
+             "groups_questionreview", "groups_questionapproval",
+             "groups_educationalreview")
     + _USER_ID + _appends("groups_educationalreview"))
 
 #: `oracle_execute --version --runner judge0 --execute` (learnlm_oracle_rw).
@@ -1173,16 +1222,22 @@ ACTIVATION_ROLE_GRANTS = (
 #: attributed decision on a Judge0 run of the Oracle/gate role or the
 #: certification role — the two roles whose commands open runs. It reads the
 #: run and its events and appends events; nothing else.
+#:
+#: GR-159 (QP-G95): the decision (and `show`) never needs a provider token,
+#: so the list reads every event column EXCEPT `token` (column-level grant)
+#: and `groups.judge0_ledger` reads through `Ledger(..., tokens=False)`,
+#: which never selects it. A role holding only this list can show, reconcile
+#: and abandon, and cannot read a token.
 ALLOWED_LEDGER_OPERATOR_ROLES = ALLOWED_ORACLE_ROLES | ALLOWED_CERTIFY_ROLES
 LEDGER_OPERATOR_GRANTS = (
     _PREREQUISITES
-    + _reads("groups_judge0ledgerrun", "groups_judge0ledgerevent")
+    + _reads("groups_judge0ledgerrun")
+    + (f"GRANT SELECT ({', '.join(LEDGER_EVENT_PUBLIC_COLUMNS)}) ON "
+       f"groups_judge0ledgerevent TO {{role}}",)
     + _appends("groups_judge0ledgerevent"))
-LEDGER_OPERATOR_PROBE = (
-    ("groups_judge0ledgerrun", None, "SELECT"),
-    ("groups_judge0ledgerevent", None, "SELECT"),
-    ("groups_judge0ledgerevent", None, "INSERT"),
-)
+#: Derived from the list (column-level SELECT per public column): a
+#: table-level `has_table_privilege(SELECT)` is FALSE for a column grant.
+LEDGER_OPERATOR_PROBE = privilege_probe(LEDGER_OPERATOR_GRANTS)
 #: What neither ledger role may hold (both legitimately INSERT their own
 #: evidence, so only the boundaries they share are listed): the question,
 #: approvals, reviews and educational reviews, activations, the identity
@@ -1205,6 +1260,12 @@ LEDGER_OPERATOR_FORBIDDEN = (
 CANONICAL_COMMAND_GRANTS = {
     "version_record_canonical": (
         "learnlm_version_rw", VERSION_ROLE_GRANTS,
+        frozenset({("groups_questionversion", "INSERT"),
+                   ("groups_artifact", "INSERT"),
+                   ("groups_questionversionartifact", "INSERT")})),
+    # GR-155 (QP-G95): the legacy snapshot writer, same role and writes.
+    "question_versions": (
+        "learnlm_version_rw", QUESTION_VERSIONS_GRANTS,
         frozenset({("groups_questionversion", "INSERT"),
                    ("groups_artifact", "INSERT"),
                    ("groups_questionversionartifact", "INSERT")})),
@@ -1512,10 +1573,11 @@ def gate_write_privilege(alias, required=None, forbidden=()):
     Naming the (table, column, privilege) triple removes the guess: the gate
     asks the database whether the exact write will be permitted.
 
-    `has_column_privilege` for column-scoped grants. A table-level UPDATE check
-    returns TRUE when the role holds UPDATE on ANY column, so it cannot
-    distinguish "UPDATE on content" from "UPDATE on everything" — using it here
-    would report the narrow grant and a dangerous one identically.
+    `has_column_privilege` for column-scoped grants: a table-level check
+    cannot distinguish "UPDATE on content" from "UPDATE on everything".
+    (QP-G95 correction: `has_table_privilege` is FALSE for a role holding a
+    write on only some columns, so a table-level FORBIDDEN entry for INSERT
+    or UPDATE is additionally checked with `has_any_column_privilege`.)
 
     `forbidden` turns the written contract into an enforced one: a role granted
     more than its operation needs is refused, rather than quietly used.
@@ -1535,6 +1597,19 @@ def gate_write_privilege(alias, required=None, forbidden=()):
             if _has_privilege(cursor, table, column, privilege):
                 excess.append(f"{privilege} on "
                               f"{table + '.' + column if column else table}")
+            elif column is None and privilege in ("INSERT", "UPDATE"):
+                # QP-G95 (found by test_qpg95_writer_gates): PostgreSQL's
+                # has_table_privilege is FALSE for a role holding INSERT or
+                # UPDATE on only SOME columns, so a table-level deny entry
+                # never saw a column grant — e.g. `UPDATE (status) ON
+                # groups_question` passed every "no write on the question"
+                # deny-list. A forbidden table-level write now also refuses
+                # ANY column-level grant of it (as gate_no_write_privilege
+                # already did, QP-G92 F-D2).
+                cursor.execute("select has_any_column_privilege("
+                               "current_user, %s, %s)", [table, privilege])
+                if cursor.fetchone()[0]:
+                    excess.append(f"{privilege} on {table} (column-level)")
     if excess:
         raise GateFailure(
             f"the connected role holds privileges this operation must not "
@@ -1575,6 +1650,37 @@ def gate_no_write_privilege(alias, forbidden):
         raise GateFailure(
             f"this operation must hold no write privilege, but the connected "
             f"role holds: {', '.join(sorted(excess))}")
+
+
+def gate_canonical_writer(alias, command, *, allowed, forbidden):
+    """
+    GR-155 (QP-G95): the production gate of a canonical writer that used to
+    refuse production outright (version_record_canonical, question_versions
+    --apply, certify_language --runner judge0, educational_review_record).
+
+    On production: the connected role must be on `allowed` (an allow-list,
+    so an unreviewed role is refused by default), hold EVERY table privilege
+    of the command's proved grant list (`CANONICAL_COMMAND_PROBES[command]`,
+    reads included, so a missing SELECT is refused here and not after a
+    write or a billed request) and NONE of `forbidden`. Elsewhere: the same
+    complete probe, without the role and deny checks (a local database is
+    owned by whatever role that instance uses; see `run_gates`).
+
+    Called BEFORE anything is read for the operation, written, or sent to a
+    provider. Raises GateFailure; returns the target's identity.
+    """
+    identity = describe_target(alias)
+    probe = CANONICAL_COMMAND_PROBES[command]
+    if identity["is_production"]:
+        try:
+            gate_writing_role(alias, allowed=allowed)
+            gate_write_privilege(alias, required=probe, forbidden=forbidden)
+        except GateFailure as exc:
+            raise GateFailure(f"{command} refused on production: {exc}") \
+                from exc
+    else:
+        gate_write_privilege(alias, required=probe)
+    return identity
 
 
 def require_confirmation(confirmed, action, identity):

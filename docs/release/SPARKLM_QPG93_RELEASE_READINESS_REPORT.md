@@ -1,5 +1,7 @@
 # SparkLM — QP-G93 Release Readiness Report (Phase B)
 
+> **Superseded for GR-143 by QP-G94 (2026-12-18):** rotation owner-confirmed complete 2026-12-12; old-key deletion and the Render update await owner confirmation.
+
 **Date:** 2026-12-12. **Release candidate:** `3f60987` on `qp/g91-canonical-pipeline-completion` (local only). **This report:** branch `qp/g93-release-readiness`, worktree `wt-qpg93`. No production change of any kind was made.
 
 ---

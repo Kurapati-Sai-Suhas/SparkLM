@@ -389,20 +389,34 @@ class SharedContractTests(SimpleTestCase):
         self.assertIn("_sparklm_token", grading_runner.calls[0][0])
 
     def test_identity_holds_under_a_per_question_wrapper(self):
-        """The branch checked first in `_build_executable`."""
-        question = build_question(
-            hidden_wrapper_code={"python": "# custom\n{user_code}\n"})
-        reference = build_reference(question)
-
+        """The branch checked first in `_build_executable`. Since QP-G95
+        (GR-160) the grader executes a per-question wrapper only when it is a
+        generated template, and then builds exactly what the oracle builds; a
+        hand-written one is refused before the runner is called, while the
+        oracle (an authoring internal) still builds through it."""
+        accepted = build_question(
+            hidden_wrapper_code={"python": services.GENERIC_PYTHON_WRAPPER})
+        reference = build_reference(accepted)
         grading_runner = CapturingRunner(stdout="true")
         services.GradingService(grading_runner).grade(
-            question, "python", reference.source_code)
+            accepted, "python", reference.source_code)
         oracle_runner = CapturingRunner(stdout="true")
         oracle.OracleService(oracle_runner).run(
-            question, reference, "110", verify_determinism=False)
-
+            accepted, reference, "110", verify_determinism=False)
         self.assertEqual(grading_runner.calls[0][0], oracle_runner.calls[0][0])
-        self.assertTrue(grading_runner.calls[0][0].startswith("# custom"))
+
+        custom = build_question(
+            hidden_wrapper_code={"python": "# custom\n{user_code}\n"})
+        reference = build_reference(custom)
+        refused_runner = CapturingRunner(stdout="true")
+        with self.assertRaises(services.CustomWrapperRefused):
+            services.GradingService(refused_runner).grade(
+                custom, "python", reference.source_code)
+        self.assertEqual(refused_runner.calls, [])
+        oracle_runner = CapturingRunner(stdout="true")
+        oracle.OracleService(oracle_runner).run(
+            custom, reference, "110", verify_determinism=False)
+        self.assertTrue(oracle_runner.calls[0][0].startswith("# custom"))
 
     def test_both_services_apply_the_same_literal_newline_conversion(self):
         """

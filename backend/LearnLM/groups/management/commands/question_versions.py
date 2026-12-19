@@ -10,21 +10,28 @@ whether a new version would be created and with which change classes. With
 `--apply` it writes VERSION TABLES ONLY — `QuestionVersion`, `Artifact`,
 `QuestionVersionArtifact` — and never a question row.
 
-It REFUSES to write the production database. Phases 0-4 make no production
-data changes beyond schema; recording versions in production is a Phase 5
-step that needs its own least-privilege role and an explicit approval.
+On production `--apply` passes the version writer's gate (GR-155, QP-G95):
+the connected role must be `learnlm_version_rw` (`ALLOWED_VERSION_ROLES`),
+hold every grant of `CANONICAL_COMMAND_GRANTS['question_versions']` and none
+of `VERSION_RECORD_FORBIDDEN`, and the write is attributed: `--operator`
+(a staff account, verified against the connection's login when operator
+identity is enforced) is required there. Recording versions on production
+remains an owner-authorized step (the GR-130 cutover); the gate makes it
+possible only through the least-privilege role, never through the owner.
 """
 
 from django.core.management.base import BaseCommand, CommandError
 
 from groups import question_versions as qv
 from groups.management.commands import _preimage_ops as ops
+from groups.management.commands import _question_trust as trust
 from groups.models import Question
 
 
 class Command(BaseCommand):
     help = ("Compute (and with --apply, record) legacy snapshot versions. "
-            "Dry-run by default; never writes production.")
+            "Dry-run by default; on production --apply passes the version "
+            "writer's gate.")
 
     def add_arguments(self, parser):
         parser.add_argument("--question", type=int, action="append",
@@ -32,6 +39,10 @@ class Command(BaseCommand):
         parser.add_argument("--all", action="store_true")
         parser.add_argument("--limit", type=int, default=0)
         parser.add_argument("--apply", action="store_true")
+        parser.add_argument("--operator", metavar="USERNAME", default=None,
+                            help="The staff operator the versions are "
+                                 "attributed to; required with --apply on "
+                                 "production.")
         parser.add_argument("--alias", default="default")
 
     def handle(self, *args, **options):
@@ -39,11 +50,21 @@ class Command(BaseCommand):
         if not options["question"] and not options["all"]:
             raise CommandError("name --question ID (repeatable) or --all")
         target = ops.describe_target(alias)
-        if options["apply"] and target["is_production"]:
-            raise CommandError(
-                "refusing to record versions in the production database "
-                "during D-core Phases 0-4; this becomes a Phase 5 step with "
-                "its own role and approval")
+        operator = None
+        if options["apply"]:
+            if target["is_production"] and not options["operator"]:
+                raise CommandError(
+                    "refusing to record versions on production without "
+                    "--operator: a production write is attributed to a "
+                    "staff operator")
+            if options["operator"]:
+                operator = trust.resolve_operator(options["operator"], alias)
+            # GR-155 (QP-G95): the version role, its complete proved list
+            # and none of its deny-list — before anything is read or written.
+            ops.gate_canonical_writer(
+                alias, "question_versions",
+                allowed=ops.ALLOWED_VERSION_ROLES,
+                forbidden=ops.VERSION_RECORD_FORBIDDEN)
 
         queryset = Question.objects.using(alias).order_by("pk")
         if options["question"]:
@@ -60,7 +81,8 @@ class Command(BaseCommand):
         for question in queryset.iterator():
             if options["apply"]:
                 version, new = qv.snapshot_legacy(
-                    question, label="question_versions", using=alias)
+                    question, label="question_versions", created_by=operator,
+                    using=alias)
                 created += new
                 unchanged += not new
                 write(f"  q{question.pk:<6} v{version.number} "

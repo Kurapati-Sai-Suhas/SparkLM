@@ -1,5 +1,7 @@
 # SparkLM — Production Deployment Runbook (PREPARED, NOT EXECUTED)
 
+> **Superseded in part (QP-G94/QP-G95, 2026-12-18):** leaf is now `0068_qpg94_judge0_ledger`; use `SPARKLM_QPG94_PRODUCTION_PREFLIGHT.md` and the QP-G95 closure report for current steps. GR-143: rotation owner-confirmed complete 2026-12-12; old-key deletion and the Render update await owner confirmation.
+
 **Status:** preparation only. Nothing in this runbook has been run against production. Every step marked **[AUTH]** needs a separate, explicit owner authorization at the time it is run.
 **Release candidate:** branch `qp/g91-canonical-pipeline-completion`, commit `3f60987` (local only, not pushed).
 **Production:** Render web service (auto-runs `python manage.py migrate --noinput` in its start command — `render.yaml:22-24`), Neon PostgreSQL **17.11**, health check `GET /healthz` (`common/health.py`).
@@ -8,7 +10,7 @@
 
 ## 0. Before anything [AUTH: none — owner checks]
 
-1. Rotate the leaked Gemini key in the provider console and update the secret store (GR-143). Do not deploy anything that depends on Gemini until done.
+1. Gemini (GR-143): rotation owner-confirmed complete 2026-12-12. Before deploying anything that depends on Gemini, the owner confirms the old key is deleted in the provider console and Render holds the new key. Do not rotate again.
 2. Confirm Render's `JUDGE0_API_HOST = judge0-ce.p.rapidapi.com`, no `JUDGE0_URL` override, and the rotated key (done 2026-12-11 per owner).
 3. Decide: Judge0 limits on production `JUDGE0_CPU_TIME_LIMIT=5`, `JUDGE0_MEMORY_LIMIT=256000` (GR-145) — recommended before certification.
 4. Confirm `SPARKLM_CANONICAL_SERVING` is **unset** on Render (default OFF; D6 deferred).
@@ -39,7 +41,8 @@ Apply on the branch first, then production. Existing roles (QP-G87…G90) plus:
 | `learnlm_promote_rw` | SELECT `groups_questionversion`, `groups_educationalreview` | re-derivation under lock |
 | `learnlm_status_rw` | SELECT `groups_questionversion`, `groups_educationalreview` | publication re-derivation |
 | canonical branches | `CANONICAL_READ_GRANTS` (`_preimage_ops.py`) | **proposal, untested against a real role (GR-152)** |
-| new `learnlm_certify_rw` | INSERT on certification evidence/header, runtime identity/observation tables (exact list to be derived from `certify_language` gates) | certification writes are refused on production until it exists |
+| new `learnlm_certify_rw` | Exact list: `docs/PRODUCTION_ROLES_AND_GRANTS.md` §4 (QP-G95) | certification writes pass the production gate only through this role (GR-155) |
+| `learnlm_census_ro` | **Right after migration 0068, and before any production `certify_language` / `oracle_execute` / `quality_gate` run:** `REVOKE ALL ON groups_judge0ledgerrun FROM learnlm_census_ro; REVOKE ALL ON groups_judge0ledgerevent FROM learnlm_census_ro;` | GR-159: production default privileges would otherwise give the census role SELECT on the ledger, including the provider tokens |
 | new version-writer role | INSERT `groups_questionversion`, artifact tables | snapshots / canonical versions |
 | new educational-review role | INSERT `groups_educationalreview` | `educational_review_record` |
 | **every application role** | **no** write on `groups_operatoridentity` / `groups_operatoridentitypolicy` | enforced by deny-lists |
@@ -92,7 +95,7 @@ Exact budget (Phase A report §6): 36 submissions per language, **180** for five
 - [ ] `/healthz` 200; learner Run/Submit OK
 - [ ] Flags: canonical serving OFF, operator identity per plan
 - [ ] PITR point recorded and retained
-- [ ] Gemini key rotated (owner evidence)
+- [ ] Gemini: old key deleted and Render key updated (owner confirmation; rotation done 2026-12-12)
 
 ## 12. Production reseed
 

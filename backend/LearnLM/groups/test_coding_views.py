@@ -864,19 +864,27 @@ def test_run_applies_the_generic_harness_when_no_per_question_wrapper(
 
 
 @pytest.mark.django_db
-def test_run_prefers_a_per_question_wrapper_over_the_generic_harness(
+def test_run_refuses_a_per_question_wrapper_that_is_not_generated(
     api_client, user, question, monkeypatch
 ):
+    # GR-160 (QP-G95): Run used to prefer ANY per-question wrapper over the
+    # generic harness. A wrapper a person wrote can carry hidden data and a
+    # learner's program can print its own file, so only a wrapper identical
+    # to a generated template is executed for a learner; this one is refused
+    # before the provider is called.
     reshape(question,
             hidden_wrapper_code={"python": "# CUSTOM\n{user_code}\nprint(1)"})
 
     sink = {}
     monkeypatch.setattr(coding_views, "_run_on_judge0", _capturing_judge0(sink))
     api_client.force_authenticate(user=user)
-    run_code(api_client, question, code=SOLUTION_CODE, language="python")
+    response = run_code(api_client, question, code=SOLUTION_CODE,
+                        language="python")
 
-    assert "# CUSTOM" in sink["source_code"]
-    assert "sys.stdin" not in sink["source_code"]
+    assert response.status_code == 409
+    assert response.data["detail"] == "language_not_available"
+    assert sink == {}
+    assert "# CUSTOM" not in str(response.data)
 
 
 @pytest.mark.django_db

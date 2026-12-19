@@ -2,6 +2,8 @@
 
 **Status:** proposal proved locally; nothing here has been run on Neon or production. Applying it is an owner-authorized step (deployment runbook §3), on a Neon **branch** first.
 
+**QP-G95 update (2026-12-18, local only):** all four writers that refused production outright now pass real production gates (GR-155, §7.1). Judge0 ledger tokens are readable only by the certification and Oracle roles (GR-159, §3.1). Two lists were corrected by tests: `learnlm_educate_rw` gains `SELECT ON groups_question`, and the ledger-operator list reads every event column except `token`. One gate hole was closed: a deny-list entry for a table-level INSERT or UPDATE now also refuses a column-level grant (§7.1). Results are in §8.1. The QP-G94 text below is kept as history.
+
 **Source of truth:** `backend/LearnLM/groups/management/commands/_preimage_ops.py`. Every grant below is generated from `CANONICAL_COMMAND_GRANTS`, `LEGACY_ROLE_GRANTS` and `production_role_grants(role)`. If this document and the module ever disagree, the module wins: it is what the tests prove.
 
 ## 1. How it was proved [TEST]
@@ -35,17 +37,31 @@ Every role in §4 is a **NOLOGIN service role**. People connect with their own `
 
 | Role | Commands (canonical branch) | Writes (exact) | Never |
 |---|---|---|---|
-| `learnlm_version_rw` (new) | `version_record_canonical`, `question_versions --apply` | INSERT `groups_questionversion`, `groups_artifact`, `groups_questionversionartifact` | any write on the question or on any evidence; UPDATE/DELETE on version tables |
+| `learnlm_version_rw` (new) | `version_record_canonical --apply`, `question_versions --apply --operator U` (own list `CANONICAL_COMMAND_GRANTS['question_versions']`, same lines; QP-G95) | INSERT `groups_questionversion`, `groups_artifact`, `groups_questionversionartifact` | any write on the question or on any evidence; UPDATE/DELETE on version tables |
 | `learnlm_certify_rw` (new) | `certify_language --runner judge0 --record` | INSERT `groups_runtimeidentity`, `groups_runtimeobservation`, `groups_languagecertification`, `groups_certificationevidence`, `groups_judge0ledgerrun`, `groups_judge0ledgerevent` | question, approval, review, quality run, Oracle, activation; UPDATE/DELETE anywhere |
 | `learnlm_oracle_rw` | `oracle_execute`, `quality_gate --record` (+ legacy reference authoring) | INSERT `groups_oracleexecution`, `groups_qualityrun`, ledger run/event; legacy: INSERT, UPDATE `groups_referencesolution` | question, approval, review, canonical evidence, UPDATE/DELETE on Oracle/quality rows |
 | `learnlm_approve_rw` | `question_review`, `question_review_record`, `question_approve` | INSERT `groups_questionreview`, `groups_questionapproval` | question, Oracle, quality run, educational review, canonical evidence; UPDATE/DELETE on review/approval |
-| `learnlm_educate_rw` (new) | `educational_review_record` | INSERT `groups_educationalreview` | everything else |
+| `learnlm_educate_rw` (new) | `educational_review_record` | INSERT `groups_educationalreview` (reads the question since QP-G95) | everything else; **no ledger access** |
 | `learnlm_activate_rw` (new) | `activate_version` | INSERT `groups_versionactivation`; EXECUTE `groups_lock_question_for_activation(bigint)` | **any** UPDATE on `groups_question` (see §5); every other canonical evidence |
 | `learnlm_promote_rw` | `question_promote` (+ `question_demote`) | UPDATE (`trust_state`, `verified_language`) on question; UPDATE (`promoted_at`, `promoted_by_id`) on approval; legacy demotion: INSERT `groups_remediationaction` | status, content, keys; INSERT approval; canonical evidence |
 | `learnlm_status_rw` | `question_status` | UPDATE (`status`) on question; INSERT `groups_remediationaction` | trust, content, keys; any evidence |
 | `learnlm_census_ro` | `question_trust_report` (and the census) | **none** | any write |
 
-**Ledger operator decisions (lead fix, review G-08).** `judge0_ledger reconcile|abandon` runs as `learnlm_oracle_rw` or `learnlm_certify_rw`. It holds no new privilege: both roles' lists already include `LEDGER_OPERATOR_GRANTS`, which is SELECT on the two ledger tables plus INSERT `groups_judge0ledgerevent`. **Every** role's deny-list names UPDATE, DELETE and TRUNCATE on both ledger tables (`JUDGE0_LEDGER_IMMUTABLE`).
+**Ledger operator decisions (lead fix, review G-08).** `judge0_ledger reconcile|abandon` runs as `learnlm_oracle_rw` or `learnlm_certify_rw`. It holds no new privilege: both roles' lists already include `LEDGER_OPERATOR_GRANTS`: SELECT on `groups_judge0ledgerrun`, column-level SELECT on every `groups_judge0ledgerevent` column except `token` (GR-159, §3.1), and INSERT on `groups_judge0ledgerevent`. Since the QP-G95 review (M-1), the deny-lists of the version, educate, approve, activate, promote and status roles also name `SELECT (token)` (`LEDGER_TOKEN_DENY`): such a role holding a ledger read fails its production gate. The census role has no gate, so the §4 REVOKE and its check query are its only control. **Every** role's deny-list names UPDATE, DELETE and TRUNCATE on both ledger tables (`JUDGE0_LEDGER_IMMUTABLE`).
+
+### 3.1 Judge0 ledger tokens (GR-159, QP-G95) [CODE][TEST]
+
+`groups_judge0ledgerevent.token` holds the provider submission token. A resume needs it to re-poll a paid-for submission. Access is now:
+
+| Who | Ledger access |
+|---|---|
+| `learnlm_certify_rw`, `learnlm_oracle_rw` (`LEDGER_TOKEN_ROLES`) | SELECT + INSERT on both ledger tables, **token included**. They open, drive and resume billed runs. No UPDATE, DELETE or TRUNCATE (G-08). |
+| `judge0_ledger show / reconcile / abandon` (the command's list, `LEDGER_OPERATOR_GRANTS`) | SELECT on the run table; **column-level** SELECT on every event column **except `token`** (`LEDGER_EVENT_PUBLIC_COLUMNS`); INSERT on events. In production the command still runs only as `learnlm_oracle_rw` or `learnlm_certify_rw`, but its code never selects the token. A future dedicated operator role built from this list alone cannot read tokens. |
+| every other production role (version, educate, approve, activate, promote, status, census) | **none** on either ledger table |
+
+How the token-free reads work: `Ledger(run, tokens=False)` defers the column. Every event that carries a token also records `detail["token_held"] = true` (presence only, never the value), so the token-free view classifies each execution exactly as the token view does. That equivalence is tested on every interrupted shape. A run written before QP-G95 (a POST_ACCEPTED or POLLED event without the marker) is **refused** by the token-free view rather than guessed. Such rows exist only in local test databases, because the ledger is not on production.
+
+**Census hazard.** Production carries `ALTER DEFAULT PRIVILEGES … neondb_owner → tables → learnlm_census_ro = SELECT` (P2_7_RESEED_MIGRATION_BLOCKED.md §6). Migration 0068 therefore gives the census role SELECT on both ledger tables, token included, without anyone granting it. The REVOKE in §4 must run right after 0068 is applied. The test proves both directions: the census role reads the token without the REVOKE, and holds nothing on the ledger with it.
 
 Three people (owner policy QP-G94, GR-153): the technical reviewer and the approver both use `learnlm_approve_rw`, through **different person logins**. The educational reviewer uses `learnlm_educate_rw`. The code refuses an approval when the approver is the technical reviewer or recorded an educational review. Once identity is enforced, the 0062 trigger binds every recorded actor to the login.
 
@@ -112,6 +128,12 @@ GRANT SELECT ON groups_judge0ledgerrun TO learnlm_oracle_rw;
 GRANT SELECT ON groups_judge0ledgerevent TO learnlm_oracle_rw;
 GRANT INSERT ON groups_judge0ledgerrun TO learnlm_oracle_rw;
 GRANT INSERT ON groups_judge0ledgerevent TO learnlm_oracle_rw;
+-- QP-G95 (GR-159): `production_role_grants('learnlm_oracle_rw')` also emits the
+-- judge0_ledger command's column-level line below. It is redundant for this role
+-- (the table-level SELECT above covers it) and harmless:
+-- GRANT SELECT (id, run_id, kind, source_sha256, stdin_sha256, occurrence, attempt,
+--   result_class, outcome, status_id, category, verdict, detail, polls,
+--   recorded_by_id, created_at) ON groups_judge0ledgerevent TO learnlm_oracle_rw;
 
 -- learnlm_approve_rw (technical review + approval)
 GRANT CONNECT ON DATABASE neondb TO learnlm_approve_rw;
@@ -136,6 +158,7 @@ GRANT SELECT ON groups_versionactivation TO learnlm_approve_rw;
 -- learnlm_educate_rw
 GRANT CONNECT ON DATABASE neondb TO learnlm_educate_rw;
 GRANT USAGE ON SCHEMA public TO learnlm_educate_rw;
+GRANT SELECT ON groups_question TO learnlm_educate_rw;          -- QP-G95: REVISE/REJECT report
 GRANT SELECT ON groups_questionversion TO learnlm_educate_rw;
 GRANT SELECT ON groups_questionreview TO learnlm_educate_rw;
 GRANT SELECT ON groups_questionapproval TO learnlm_educate_rw;
@@ -209,6 +232,21 @@ GRANT SELECT ON groups_questionversion, groups_questionversionartifact, groups_a
   groups_languagecertification, groups_certificationevidence, groups_versionactivation,
   groups_oracleexecution, groups_qualityrun, groups_questionreview,
   groups_educationalreview, groups_questionapproval, groups_question TO learnlm_census_ro;
+
+-- QP-G95 (GR-159): run right AFTER migration 0068 is applied. Default privileges
+-- gave the census role SELECT on the ledger, token included (§3.1).
+REVOKE ALL ON groups_judge0ledgerrun FROM learnlm_census_ro;
+REVOKE ALL ON groups_judge0ledgerevent FROM learnlm_census_ro;
+```
+
+**Ledger access check (QP-G95; run with the §6 checks).** Expect exactly `learnlm_certify_rw` and `learnlm_oracle_rw` (plus the owner) as the roles that can read the token. No other `learnlm_*` role may hold any privilege on either ledger table:
+
+```sql
+SELECT r.rolname,
+       has_column_privilege(r.oid, 'groups_judge0ledgerevent', 'token', 'SELECT') AS token,
+       has_any_column_privilege(r.oid, 'groups_judge0ledgerevent', 'SELECT') AS events,
+       has_table_privilege(r.oid, 'groups_judge0ledgerrun', 'SELECT') AS runs
+FROM pg_roles r WHERE r.rolname LIKE 'learnlm\_%' ORDER BY 1;
 ```
 
 Not granted to any role, on purpose: any privilege on `groups_operatoridentity` or `groups_operatoridentitypolicy`; DELETE, TRUNCATE or TRIGGER anywhere; table-level UPDATE on any evidence table; sequence grants (all these primary keys are `GENERATED BY DEFAULT AS IDENTITY`, which needs none); ownership; `WITH GRANT OPTION`.
@@ -277,7 +315,19 @@ ORDER BY 1;
 
 [TEST] The queries in 6.1 and 6.2 are executed, as written here, by `groups/test_qpg94_grants_validation.py` against a role built from each production list. Their output must equal the exhaustive per-table check.
 
-## 7. Code changes still needed (handed to the lead; not made by Agent D)
+## 7.1 QP-G95 update (2026-12-18): P3 / GR-155 done, GR-159 done [CODE][TEST]
+
+- **P3 / GR-155 applied.** `version_record_canonical --apply`, `question_versions --apply`, `certify_language --runner judge0 --record|--resume` and `educational_review_record` no longer refuse production outright. Each one calls `ops.gate_canonical_writer(alias, '<command>', allowed=ops.ALLOWED_<X>_ROLES, forbidden=ops.<X>_FORBIDDEN)` before anything is read, written or sent:
+  - **production:** the allow-listed role, **every** table grant of `CANONICAL_COMMAND_PROBES['<command>']` (reads included), and none of the deny-list;
+  - **elsewhere:** the complete probe.
+- **Certification.** `certify_language` runs this one complete check (`gate_canonical_probe`, which now includes the role and deny checks) before the provider metadata is read and before the first POST. `--plan-only` and the dry run stay request-free and write-free. `--runner local` is refused on production outright (D3).
+- **`question_versions --apply`** has its own proved list (`CANONICAL_COMMAND_GRANTS['question_versions']`, the same lines as `version_record_canonical`). It requires `--operator` on production; the versions are attributed (`created_by_id`).
+- **Unchanged:** the three-person rule, append-only evidence, and the identity-table and ledger deny-lists. Version writing through a non-default alias is proved (P1 holds).
+- **List correction.** `learnlm_educate_rw` lacked `SELECT ON groups_question`. A REVISE/REJECT failed with "permission denied" **after** its review row had committed, at the step that reports what is already in force. Added; the gate now checks it first.
+- **Gate hole closed (new finding).** `has_table_privilege` is false for a role that holds INSERT or UPDATE on only some columns. Every deny-list entry `(table, None, 'INSERT'|'UPDATE')` therefore missed column grants: for example, `GRANT UPDATE (status) ON groups_question` passed `VERSION_RECORD_FORBIDDEN`. `gate_write_privilege` now also checks `has_any_column_privilege` for those entries, and refuses. No production list holds such a grant, so every production role still passes all of its gates.
+- **P4 / GR-156** (operator aliases) is Agent B's (QP-G95).
+
+## 7. QP-G94 code changes (history; all applied, P3 done in QP-G95)
 
 **Lead status (QP-G94, local):**
 - **P1 / D-F1: applied.** `created_by_id` at both sites.
@@ -323,3 +373,16 @@ Single-grant drops proved per command, identical on PG 15 and 17.11. Each drop r
 | question_trust_report | 15 | 0 (read-only) | 15 |
 
 Once P2/P3 wire `CANONICAL_COMMAND_PROBES` into each gate, every table-grant drop becomes a gate refusal before any read. `test_the_derived_probe_refuses_every_missing_grant_at_the_gate` already proves this for the probes themselves.
+
+## 8.1 Results (QP-G95, 2026-12-18, local only)
+
+New proofs: `groups/test_qpg95_writer_gates.py` (29 tests) and `groups/test_qpg95_ledger_access.py` (20 tests). The QP-G94 grant suite was updated: every canonical command now runs in production mode, and `test_no_writer_refuses_production_outright` replaces the blanket-refusal test.
+
+| Server | Files | Result |
+|---|---|---|
+| PG 15 (:5432) | grants_canonical, grants_locking, grants_cutover, grants_validation, identity_production, review_fixes, judge0_ledger, qpg91_judge0_certify, question_versions, qpg95_writer_gates, qpg95_ledger_access | **240 passed** (before D-01); D-01 tests 5/5 |
+| PG **17.11** exact (:5434) | the same files, D-01 included | **243 passed**, 0 xfailed |
+
+The four QP-G94 XFAILs are gone (§7 history). Per writer, each single table-grant drop is now refused **by the production gate** (`GateFailure`, "cannot"), and every table is byte-identical afterwards. For certification, the refusal comes before any provider request (POST or metadata GET). The local tests use a fake provider, never Judge0.
+
+Full `groups` suite, PG 15, on the integrated QP-G95 working tree with the other agents' in-progress changes: **7055 passed, 6 skipped, 4 xfailed, 0 failed**. None of the xfails is in the grant files.

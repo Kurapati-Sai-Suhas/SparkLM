@@ -59,6 +59,10 @@ def env_vars_read_in_code():
     from common import execution_config
     for name in execution_config.ENVIRONMENT_VARIABLES:
         found.setdefault(name, set()).add("common/execution_config.py")
+    # QP-G95 (GR-156): the operator aliases are declared in one module.
+    from common import operator_aliases
+    for name in operator_aliases.ENVIRONMENT_VARIABLES:
+        found.setdefault(name, set()).add("common/operator_aliases.py")
     return {k: v for k, v in found.items() if k not in EXEMPT}
 
 

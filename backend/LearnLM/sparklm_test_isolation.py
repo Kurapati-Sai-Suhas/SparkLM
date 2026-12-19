@@ -96,4 +96,12 @@ for _name in _PREIMAGE_KEYS:
 JUDGE0_WAS_CONFIGURED = bool(os.environ.get("JUDGE0_API_KEY"))
 
 os.environ["JUDGE0_API_KEY"] = ""
+
+# QP-G95 (GR-156, review B-P4): blank EVERY operator-alias variable, not only
+# PREIMAGE_*. A developer .env holding a complete legacy ORACLE_*/APPROVE_*
+# set would otherwise create that alias under pytest, pointing at production.
+from common.operator_aliases import ENVIRONMENT_VARIABLES as _OPERATOR_KEYS  # noqa: E402
+
+for _name in _OPERATOR_KEYS:
+    os.environ[_name] = ""
 os.environ["JUDGE0_URL"] = "http://127.0.0.1:9"

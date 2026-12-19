@@ -209,41 +209,7 @@ DATABASES = {
 #
 # Present only when REMEDIATE_USER is configured; absent it the alias does not
 # exist and `remediate_statement --alias remediate` fails loudly.
-if os.getenv("REMEDIATE_USER"):
-    DATABASES['remediate'] = {
-        'ENGINE': 'django.db.backends.postgresql',
-        'NAME': os.getenv('REMEDIATE_DB', 'neondb'),
-        'USER': os.getenv('REMEDIATE_USER'),
-        'PASSWORD': os.getenv('REMEDIATE_PASSWORD', ''),
-        'HOST': os.getenv('REMEDIATE_HOST', ''),
-        'PORT': os.getenv('REMEDIATE_PORT', '5432'),
-        'CONN_MAX_AGE': 0,
-        'CONN_HEALTH_CHECKS': True,
-        'ATOMIC_REQUESTS': False,
-        'AUTOCOMMIT': True,
-        'TIME_ZONE': None,
-        'OPTIONS': {},
-        'TEST': {'MIRROR': 'default'},
-    }
 
-if os.getenv("PREIMAGE_USER"):
-    DATABASES['preimage'] = {
-        'ENGINE': 'django.db.backends.postgresql',
-        'NAME': os.getenv('PREIMAGE_DB', 'neondb'),
-        'USER': os.getenv('PREIMAGE_USER'),
-        'PASSWORD': os.getenv('PREIMAGE_PASSWORD', ''),
-        'HOST': os.getenv('PREIMAGE_HOST', ''),
-        'PORT': os.getenv('PREIMAGE_PORT', '5432'),
-        'CONN_MAX_AGE': 0,
-        'CONN_HEALTH_CHECKS': True,
-        # Django requires these keys on every alias; the capture commands
-        # never create a test database for it.
-        'ATOMIC_REQUESTS': False,
-        'AUTOCOMMIT': True,
-        'TIME_ZONE': None,
-        'OPTIONS': {},
-        'TEST': {'MIRROR': 'default'},
-    }
 
 # ── Hidden-test remediation alias (M2 P2.7) ──────────────────────────────
 #
@@ -258,22 +224,6 @@ if os.getenv("PREIMAGE_USER"):
 #
 # Present only when HIDDENTEST_USER is configured; absent it the alias does not
 # exist and `remediate_hidden_tests --alias hiddentest` fails loudly.
-if os.getenv("HIDDENTEST_USER"):
-    DATABASES['hiddentest'] = {
-        'ENGINE': 'django.db.backends.postgresql',
-        'NAME': os.getenv('HIDDENTEST_DB', 'neondb'),
-        'USER': os.getenv('HIDDENTEST_USER'),
-        'PASSWORD': os.getenv('HIDDENTEST_PASSWORD', ''),
-        'HOST': os.getenv('HIDDENTEST_HOST', ''),
-        'PORT': os.getenv('HIDDENTEST_PORT', '5432'),
-        'CONN_MAX_AGE': 0,
-        'CONN_HEALTH_CHECKS': True,
-        'ATOMIC_REQUESTS': False,
-        'AUTOCOMMIT': True,
-        'TIME_ZONE': None,
-        'OPTIONS': {},
-        'TEST': {'MIRROR': 'default'},
-    }
 
 # ── Contract remediation alias (M2 P2.7) ─────────────────────────────────
 #
@@ -288,22 +238,6 @@ if os.getenv("HIDDENTEST_USER"):
 #
 # Present only when CONTRACT_USER is configured; absent it the alias does not
 # exist and `remediate_contract --alias contract` fails loudly.
-if os.getenv("CONTRACT_USER"):
-    DATABASES['contract'] = {
-        'ENGINE': 'django.db.backends.postgresql',
-        'NAME': os.getenv('CONTRACT_DB', 'neondb'),
-        'USER': os.getenv('CONTRACT_USER'),
-        'PASSWORD': os.getenv('CONTRACT_PASSWORD', ''),
-        'HOST': os.getenv('CONTRACT_HOST', ''),
-        'PORT': os.getenv('CONTRACT_PORT', '5432'),
-        'CONN_MAX_AGE': 0,
-        'CONN_HEALTH_CHECKS': True,
-        'ATOMIC_REQUESTS': False,
-        'AUTOCOMMIT': True,
-        'TIME_ZONE': None,
-        'OPTIONS': {},
-        'TEST': {'MIRROR': 'default'},
-    }
 
 # ── Boilerplate remediation alias (M2 P2.7) ──────────────────────────────
 #
@@ -318,22 +252,6 @@ if os.getenv("CONTRACT_USER"):
 #
 # Present only when BOILERPLATE_USER is configured; absent it the alias does not
 # exist and `remediate_boilerplate --alias boilerplate` fails loudly.
-if os.getenv("BOILERPLATE_USER"):
-    DATABASES['boilerplate'] = {
-        'ENGINE': 'django.db.backends.postgresql',
-        'NAME': os.getenv('BOILERPLATE_DB', 'neondb'),
-        'USER': os.getenv('BOILERPLATE_USER'),
-        'PASSWORD': os.getenv('BOILERPLATE_PASSWORD', ''),
-        'HOST': os.getenv('BOILERPLATE_HOST', ''),
-        'PORT': os.getenv('BOILERPLATE_PORT', '5432'),
-        'CONN_MAX_AGE': 0,
-        'CONN_HEALTH_CHECKS': True,
-        'ATOMIC_REQUESTS': False,
-        'AUTOCOMMIT': True,
-        'TIME_ZONE': None,
-        'OPTIONS': {},
-        'TEST': {'MIRROR': 'default'},
-    }
 
 # ── Oracle / reference alias (M2 P2.7) ───────────────────────────────────
 #
@@ -350,22 +268,6 @@ if os.getenv("BOILERPLATE_USER"):
 # Present only when ORACLE_USER is configured; absent it the alias does not
 # exist and `--alias oracle` fails loudly rather than falling back to the
 # read-only census connection.
-if os.getenv("ORACLE_USER"):
-    DATABASES['oracle'] = {
-        'ENGINE': 'django.db.backends.postgresql',
-        'NAME': os.getenv('ORACLE_DB', 'neondb'),
-        'USER': os.getenv('ORACLE_USER'),
-        'PASSWORD': os.getenv('ORACLE_PASSWORD', ''),
-        'HOST': os.getenv('ORACLE_HOST', ''),
-        'PORT': os.getenv('ORACLE_PORT', '5432'),
-        'CONN_MAX_AGE': 0,
-        'CONN_HEALTH_CHECKS': True,
-        'ATOMIC_REQUESTS': False,
-        'AUTOCOMMIT': True,
-        'TIME_ZONE': None,
-        'OPTIONS': {},
-        'TEST': {'MIRROR': 'default'},
-    }
 
 # ── Question-approval alias (M2 P2.7h-6) ─────────────────────────────────
 #
@@ -381,22 +283,6 @@ if os.getenv("ORACLE_USER"):
 # Present only when APPROVE_USER is configured; absent it the alias does not
 # exist and `question_approve --alias approve` fails loudly rather than falling
 # back to the read-only census connection.
-if os.getenv("APPROVE_USER"):
-    DATABASES['approve'] = {
-        'ENGINE': 'django.db.backends.postgresql',
-        'NAME': os.getenv('APPROVE_DB', 'neondb'),
-        'USER': os.getenv('APPROVE_USER'),
-        'PASSWORD': os.getenv('APPROVE_PASSWORD', ''),
-        'HOST': os.getenv('APPROVE_HOST', ''),
-        'PORT': os.getenv('APPROVE_PORT', '5432'),
-        'CONN_MAX_AGE': 0,
-        'CONN_HEALTH_CHECKS': True,
-        'ATOMIC_REQUESTS': False,
-        'AUTOCOMMIT': True,
-        'TIME_ZONE': None,
-        'OPTIONS': {},
-        'TEST': {'MIRROR': 'default'},
-    }
 
 # ── Trust-promotion alias (M2 P2.7h-7) ───────────────────────────────────
 #
@@ -415,22 +301,6 @@ if os.getenv("APPROVE_USER"):
 # Present only when PROMOTE_USER is configured; absent it the alias does not
 # exist and `question_promote --alias promote` fails loudly rather than falling
 # back to the read-only census connection.
-if os.getenv("PROMOTE_USER"):
-    DATABASES['promote'] = {
-        'ENGINE': 'django.db.backends.postgresql',
-        'NAME': os.getenv('PROMOTE_DB', 'neondb'),
-        'USER': os.getenv('PROMOTE_USER'),
-        'PASSWORD': os.getenv('PROMOTE_PASSWORD', ''),
-        'HOST': os.getenv('PROMOTE_HOST', ''),
-        'PORT': os.getenv('PROMOTE_PORT', '5432'),
-        'CONN_MAX_AGE': 0,
-        'CONN_HEALTH_CHECKS': True,
-        'ATOMIC_REQUESTS': False,
-        'AUTOCOMMIT': True,
-        'TIME_ZONE': None,
-        'OPTIONS': {},
-        'TEST': {'MIRROR': 'default'},
-    }
 
 # ── Question-status alias (M2 P2.7h-8) ───────────────────────────────────
 #
@@ -447,22 +317,30 @@ if os.getenv("PROMOTE_USER"):
 # Present only when STATUS_USER is configured; absent it the alias does not
 # exist and `question_status --alias status` fails loudly rather than falling
 # back to the read-only census connection.
-if os.getenv("STATUS_USER"):
-    DATABASES['status'] = {
-        'ENGINE': 'django.db.backends.postgresql',
-        'NAME': os.getenv('STATUS_DB', 'neondb'),
-        'USER': os.getenv('STATUS_USER'),
-        'PASSWORD': os.getenv('STATUS_PASSWORD', ''),
-        'HOST': os.getenv('STATUS_HOST', ''),
-        'PORT': os.getenv('STATUS_PORT', '5432'),
-        'CONN_MAX_AGE': 0,
-        'CONN_HEALTH_CHECKS': True,
-        'ATOMIC_REQUESTS': False,
-        'AUTOCOMMIT': True,
-        'TIME_ZONE': None,
-        'OPTIONS': {},
-        'TEST': {'MIRROR': 'default'},
-    }
+
+# ── Per-person operator aliases (GR-156, QP-G95) ─────────────────────────
+#
+# Every alias above, plus `version`, `certify`, `educate` and `activate`
+# (learnlm_version_rw, learnlm_certify_rw, learnlm_educate_rw,
+# learnlm_activate_rw), is built by common/operator_aliases.py from
+# `<ALIAS>_{USER,PASSWORD,HOST,PORT,DB,ROLE,SSLMODE}`:
+#
+#   * `<ALIAS>_USER` unset or empty: the alias does not exist.
+#   * `<ALIAS>_ROLE` set: the person's own NOINHERIT login, the DIRECT
+#     (non-pooled) endpoint, and OPTIONS {'options': '-c role=<ROLE>'}; ROLE
+#     must be exactly the alias's service role (docs/OPERATOR_IDENTITY.md §4).
+#   * `<ALIAS>_ROLE` unset: the pre-QP-G95 shared service-role login, unchanged
+#     (not offered for the four new aliases).
+#   * `canary` (CANARY_*): NON-PRODUCTION only; refused for the database
+#     `neondb` or any neon.tech host (docs/OPERATOR_IDENTITY.md §7.7).
+#
+# A partial or invalid configuration refuses to load (ImproperlyConfigured),
+# naming variables only. Nothing here falls back to `default`, whose entry
+# above is not touched. Operator-identity enforcement stays off.
+from common.operator_aliases import build_operator_aliases  # noqa: E402
+
+DATABASES.update(build_operator_aliases(
+    os.environ, default_user=DATABASES['default']['USER']))
 
 # Cache — the DAG graph cache (hybrid_router) and DRF throttles live here.
 # With the default per-process LocMemCache, cache invalidation only reaches

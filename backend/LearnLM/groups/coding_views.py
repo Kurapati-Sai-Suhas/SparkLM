@@ -45,6 +45,9 @@ from .services import (
     ExecutionContractError, GradingService, GradingUnavailable,
     ProgressionService,
 )
+# GR-160: read through the module so the ONE predicate is what every learner
+# path consults (and what a test can replace).
+from groups import services as grading_services
 # `generate_test_cases` is deliberately NOT imported here (M2 P2.5). Grading
 # data must never be produced inside a learner request; see the note in
 # AdaptiveProblemView where the fallback used to live.
@@ -784,6 +787,38 @@ def _learner_run_result(result, executable_code, raw_code):
     return body
 
 
+def _harness_refusal(reason, error):
+    """
+    The 409 body when a question's own wrapper for the language may not be
+    executed for a learner (GR-160, QP-G95). Same shape as the canonical
+    language refusal; it names nothing hidden — not the wrapper, its digest,
+    or a case.
+    """
+    return {"error": error, "detail": "language_not_available",
+            "reason": reason,
+            "message": grading_services.LEARNER_HARNESS_MESSAGE}
+
+
+def _withhold_refused_languages(question, offered):
+    """
+    The legacy `languages` block with every language whose own wrapper is
+    refused for learners (GR-160) moved from `ready` to `blocked`, so the
+    editor does not offer a language Run and Submit will refuse.
+    """
+    refused = {lang.key for lang in languages.REGISTRY
+               if grading_services.learner_wrapper_refusal(
+                   question, lang.key) is not None}
+    if not refused:
+        return offered
+    blocked = dict(offered.get("blocked") or {})
+    blocked.update({key: grading_services.LEARNER_HARNESS_MESSAGE
+                    for key in sorted(refused)})
+    return {**offered,
+            "ready": [key for key in offered.get("ready") or []
+                      if key not in refused],
+            "blocked": blocked}
+
+
 class CodeRunView(APIView):
     """
     REQ-3.2: Run code in isolation (Used for the "Run Code" button).
@@ -845,9 +880,20 @@ class CodeRunView(APIView):
             if question is not None:
                 serving = canonical_serving.serving_for(question)
                 if serving is None:
-                    executable_code, _ = GradingService._build_executable(
-                        question, language, raw_code
-                    )
+                    # GR-160: a per-question wrapper that is not a generated
+                    # template is refused here, before any provider call. A
+                    # learner's program can print its own file, so Run must
+                    # never execute text a person wrote around it.
+                    try:
+                        executable_code, _ = \
+                            GradingService.build_learner_executable(
+                                question, language, raw_code)
+                    except grading_services.CustomWrapperRefused as refused:
+                        logger.warning("Run refused: %s", refused.details)
+                        return Response(_harness_refusal(
+                            refused.reason,
+                            "This question cannot be run in this language "
+                            "right now."), status=409)
                 else:
                     # S10 (flag ON only; flag OFF never reaches here, the
                     # question is not servable). The certified harness is
@@ -988,6 +1034,19 @@ class CodeSubmitView(APIView):
                      "reason": refusal,
                      "message": canonical_serving.message(refusal),
                      "available_languages": serving.eligible_languages},
+                    status=409)
+        else:
+            # GR-160 (QP-G95): a legacy question whose own wrapper for this
+            # language is not a generated template is never executed for a
+            # learner. Refused before any key is claimed or provider called;
+            # `GradingService.grade` refuses it on its own authority too.
+            refusal = grading_services.learner_wrapper_refusal(question,
+                                                               language)
+            if refusal is not None:
+                logger.warning("Submit refused: question=%s language=%s "
+                               "reason=%s", question.pk, language, refusal)
+                return Response(_harness_refusal(
+                    refusal, "Language not available for this question"),
                     status=409)
 
         # Idempotency (D-core Phase 0). Optional: without the header Submit
@@ -1401,10 +1460,10 @@ class NextProblemView(APIView):
             description = question.content
             boilerplate = question.boilerplate_code
             sample_case = self._sample_case(question)
-            offered = {
+            offered = _withhold_refused_languages(question, {
                 "ready": language_readiness.ready_languages(question),
                 "blocked": language_readiness.blocked_languages(question),
-            }
+            })
         else:
             # S10 (flag ON only): the VERSION's statement, the starters of the
             # ELIGIBLE languages, a PUBLIC example's input; never a hidden

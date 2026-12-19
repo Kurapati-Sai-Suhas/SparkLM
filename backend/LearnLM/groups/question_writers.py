@@ -422,6 +422,13 @@ REGISTRY = {
         "(test_)learnlm_g92_reseed* database; every later write is a "
         "gated command",
         ("check_arguments", "setup_django", "assert_rehearsal_database")),
+    "scripts/qpg95_canary_campaign.py": Entry(
+        SAFE_PIPELINE_WRITER,
+        "QP-G95 Judge0 canary campaign: one non-production DRAFT canary "
+        "question per campaign, only on a fresh, marker-commented, loopback "
+        "learnlm_g95_*canary* database whose default and canary aliases are "
+        "the same database; every later write is a gated command",
+        ("check_arguments", "setup_django", "verify_campaign_target")),
     # ── gated pipeline writers ──────────────────────────────────────────
     "groups/management/commands/question_status.py": Entry(
         SAFE_PIPELINE_WRITER,

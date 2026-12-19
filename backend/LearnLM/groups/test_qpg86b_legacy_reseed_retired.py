@@ -137,7 +137,8 @@ ANSWER_SENTINEL = "QPG86B-HIDDEN-ANSWER-e07c"
 #: Every role alias `settings.py` can define (pinned against its source
 #: below). Under pytest none of them exists.
 ROLE_ALIASES = ("remediate", "preimage", "hiddentest", "contract",
-                "boilerplate", "oracle", "approve", "promote", "status")
+                "boilerplate", "oracle", "approve", "promote", "status",
+                "version", "certify", "educate", "activate", "canary")
 
 
 def stored_suite(tag=None):
@@ -1865,11 +1866,15 @@ def test_the_readme_describes_how_each_p27_command_writes():
 # ═════════════════════════════════════════════════════════════
 
 def test_the_observer_covers_every_alias_settings_can_define():
+    from common.operator_aliases import ALL_ALIASES
     settings_source = (BACKEND_DIR / "LearnLM" / "settings.py").read_text(
         encoding="utf-8")
-    defined = set(re.findall(r"DATABASES\[['\"]([a-z_]+)['\"]\]",
-                             settings_source))
-    assert defined == set(ROLE_ALIASES)
+    # QP-G95 (GR-156): settings.py defines operator aliases only through
+    # the helper; the helper's list is the observer's list.
+    assert set(re.findall(r"DATABASES\[['\"]([a-z_]+)['\"]\]",
+                          settings_source)) == {"default"}
+    assert "build_operator_aliases(" in settings_source
+    assert set(ALL_ALIASES) == set(ROLE_ALIASES)
 
 
 @pytest.mark.django_db

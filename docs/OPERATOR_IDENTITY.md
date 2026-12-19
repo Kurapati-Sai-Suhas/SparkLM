@@ -4,6 +4,7 @@
 Activating it needs per-person database roles, a settings change and explicit owner authorization.
 GR-106 is therefore *partially resolved*: the mechanism exists, but production still trusts `--operator`.
 QP-G94 (GR-134): the production arrangement (person logins with `NOINHERIT` and `-c role=<service role>`) is now proved on local PG 15 and on the exact production version 17.11 (§4.1). Neon's pooler is still unverified (§4.2).
+QP-G95 (GR-156): the per-person alias settings are implemented (§7): thirteen operator aliases, personal mode with `<ALIAS>_ROLE`, the pooled endpoint refused, and fail-closed validation. Nothing is configured or enabled in production.
 
 ## 1. The problem
 
@@ -133,9 +134,11 @@ SELECT i.db_role, u.username, i.revoked_at FROM groups_operatoridentity i
 JOIN groups_user u ON u.id = i.user_id ORDER BY 1;
 ```
 
-### 4.5 Django alias settings (code change, not made)
+### 4.5 Django alias settings (QP-G95: implemented, see §7)
 
-Each operator alias connects as the person and assumes the service role at startup. Today `settings.py` defines `oracle`, `approve`, `promote`, `status` (and the repair aliases) with `OPTIONS: {}`, and has **no** aliases for `version`, `certify`, `educate` or `activate`. Proposed change, per alias (example for `approve`):
+> **QP-G95 (2026-12-18):** this change is now made, in `common/operator_aliases.py` (called from `settings.py`), with stricter rules than the sketch below. §7 is authoritative. The text below is kept as the QP-G94 proposal.
+
+Each operator alias connects as the person and assumes the service role at startup. Before QP-G95, `settings.py` defined `oracle`, `approve`, `promote`, `status` (and the repair aliases) with `OPTIONS: {}`, and has **no** aliases for `version`, `certify`, `educate` or `activate`. Proposed change, per alias (example for `approve`):
 
 ```python
 if os.getenv("APPROVE_USER"):
@@ -204,3 +207,122 @@ if os.getenv("APPROVE_USER"):
 - the trigger refuses a forged actor and an unmapped login;
 - unchanged behaviour without enforcement;
 - the 0062 reverse guard.
+
+## 7. Per-person operator aliases (GR-156, QP-G95, 2026-12-18)
+
+**Status:** implemented and tested locally (PG 15 and exact 17.11). **Not configured anywhere and not enabled in production.** Identity enforcement stays **OFF**. Setting the variables below on an operator's machine is an owner step, done on a Neon branch first (§4.6 step 4).
+
+### 7.1 Where
+
+`backend/LearnLM/common/operator_aliases.py` builds every operator alias from a plain environment mapping. `settings.py` calls `build_operator_aliases(os.environ, default_user=<the default alias's USER>)` and adds the result to `DATABASES`. The module is pure (no connection, no Django setup), so every rule is unit-tested from dicts. The `default` alias (the web application) is not built or changed by it.
+
+### 7.2 Aliases and service roles
+
+| Alias | Service role (`<ALIAS>_ROLE` must equal it) | Commands | Legacy shared login allowed? |
+|---|---|---|---|
+| `remediate` | `learnlm_remediate_rw` | `remediate_statement`, `reseed_statement`, rollback | yes |
+| `preimage` | `learnlm_preimage_rw` | `preimage_capture` | yes |
+| `hiddentest` | `learnlm_hidden_test_rw` | `remediate_hidden_tests`, `remediate_inputs`, … | yes |
+| `contract` | `learnlm_contract_rw` | `remediate_contract`, `reseed_contract`, … | yes |
+| `boilerplate` | `learnlm_boilerplate_rw` | `remediate_boilerplate`, `declare_signature` | yes |
+| `oracle` | `learnlm_oracle_rw` | `oracle_execute`, `quality_gate --record`, `judge0_ledger`, reference authoring | yes |
+| `approve` | `learnlm_approve_rw` | `question_review_record`, `question_approve` | yes |
+| `promote` | `learnlm_promote_rw` | `question_promote`, `question_demote` | yes |
+| `status` | `learnlm_status_rw` | `question_status` | yes |
+| `version` (new) | `learnlm_version_rw` | `version_record_canonical`, `question_versions --apply` | **no** |
+| `certify` (new) | `learnlm_certify_rw` | `certify_language --runner judge0 --record`, `judge0_ledger` | **no** |
+| `educate` (new) | `learnlm_educate_rw` | `educational_review_record` | **no** |
+| `activate` (new) | `learnlm_activate_rw` | `activate_version` | **no** |
+
+**Which aliases need a personal identity.** All thirteen. Each one writes evidence that names a person: `captured_by` and the batch's `created_by` / `frozen_by` (preimage), `applied_by` (the four repair aliases and `status`), `recorded_by` / `approved_by` (oracle), `reviewer` / `approved_by` (approve), `promoted_by` (promote), `created_by` (version), `recorded_by` (certify), `reviewer` (educate) and `activated_by` (activate). So every alias supports personal mode. The nine older aliases keep their legacy shared login as the rollback path of §4.7, which works only while enforcement is off. It also stops working by itself at §4.6 step 8, when the service roles become `NOLOGIN`. The four new aliases never had a shared login (their roles are created `NOLOGIN`), so they accept personal mode only. The `reseed` alias stays undefined.
+
+### 7.3 Environment variables (per alias `<ALIAS>`, e.g. `APPROVE`)
+
+| Variable | Purpose |
+|---|---|
+| `<ALIAS>_USER` | The login. Empty or unset means **the alias does not exist**, and every other `<ALIAS>_*` variable is ignored. `--alias <alias>` then fails with "connection doesn't exist". Nothing falls back to `default`. In personal mode: the person's own login, one per person per function (§4.3). |
+| `<ALIAS>_PASSWORD` | That login's password. **Required in personal mode.** It is never replaced by a shared password, `PGPASSWORD` or `.pgpass`. |
+| `<ALIAS>_HOST` | **Required in personal mode:** one host, Neon's **direct** endpoint. A host containing `-pooler` is refused (§4.2: the pooler is not verified to pass `-c role=`). |
+| `<ALIAS>_PORT` | Default `5432`. Must be 1–65535. |
+| `<ALIAS>_DB` | Default `neondb`. |
+| `<ALIAS>_ROLE` | Turns on **personal mode**. It must be exactly the alias's service role (§7.2). It becomes `OPTIONS={'options': '-c role=<role>'}`. |
+| `<ALIAS>_SSLMODE` | libpq `sslmode`, one of `disable`, `allow`, `prefer`, `require`, `verify-ca`, `verify-full`. Personal mode defaults to `require`. Legacy mode adds it only when set. |
+
+Safe placeholder example (an operator's own `.env`, never the web service's):
+
+```
+APPROVE_USER=op_<person>_approve
+APPROVE_PASSWORD=<set by the person, never shared>
+APPROVE_HOST=<neon direct endpoint, without -pooler>
+APPROVE_DB=neondb
+APPROVE_ROLE=learnlm_approve_rw
+APPROVE_SSLMODE=require
+```
+
+### 7.4 Refusals (settings refuse to load: `OperatorAliasError`, an `ImproperlyConfigured`)
+
+When `<ALIAS>_USER` is set, any of the following stops settings from loading. **All** problems in **all** aliases are listed at once, and the text names variables only, never a value.
+
+- **Personal mode:**
+  - `_PASSWORD` or `_HOST` is missing.
+  - The host is pooled (`-pooler`), or lists more than one host.
+  - `_ROLE` is not a lowercase identifier (`[a-z_][a-z0-9_]{0,62}`), or is not the alias's role. This closes injection through `-c role=`: a space, quote, backslash, newline or a second `-c` cannot reach the server.
+  - `_USER` is not a lowercase identifier, or names a service role (`learnlm_*`), or equals the role.
+  - The same personal login is configured for two aliases.
+- **Any mode:**
+  - `_USER` is `postgres`, `neondb_owner` or the web application's own login (the `default` USER).
+  - The port is invalid.
+  - The sslmode is unknown.
+  - The database name contains whitespace.
+- **The four new aliases:** `_USER` without `_ROLE`.
+
+**Decision (fail closed at load).** A wrong operator configuration is refused when settings load, not at the first query. This also means a partial operator configuration in the **web service's** environment would stop the web service. So never set any `<ALIAS>_*` variable on Render.
+
+**Redaction.** Each built entry is an `OperatorAliasSettings` (a `dict`), whose `repr`/`str` show `PASSWORD`, `USER`, `HOST` and `NAME` only as `<set>`/`<unset>`.
+
+**Backward compatibility.** Legacy mode (no `_ROLE`) builds exactly the pre-QP-G95 dict (tested). These are deliberate breaks, because each was unsafe:
+1. An operator alias can no longer log in as `postgres`, `neondb_owner` or the `default` login.
+2. A malformed `_PORT`, `_DB` or `_SSLMODE` is refused instead of failing later.
+3. A personal-mode login can no longer use an ambient password.
+
+### 7.5 Tests [TEST]
+
+`groups/test_qpg95_operator_aliases.py`, 146 tests, all passing on PG 15 (15.4) and exact 17.11 (the canary tests of §7.7 included):
+- pure construction: complete, absent, partial, invalid or injected role, pooled or multiple host, forbidden logins, duplicate logins, legacy byte-compatibility, no secret in any error, `repr`, `str`, `pprint` or `deepcopy`;
+- the real `settings.py` imported in a child process: no operator variable gives no alias; personal aliases are built; the `default` entry is identical; partial or invalid configuration refuses to load without leaking;
+- real PostgreSQL: a helper-built alias to the local server gives `(session_user, current_user) = (person, service role)` and `pg_stat_activity.usename = person`; the same person without `_ROLE` is refused `SELECT` ("permission denied"); a role the person does not hold fails at connect.
+
+### 7.6 Not verified [ASSUMPTION]
+
+- Neon's direct endpoint accepting `-c role=` with a NOINHERIT login created by `neondb_owner`: rehearse on a branch (§4.2, §4.6 step 4).
+- The `-pooler` check is a host-name heuristic for Neon. Another provider's pooler would not be detected.
+- libpq still reads other `PG*` environment variables (e.g. `PGSERVICE`, `PGSSLROOTCERT`) on the operator's machine. Explicit settings win for user, password, host, port, database, options and sslmode.
+
+### 7.7 Canary database (non-production Judge0 canary)
+
+The `canary` alias is an explicit **non-production** connection, built by the same module from `CANARY_USER`, `CANARY_PASSWORD`, `CANARY_HOST`, `CANARY_PORT` (default `5432`), `CANARY_DB`, and optionally `CANARY_ROLE` (any valid role name, becomes `-c role=`) and `CANARY_SSLMODE` (added only when set). `CANARY_USER` unset or empty means no alias.
+
+**It refuses to exist** (settings do not load; the error names variables only) when:
+- `CANARY_DB` is missing (there is no default, because the usual default is the production name), or equals `neondb` (any case; pinned to `_preimage_ops.PRODUCTION_DATABASE`);
+- `CANARY_HOST` is empty (libpq would take `PGHOST`), lists more than one host, or contains `neon.tech`;
+- `CANARY_PASSWORD` is missing, `CANARY_USER` is `neondb_owner`, or the role, port or sslmode is invalid.
+
+**Decision: no Neon host at all.** Production lives on Neon, and a Neon branch's endpoint cannot be told apart from production's by its name. A branch database is also called `neondb` by default. So the canary runs only against a non-Neon server, for example the local Docker PostgreSQL. Using a Neon branch would need a database created there under another name **and** a reviewed code change that pins the branch endpoint. That is not provided.
+
+**Operator lookup reads `default` (lead finding, confirmed [CODE]).** `_question_trust.resolve_operator` finds the staff account with `get_user_model().objects.filter(username=…)`, with no `.using(alias)`, so it reads the **`default`** alias. `default` comes from `POSTGRES_*`. `settings.py` calls `load_dotenv(override=False)`, so variables already set in the shell win over `.env`. The canary shell must therefore also set `POSTGRES_DB`, `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_USER` and `POSTGRES_PASSWORD` to the **same** non-production database. Otherwise operator lookup, and anything else on `default`, reads production.
+
+**Preflight.** `common.operator_aliases.assert_non_production(settings.DATABASES)` must pass before any canary command runs. It refuses unless:
+- `default` and `canary` both exist;
+- neither is `neondb`, a `neon.tech` host or an empty host;
+- both name the same host, port and database.
+
+It raises `OperatorAliasError`, naming aliases and reasons only, and returns `None` when safe. Placeholder shell for the canary:
+
+```
+POSTGRES_HOST=127.0.0.1  POSTGRES_PORT=<local port>  POSTGRES_DB=<canary db, not neondb>
+POSTGRES_USER=<local user>  POSTGRES_PASSWORD=<local password>
+CANARY_HOST=127.0.0.1    CANARY_PORT=<same port>     CANARY_DB=<same db>
+CANARY_USER=<local login>  CANARY_PASSWORD=<local password>  [CANARY_ROLE=<service role>]
+```
+
+Tests: the canary is built, refused for each production signal, and absent without a user. The preflight passes for one local database and refuses production names or hosts, an empty host, a missing alias and a split target. The real settings in a child process: same target passes the preflight; a `default` pointing elsewhere is refused. Real PostgreSQL (PG 15 and 17.11): a helper-built canary connects as `(person, service role)` to the test database and passes the preflight.

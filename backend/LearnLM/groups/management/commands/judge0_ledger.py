@@ -7,7 +7,10 @@ Inspect and reconcile the durable Judge0 execution ledger (QP-G94, GR-148).
     python manage.py judge0_ledger abandon --run RUN_ID --operator alice \\
         --reason "..." --confirm
 
-`show` reads only and never prints a provider token.
+`show` reads only and never prints — or reads — a provider token: every
+read here is token-free (GR-159, QP-G95), so a role holding
+`LEDGER_OPERATOR_GRANTS` (every event column except `token`) can show,
+reconcile and abandon.
 
 A POST whose answer was lost (read timeout, connection dropped after
 sending, a 5xx, an unreadable 2xx) may have created a billable submission;
@@ -110,8 +113,12 @@ class Command(BaseCommand):
             runs = list(jl.Judge0LedgerRun.objects.using(alias)
                         .order_by("-pk")[:50])
         for run in runs:
-            ledger = jl.Ledger(run, alias)
-            if options["unfinished"] and ledger.terminal_kind:
-                continue
-            for line in jl.describe(run, alias):
+            try:
+                ledger = jl.Ledger(run, alias, tokens=False)
+                if options["unfinished"] and ledger.terminal_kind:
+                    continue
+                lines = jl.describe(run, alias)
+            except jl.LedgerError as exc:
+                raise CommandError(str(exc)) from exc
+            for line in lines:
                 self.stdout.write(line)

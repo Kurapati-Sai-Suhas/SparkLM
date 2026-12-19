@@ -28,8 +28,12 @@ the cap. The host must be Judge0 CE on RapidAPI or a self-hosted URL; the
 provider's runtime must match `common.languages.EXPECTED_RUNTIMES` exactly.
 Any provider failure ends the run INCOMPLETE and nothing is recorded.
 
-Every write is refused on production until the `learnlm_certify_rw` role and
-its probe exist (runbook section 3, G12), for both runners.
+On production (GR-155, QP-G95) `--runner judge0 --record` / `--resume`
+passes ONE complete gate before the provider is contacted at all: the role
+must be `learnlm_certify_rw` (`ALLOWED_CERTIFY_ROLES`), hold every grant of
+`CANONICAL_COMMAND_GRANTS['certify_language']` and none of
+`CERTIFY_FORBIDDEN`. `--plan-only` and the dry run make no request and no
+write. `--runner local` is refused on production outright (D3).
 """
 
 from django.core.management.base import BaseCommand, CommandError
@@ -47,13 +51,17 @@ from groups.models import QuestionVersion
 def gate_canonical_probe(alias, name):
     """Refuse before any provider call unless the role holds every grant
     the command was proved to need (`_preimage_ops.CANONICAL_COMMAND_PROBES`,
-    QP-G94 GR-152 / D-F2)."""
+    QP-G94 GR-152 / D-F2) — and, on production (GR-155, QP-G95), unless it
+    is the certification role (`ALLOWED_CERTIFY_ROLES`) holding none of
+    `CERTIFY_FORBIDDEN`. ONE complete check, before the provider's metadata
+    is read and before the first billed submission."""
     try:
-        ops.gate_write_privilege(alias,
-                                 required=ops.CANONICAL_COMMAND_PROBES[name])
+        ops.gate_canonical_writer(alias, name,
+                                  allowed=ops.ALLOWED_CERTIFY_ROLES,
+                                  forbidden=ops.CERTIFY_FORBIDDEN)
     except ops.GateFailure as exc:
-        raise CommandError(f"refusing before any Judge0 request: {exc}") \
-            from exc
+        raise ops.GateFailure(
+            f"refusing before any Judge0 request: {exc}") from exc
 
 
 class Command(BaseCommand):
@@ -103,11 +111,14 @@ class Command(BaseCommand):
         alias = options["alias"]
         language = options["language"]
         operator = trust.resolve_operator(options["operator"], alias)
-        if ops.describe_target(alias)["is_production"]:
+        if options["runner"] != "judge0" and \
+                ops.describe_target(alias)["is_production"]:
+            # D3: stand-in evidence is test-database only — never run (not
+            # even as a dry run) against production.
             raise CommandError(
-                "refusing: certification writes are refused on production "
-                "until the learnlm_certify_rw role and its probe exist "
-                "(runbook section 3, G12)")
+                "refusing: the local stand-in runner never runs against "
+                "production (owner decision D3); certification on production "
+                "is --runner judge0 only")
         if options["runner"] == "judge0":
             if options["record"] or options["resume"]:
                 # QP-G94 D-F2 (P2): gate on the COMPLETE proved grant list,

@@ -1,5 +1,7 @@
 # SparkLM — QP-G94 Production Preflight (PREPARED, NOT EXECUTED)
 
+> **QP-G95 update (2026-12-18):** the reverse-guard list now includes 0056. GR-155 and GR-156 work and the D-02 limits-check fix are in QP-G95; see `SPARKLM_QPG95_PRODUCTION_PATH_CLOSURE_REPORT.md`.
+
 **Status:** preparation only.
 - Nothing here has been run against production.
 - No Judge0 request was made in QP-G94.
@@ -39,6 +41,7 @@ This preflight **adds to** `SPARKLM_PRODUCTION_DEPLOYMENT_RUNBOOK.md` (QP-G93). 
 2. Render: `JUDGE0_API_HOST = judge0-ce.p.rapidapi.com`, no `JUDGE0_URL` override, and the rotated Judge0 key (working since 2026-12-11).
 3. Render: `JUDGE0_CPU_TIME_LIMIT` and `JUDGE0_MEMORY_LIMIT` **unset**. The code default 5.0 s / 256,000 KB now applies everywhere (GR-145). A different value changes the runtime identity and requires re-certification.
 4. Render: `SPARKLM_CANONICAL_SERVING`, `SPARKLM_OPERATOR_IDENTITY` and `SPARKLM_ELIGIBILITY_CACHE_TTL` **unset** (all OFF).
+5. Render (QP-G95 review M-2): no `<ALIAS>_*` variable (REMEDIATE, PREIMAGE, HIDDENTEST, CONTRACT, BOILERPLATE, ORACLE, APPROVE, PROMOTE, STATUS, VERSION, CERTIFY, EDUCATE, ACTIVATE) and no `CANARY_*` variable is set on the web service. Since QP-G95 (GR-156) a partial or invalid one stops settings from loading, which takes the site down on deploy.
 
 ## 2. Provider limits check (GR-158) [AUTH: 7 metadata GETs, not billed]
 
@@ -66,7 +69,7 @@ Use `docs/PRODUCTION_ROLES_AND_GRANTS.md` §4 (exact SQL) and §6 (validation qu
 
 ## 5. Production migration and deploy [AUTH: production migration + push/merge]
 
-As runbook §4 and §1. Take a PITR point first. Prefer migrating manually with `lock_timeout` before the new code serves. Rollback means restoring the PITR point: the reverse guards (0059, 0061, 0062, 0065, 0066, 0068) refuse once evidence exists.
+As runbook §4 and §1. Take a PITR point first. Prefer migrating manually with `lock_timeout` before the new code serves. Rollback means restoring the PITR point: the reverse guards (0056, 0059, 0061, 0062, 0065, 0066, 0068) refuse once evidence exists.
 
 **Behaviour change for learners (GR-145/GR-158):** every grading submission now sends `cpu_time_limit=5.0` and `memory_limit=256000`. §2 must have passed.
 

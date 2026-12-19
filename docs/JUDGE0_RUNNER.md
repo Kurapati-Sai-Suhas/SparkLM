@@ -34,7 +34,7 @@ A 12-case question with a reference therefore needs **36 submissions per languag
 
 | Condition | Message names |
 |---|---|
-| Production database (existing G12 rule, both runners) | `refused on production` |
+| Production database (GR-155, QP-G95) | `--runner judge0 --record/--resume`: refused unless the role is `learnlm_certify_rw` holding the full `CANONICAL_COMMAND_GRANTS['certify_language']` list and none of `CERTIFY_FORBIDDEN` (message `certify_language refused on production: ...`), before any request. `--runner local`: always refused on production (D3) |
 | No `--max-submissions` (there is no default and no unlimited budget), or a value outside 1..500 | `S12 … --max-submissions` |
 | Budget smaller than the planned submissions | `does not cover the planned N` |
 | A RapidAPI host other than `judge0-ce.p.rapidapi.com` (e.g. Judge0 Extra CE, which answers 403: no subscription) | `Extra CE … 403` |
@@ -243,6 +243,14 @@ python manage.py oracle_execute --version <V> --runner judge0 --execute --operat
 python manage.py quality_gate --version <V> --spec quality/canary/qpg94_countmatches_mutants_python.json --operator <U> --runner judge0 --record --confirm --max-submissions 70 --alias <ALIAS>
 # After an INCOMPLETE: the SAME command plus --resume <RUN_ID> (never a fresh run)
 ```
+
+**QP-G95: the canary campaign tool.** `backend/LearnLM/scripts/qpg95_canary_campaign.py` runs the commands above for the owner. It works only on a fresh LOCAL non-production database (`learnlm_g95_canary`): `default` and the `canary` alias must be the same database (`assert_non_production`). It never uses `manage.py` and never reads `.env`. Its subcommands:
+- `prepare` and `plan`: no network.
+- `execute --stage certify|oracle|gate`: refused unless both `--owner-authorized-campaign "QP-G95 canary 298"` and `SPARKLM_CANARY_LIVE=1` are given. It may reach only the configured Judge0 host. It uses the exact caps 40/28/70 and `--alias canary`. A campaign ceiling of 298 applies across every ledger run, with unfinished runs counted at their full budget.
+- `status`.
+- `decide`: the owner's explicit reconcile or abandon.
+
+On INCOMPLETE it prints the exact `--resume RUN_ID` command and never starts a new run. Its evidence is NOT production certification. Step-by-step instructions: `docs/QPG95_CANARY_EXECUTION_PLAN.md`.
 
 ## Not done here
 

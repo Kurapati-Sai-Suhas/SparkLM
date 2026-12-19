@@ -1,5 +1,11 @@
 # SparkLM — QP-G94 Activation, Certification Reliability and Production Readiness Report
 
+> **QP-G95 corrections (2026-12-18), the text below is kept as written on 2026-12-18 (QP-G94):**
+> - The review raised **eleven** findings (G-01..G-11), not ten: nine fixed, one accepted (G-09), and one partly fixed (G-11), whose provider-limits check stays an owner action (GR-158).
+> - `runtime_identity --check` makes **7** metadata GETs; `certify_language`, `oracle_execute` and `quality_gate` make 3 each, for one language.
+> - Reverse guards that refuse once evidence exists: 0056, 0059, 0061, 0062, 0065, 0066, 0068.
+> - Current status: `SPARKLM_QPG95_PRODUCTION_PATH_CLOSURE_REPORT.md`.
+
 **Date:** 2026-12-18
 **Branch:** `qp/g94-activation-certification-readiness` (local only; not pushed, not merged)
 **Base:** `d31be48` (QP-G93), on top of `3f60987` (Phase A)

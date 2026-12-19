@@ -1,5 +1,7 @@
 # SparkLM QP-G94 — Research Validation Plan (Agent F, research methodologist)
 
+> **Status note (QP-G95, 2026-12-18):** GR-143 references updated: rotation owner-confirmed complete 2026-12-12; old-key deletion and the Render update await owner confirmation.
+
 **Date:** 2026-12-12. **Author role:** Agent F (research methodologist), QP-G94.
 **Status of this document:** a PLAN. It is **non-blocking**: it does **not** gate the 18 December engineering decision, and no engineering milestone should wait for it.
 **Inputs read (read-only):** `reports/qpg93/register_final.md` (GR-01..GR-154); `reports/qpg91/SPARKLM_QPG91_G92_INTEGRATED_ENGINEERING_REPORT.md` §1, §8, §18; `LearnLM/docs/research/SPARKLM_RESEARCH_ROUND21_REPORT.md` §5–§8, §12, §15, §17; `SPARKLM_RESEARCH_ROUND2_REPORT.md` §8.E, §13.3.
@@ -237,7 +239,7 @@ and the measured FA_E is a **lower bound** on FA_true whenever P(E) < 1. P(E) is
 
 ### 5.7 Surrogate faults vs real faults (GR-09, E-Q3)
 
-Mutants and LLM-generated faults are surrogates for real learner faults. Prior evidence: max-mutation-score suites missed 29–55% of faulty implementations (GR-09, R10 [REGISTER]). E-Q3 (Round 2.1 §17.1 [PRIOR REPORT]) — rank correlation and calibration slope of surrogate FA against real-fault FA across questions — needs real wrong submissions (R2+). Until then, certification states which corpus it is relative to. LLM-generated faults: mode collapse is a known risk (Round 2 [PRIOR REPORT]); **Gemini must not be used for fault generation until GR-143 (leaked key) is resolved** [REGISTER].
+Mutants and LLM-generated faults are surrogates for real learner faults. Prior evidence: max-mutation-score suites missed 29–55% of faulty implementations (GR-09, R10 [REGISTER]). E-Q3 (Round 2.1 §17.1 [PRIOR REPORT]) — rank correlation and calibration slope of surrogate FA against real-fault FA across questions — needs real wrong submissions (R2+). Until then, certification states which corpus it is relative to. LLM-generated faults: mode collapse is a known risk (Round 2 [PRIOR REPORT]); **Gemini must not be used for fault generation until GR-143 (exposed key) is closed** [REGISTER]: rotation owner-confirmed complete 2026-12-12; old-key deletion and the Render update await owner confirmation.
 
 ### 5.8 Per-language catalogues (GR-92)
 
@@ -535,7 +537,7 @@ Even under the favourable assumptions above, the smallest credible learning stud
 ### 13.1 Starting facts [REGISTER]
 
 - The 5 existing learners have **not** consented to research use [ASSUMPTION: no research consent was collected; owner to confirm]. Their data must not be used for research without retrospective consent or an ethics-approved waiver.
-- Known data flows that must be resolved or excluded before research data collection: coach webhook sent hidden expected outputs + username to n8n (GR-16, partially resolved, production affected until deploy); coach receives learner code, n8n retention unknown (GR-59); Sentry may capture URLs with tokens (GR-76); agent logs unsanitized details (GR-84); a live Gemini key in public git history (GR-143, open).
+- Known data flows that must be resolved or excluded before research data collection: coach webhook sent hidden expected outputs + username to n8n (GR-16, partially resolved, production affected until deploy); coach receives learner code, n8n retention unknown (GR-59); Sentry may capture URLs with tokens (GR-76); agent logs unsanitized details (GR-84); a Gemini key exposed in public git history (GR-143: rotation owner-confirmed complete 2026-12-12; old-key deletion and the Render update await owner confirmation; the history is kept as an audit record).
 - Production read access is a read-only role; any research extract is a separate authorization [memory: production DB state].
 
 ### 13.2 Requirements
@@ -552,7 +554,7 @@ Even under the favourable assumptions above, the smallest credible learning stud
 | Small-cell suppression | Do not publish any stratum count below k_min [POLICY, e.g. 5–10] — at SparkLM's size, re-identification risk is high |
 | Access | Named researchers only; access log; extracts stored encrypted; no copies in chat tools or LLM prompts |
 | Retention | Fixed retention period [OWNER]; deletion on withdrawal where technically possible (append-only evidence tables complicate this: pseudonymize rather than delete, and say so in consent) |
-| Third-party processing | No research data to n8n, Gemini or Sentry until GR-16/59/76/143 are resolved and disclosed |
+| Third-party processing | No research data to n8n, Gemini or Sentry until GR-16/59/76 are resolved and disclosed and GR-143 is closed (rotation owner-confirmed complete 2026-12-12; old-key deletion and the Render update await owner confirmation) |
 | Data sharing | Public release only of aggregated or properly de-identified data, if consent allows |
 | Public datasets (GR-20, GR-44) | CodeWorkout / FalconCode use requires owner permission and compliance with each dataset's licence/terms |
 
@@ -594,7 +596,7 @@ Even under the favourable assumptions above, the smallest credible learning stud
 | OD-R1 | α_FA, α_FR, α_V, α_C and confidence c; per-item vs bank-level guarantee — **fixed and pre-registered before the R1 campaign** | R1 |
 | OD-R2 | Budget and authorization for an FA/FR Judge0 campaign beyond the 180-submission certification (see §5.4 arithmetic) | R1 |
 | OD-R3 | Which questions/languages first (all five languages remain required; order only) | R1 |
-| OD-R4 | Who is the independent second human reviewer for spec grounding (G3b/G5); whether an LLM may serve as the second formalizer and which model family (not Gemini until GR-143 is resolved) | R0/R1 |
+| OD-R4 | Who is the independent second human reviewer for spec grounding (G3b/G5); whether an LLM may serve as the second formalizer and which model family (not Gemini until GR-143 is closed: rotation owner-confirmed complete 2026-12-12; old-key deletion and the Render update await owner confirmation) | R0/R1 |
 | OD-R5 | Pre-registration venue and format | R0 |
 | OD-R6 | Permission to download CodeWorkout / FalconCode (GR-44) | R0 (prediction work) |
 | OD-R7 | Ethics route (institution / board) and jurisdiction(s) | R2/R3 |
@@ -638,7 +640,7 @@ Even under the favourable assumptions above, the smallest credible learning stud
 14. **Uncertainty in fa_i/fr_i is ignored downstream.** The misclassification-aware likelihood plugs in point values; certified bounds are upper bounds, not estimates; using them as estimates double-counts conservatism or hides variance.
 15. **Simulation evidence for method choice is synthetic.** The Round 2.1 coverage table that motivates the representative-per-family bound used Beta-Bernoulli clustering; real fault populations may be heavier-tailed (Liu's per-problem prevalence pattern).
 16. **Citations for the standard methods named here (design effect, GEE sandwich corrections, Wilson, Clopper–Pearson, capture–recapture, Prentice, Liao et al. MRT, Browne pilot-SD practice, calibration/fairness impossibility) were not re-verified in this unit** (no network calls allowed). They must be checked against primary sources before any publication (GR-25 pattern); Consensus would help and needs the owner to sign in through the supported interface.
-17. **Governance is undesigned and partly blocked by open security gaps.** Research data must not flow through n8n, Gemini or Sentry until GR-16, GR-59, GR-76 and GR-143 are resolved; the jurisdiction and ethics route are unknown; append-only evidence tables conflict with deletion on withdrawal.
+17. **Governance is undesigned and partly blocked by open security gaps.** Research data must not flow through n8n, Gemini or Sentry until GR-16, GR-59 and GR-76 are resolved and GR-143 is closed (rotation owner-confirmed complete 2026-12-12; old-key deletion and the Render update await owner confirmation); the jurisdiction and ethics route are unknown; append-only evidence tables conflict with deletion on withdrawal.
 18. **Researcher degrees of freedom in this plan itself.** Many choices remain [POLICY] (α, c, strata, k_min, delay, ε). Until they are fixed in a dated pre-registration, the plan leaves room for post-hoc choices. It reduces the risk; it does not remove it.
 
 **Bottom line:** this plan makes later claims *defensible in method*; it produces no evidence. Every educational claim in §14 (C1–C18) is currently **not permitted**; only scoped local engineering facts (C0) and conditional simulation statements (C5) may be stated.

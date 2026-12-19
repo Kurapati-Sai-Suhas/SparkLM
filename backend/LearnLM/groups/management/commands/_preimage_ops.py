@@ -1748,3 +1748,24 @@ def render_identity(command, identity, operator):
     write(f"  server          {identity['server_version']}")
     write(f"  production      {identity['is_production']}")
     write(f"  operator        {operator.username}")
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# GR-159 (QP-G95 review M-1): the provider token is denied to every
+# writing role that does not drive billed runs
+# ═══════════════════════════════════════════════════════════════════════
+
+#: Only `LEDGER_TOKEN_ROLES` (certify, oracle) may read a Judge0 token. The
+#: lists of every other writing role name it, so a role over-granted (e.g.
+#: by production default privileges, §3.1 of PRODUCTION_ROLES_AND_GRANTS)
+#: fails its production gate instead of passing silently. Appended here,
+#: after every list is defined; no proved list holds it, so no list changes.
+LEDGER_TOKEN_DENY = (("groups_judge0ledgerevent", "token", "SELECT"),)
+
+VERSION_RECORD_FORBIDDEN = VERSION_RECORD_FORBIDDEN + LEDGER_TOKEN_DENY
+EDUCATIONAL_REVIEW_FORBIDDEN = EDUCATIONAL_REVIEW_FORBIDDEN + LEDGER_TOKEN_DENY
+APPROVAL_FORBIDDEN = APPROVAL_FORBIDDEN + LEDGER_TOKEN_DENY
+REVIEW_RECORD_FORBIDDEN = APPROVAL_FORBIDDEN
+ACTIVATION_FORBIDDEN = ACTIVATION_FORBIDDEN + LEDGER_TOKEN_DENY
+PROMOTION_FORBIDDEN = PROMOTION_FORBIDDEN + LEDGER_TOKEN_DENY
+STATUS_TRANSITION_FORBIDDEN = STATUS_TRANSITION_FORBIDDEN + LEDGER_TOKEN_DENY

@@ -230,6 +230,13 @@ def _db_password():
             or os.environ.get("TEST_POSTGRES_PASSWORD") or "yourpassword")
 
 
+#: libpq variables that could redirect or reconfigure a connection behind
+#: the argument guard (QP-G95 review M-4).
+_LIBPQ_ENVIRONMENT = ("PGHOSTADDR", "PGHOST", "PGSERVICE", "PGSERVICEFILE",
+                      "PGOPTIONS", "PGSSLMODE", "PGDATABASE", "PGUSER",
+                      "PGPORT", "PGPASSFILE", "PGSYSCONFDIR")
+
+
 def isolate_environment(args, *, live):
     """No .env; `default` and `canary` on the same local database; no
     operator alias; provider keys blank (the Judge0 key survives only for a
@@ -245,6 +252,12 @@ def isolate_environment(args, *, live):
                                  *alias_users) if os.environ.get(n))
     for name in (*_BLANKED, *_LEGACY_ALIAS_USERS, *alias_users):
         os.environ[name] = ""
+    # QP-G95 review M-4: libpq reads its own environment, and PGHOSTADDR
+    # wins over the host name every Python check sees. None of it may steer
+    # the canary connections.
+    for name in _LIBPQ_ENVIRONMENT:
+        if os.environ.pop(name, None) is not None:
+            blanked.append(name)
     if not live:
         if os.environ.get("JUDGE0_API_KEY"):
             blanked.append("JUDGE0_API_KEY")
@@ -411,6 +424,28 @@ def _databases():
     return settings.DATABASES
 
 
+def _connected_address(connection):
+    """The address libpq actually connected to (psycopg 3
+    `ConnectionInfo.hostaddr`; psycopg 2 `info.host`), or None."""
+    connection.ensure_connection()
+    info = getattr(connection.connection, "info", None)
+    return (getattr(info, "hostaddr", None) or getattr(info, "host", None)
+            or None)
+
+
+def _address_is_local(address):
+    """True for a loopback IP, `localhost`, or a Unix-socket path."""
+    if not address:
+        return False
+    text = str(address).strip()
+    if text.startswith("/") or text.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(text).is_loopback
+    except ValueError:
+        return False
+
+
 def verify_campaign_target(args, *, alias=CAMPAIGN_ALIAS):
     """
     After Django resolved its settings, and again through both LIVE
@@ -467,6 +502,14 @@ def verify_campaign_target(args, *, alias=CAMPAIGN_ALIAS):
             raise Refused(f"database {database!r} does not carry the canary "
                           f"marker (only a database `prepare` created may be "
                           f"used)")
+        # QP-G95 review M-4: the address the CLIENT actually connected to,
+        # as libpq resolved it (PGHOSTADDR and friends included), not the
+        # host name the checks above saw. (`inet_server_addr()` is no use:
+        # behind Docker's port mapping it is the container's own address.)
+        address = _connected_address(connections[name])
+        if not _address_is_local(address):
+            raise Refused(f"alias '{name}' is connected to a non-loopback "
+                          f"server")
         seen.add(database)
     if len(seen) != 1:
         raise Refused("the live connections disagree about the database")
@@ -665,7 +708,7 @@ def _terminal_kind(run, alias):
     from groups import judge0_ledger as jl
     event = (jl.Judge0LedgerEvent.objects.using(alias)
              .filter(run=run, kind__in=jl.Judge0LedgerEvent.TERMINAL_KINDS)
-             .order_by("pk").first())
+             .only("kind").order_by("pk").first())
     return event.kind if event else None
 
 
@@ -1056,7 +1099,7 @@ def cmd_status(args, alias=CAMPAIGN_ALIAS):
                                        "script)")
     cert_runs = {}
     for event in jl.Judge0LedgerEvent.objects.using(alias).filter(
-            kind=jl.Judge0LedgerEvent.COMPLETED):
+            kind=jl.Judge0LedgerEvent.COMPLETED).only("run_id", "detail"):
         pk = (event.detail or {}).get("certification")
         if pk:
             cert_runs[pk] = str(jl.Judge0LedgerRun.objects.using(alias)

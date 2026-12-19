@@ -103,7 +103,11 @@ def test_no_module_but_execution_config_reads_the_judge0_environment():
 
     offenders = {}
     for rel in question_writers.python_files(ROOT):
-        if rel in ("common/execution_config.py", "sparklm_test_isolation.py"):
+        if rel in ("common/execution_config.py", "sparklm_test_isolation.py",
+                   # QP-G95: the owner-run canary blanks JUDGE0_API_KEY for
+                   # every non-live step and keeps the shell's value only for
+                   # an authorised live `execute` (it never reads .env).
+                   "scripts/qpg95_canary_campaign.py"):
             continue
         reads = _environment_reads(os.path.join(ROOT, rel))
         if reads:

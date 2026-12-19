@@ -30,4 +30,3 @@ variables only.
 Except for `canary`, `_DB` defaults to `neondb` and `_PORT` to `5432` for every alias. Never set
 any of these in the web service's environment (Render). They belong only on
 an operator's own machine.
-

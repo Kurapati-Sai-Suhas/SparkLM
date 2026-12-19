@@ -124,7 +124,7 @@ Stale lines:
    - "Today a missing SELECT is found only after Judge0 submissions are billed…";
    - "XFAILs until this is wired";
    - "(XFAIL naming D-F1)".
-   
+
    Move them under a "Resolved in QP-G94" heading or mark each row "applied". The P3 row ("still **refuse production outright** … asserts that the blanket refusal is still in place") is stale once A's gates land. `test_an_ungated_writer_is_still_refused_on_production` then SKIPs per writer (`production_gated`).
 4. **§8 L302-304** "70 passed, 4 xfailed" / "61 passed, 4 xfailed" / "50 passed, 4 xfailed". These are pre-P1/P2 counts. Expected now: 0 xfailed from these files. The pass counts must be re-measured on the QP-G95 tree; I did not run the grants suite because A is changing it.
 5. **L306**, the whole paragraph "The 4 XFAILs are the open findings…". Replace with "No XFAIL remains in the grants files: D-F1 (P1) and D-F2 (P2) are applied."

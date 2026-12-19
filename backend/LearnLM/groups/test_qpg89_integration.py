@@ -349,9 +349,20 @@ def test_an_unversioned_oracle_execution_needs_no_question_version_grant(
                 cursor.execute(f"SET LOCAL ROLE {PROBE_ROLE}")
                 cursor.execute("SELECT count(*) FROM groups_questionversion")
 
+    # QP-G95: the observation above holds for a CUSTOM plan of the trigger's
+    # expression (the NULL version is folded away). After ~5 executions in
+    # one session PL/pgSQL may switch to a cached GENERIC plan, which checks
+    # SELECT on groups_questionversion regardless (GR-200). Pin the
+    # documented first-execution case; production Oracle roles hold that
+    # SELECT (CANONICAL_ORACLE_EXECUTE_GRANTS), asserted below.
+    with connection.cursor() as cursor:
+        cursor.execute("DISCARD PLANS")
     _record_as_probe(question, reference)
     execution = OracleExecution.objects.get(question=question)
     assert execution.question_version_id is None
+    from groups.management.commands import _preimage_ops as ops
+    assert "GRANT SELECT ON groups_questionversion TO {role}" in \
+        ops.production_role_grants("learnlm_oracle_rw")
 
 
 # ═════════════════════════════════════════════════════════════

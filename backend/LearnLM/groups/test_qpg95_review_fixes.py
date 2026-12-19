@@ -104,8 +104,24 @@ def test_the_canary_checks_the_server_address_it_reached():
               "qpg95_canary_campaign.py").read_text(encoding="utf-8")
     body = source.split("def verify_campaign_target", 1)[1].split(
         "\ndef ", 1)[0]
-    assert "inet_server_addr()" in body
-    assert "is_loopback" in body
+    assert "_connected_address(" in body
+    assert "_address_is_local(" in body
+
+
+@pytest.mark.parametrize("address,local", [
+    ("127.0.0.1", True), ("::1", True), ("localhost", True),
+    ("/var/run/postgresql", True), ("10.9.8.7", False),
+    ("ep-x.us-east-2.aws.neon.tech", False), (None, False), ("", False)])
+def test_the_canary_address_rule(address, local):
+    assert _campaign()._address_is_local(address) is local
+
+
+@pytest.mark.django_db
+def test_the_connected_address_of_the_test_database_is_loopback():
+    from django.db import connection
+
+    campaign = _campaign()
+    assert campaign._address_is_local(campaign._connected_address(connection))
 
 
 def test_the_learner_wrapper_gate_fails_closed_when_deciding_fails(

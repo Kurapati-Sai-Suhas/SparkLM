@@ -670,4 +670,3 @@ E-F1 … E-F13 (§2.4), plus:
 **Bottom line.** The proposal makes later evidence *collectable and defensible*; it produces none. Today no learner-model, calibration, KC-validity, forgetting, policy or learning-gain claim is permitted. The next safe steps are documentation and offline simulation (QP-G96a–d), which need owner review but no production access; everything touching the database or learners waits for explicit authorisation.
 
 **Awaiting owner authorisation. Nothing has been implemented.**
-

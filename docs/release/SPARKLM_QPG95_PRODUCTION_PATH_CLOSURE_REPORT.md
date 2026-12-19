@@ -18,7 +18,7 @@
 
 | Area | Verdict | Why |
 |---|---|---|
-| **Local engineering code** | **CONDITIONAL GO** | GR-155, GR-156, GR-159 and GR-160 closed in code; GR-154 race-tested; the independent review found no Blocker or Major, and its 4 Minor findings are fixed or documented. {{TEST_LINE}} |
+| **Local engineering code** | **CONDITIONAL GO** | GR-155, GR-156, GR-159 and GR-160 closed in code; GR-154 race-tested; the independent review found no Blocker or Major, and its 4 Minor findings are fixed or documented. Full suite **8,003 passed, 0 failed** on PG 15 and exact PG 17.11 (fresh databases); 16/16 lead mutants caught. |
 | **Real Judge0 five-language certification** | **NOT DONE (0 languages)** | No live request was made. The canary tooling is ready and tested on the mocked Judge0 only. It needs your two authorisations. |
 | **Production database readiness** | **NO-GO** | Roles, grants and REVOKEs not applied; per-person logins not created; Neon branch rehearsal not run; Neon `-c role=` on the direct endpoint unverified. |
 | **Production deployment readiness** | **NO-GO** | Additionally: the unbilled provider-limits check (GR-158) has not been authorised or run. Deploying makes every learner submission send 5 s / 256,000 KB. |
@@ -47,7 +47,7 @@
 | **D** (audit, GR-154, review) | Real two-connection race tests for promotion and publication vs educational REJECT; GR-158 count (7); D-02 vacuous limits check; doc contradictions; adversarial review of the integrated tree | No Blocker or Major. M-1..M-4 and N-1..N-6 handled (§5). |
 | **E** (plan only) | Adaptive-learning and learner-data architecture proposal | 13 code findings on learner data (GR-190..194); R0–R5 governance; model ladder; **no implementation** |
 | **F** (canary) | `scripts/qpg95_canary_campaign.py`: prepare, plan, execute, status, decide; guarded local non-production database; two-key live authorisation; 298 campaign ceiling | `test_qpg95_canary_campaign.py`; mocked campaign spends exactly 220 |
-| **Lead** | Integration of every cross-file patch; D-02 fix; review fixes M-1/M-4/N-2; docs; register GR-178..199; final tests and commit | — |
+| **Lead** | Integration of every cross-file patch; D-02 fix; review fixes M-1/M-4/N-2; docs; register GR-178..200; final tests and commit | — |
 
 ## 4. What the integrated system genuinely proves (locally)
 
@@ -66,7 +66,7 @@
 | M-1 token readable by non-token roles that still pass their gates | Minor | **Fixed**: `LEDGER_TOKEN_DENY` on six roles' deny-lists, plus a test | GR-195 |
 | M-2 a bad alias variable on Render stops the site | Minor | **Documented**: preflight §1.5 | GR-196 |
 | M-3 the learner gate changes grader identity, so older legacy chains go stale | Minor | **Accepted** (fail-closed) and documented | GR-197 |
-| M-4 libpq environment can bypass the canary's loopback guard | Minor | **Fixed**: variables cleared, plus an `inet_server_addr()` check | GR-198 |
+| M-4 libpq environment can bypass the canary's loopback guard | Minor | **Fixed**: the libpq variables are cleared, and each connection's *client-side* resolved address (`ConnectionInfo.hostaddr`) must be loopback. The reviewer's `inet_server_addr()` was not usable: behind Docker's port mapping it returns the container's own address. | GR-198 |
 | N-1 contradictory grants-doc text | Nit | **Fixed** | — |
 | N-2 canary ledger reads loaded the token column | Nit | **Fixed** | — |
 | N-3 unlocked ORACLE_VERIFIED pre-check / message | Nit | Open, low risk | GR-182 |
@@ -138,7 +138,7 @@ Only a model that beats those baselines on held-out learners earns a place, star
 
 ## 12. Register
 
-`register_qpg95.md`: GR-01..177 preserved with their QP-G94 status as history. New in QP-G95: GR-178..199.
+`register_qpg95.md`: GR-01..177 preserved with their QP-G94 status as history. New in QP-G95: GR-178..200.
 
 ## 13. Not done (by instruction)
 

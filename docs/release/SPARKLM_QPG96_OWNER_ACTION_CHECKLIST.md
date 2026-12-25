@@ -25,7 +25,9 @@
 ## B. GitHub and CI
 
 - [x] **B1. Authorise pushing** `qp/g96-real-certification-release` (a feature branch, not `main`). **Done 2026-12-25:** `9ea2795` pushed; that push alone ran CI, and run 51790162615 was green (GR-208 closed).
-- [x] **B1b. Evidence commit.** `d841a0a` (documents only) was pushed with your authorisation on 2026-12-25; CI run 51795156810 green on it.
+- [x] **B1b. Evidence and documentation commits.**
+  - `d841a0a` (documents only) was pushed with your authorisation on 2026-12-25; CI run 51795156810 green on it.
+  - `48abf00` and `3cca57a` (reset reconciliation, roadmap, GR-225, your bank decision) followed in one push; CI run 51799726068 green.
 - [ ] **B2. Open the PR to `main`** (no merge). The lead has prepared the title and description; `gh` is not logged in on the lead's machine, so you open it on GitHub. CI must be green on every job. **Its own CI run formally closes E-G96-03 (GR-225).** Merging waits for C and D.
 - [ ] **B3. Make the gates actually gate (GR-222).**
   - In GitHub branch protection for `main`, require exactly these check names: `Backend Tests (pytest + Postgres)`, `Dependency Audit (pip-audit)` and `Frontend Vite Build`. A required check whose name never reports blocks every PR.

@@ -3,9 +3,9 @@
 **Date:** 2026-12-25. **Status:** plan. Each external step needs its own owner authorisation. Nothing below is marked done without evidence.
 
 **Release state:**
-- release commit `9ea2795` and evidence commit `d841a0a` are on `qp/g96-real-certification-release`;
+- release commit `9ea2795`, evidence commit `d841a0a` and documentation commits `48abf00` and `3cca57a` are on `qp/g96-real-certification-release`;
 - `main` = `b90f005`, untouched;
-- GitHub Actions run 51790162615 was green on `9ea2795` (GR-208 closed).
+- GitHub Actions runs were green on every pushed tip: 51790162615 on `9ea2795` (GR-208 closed), 51795156810 on `d841a0a` and 51799726068 on `3cca57a`.
 
 **Verdicts (kept separate):**
 
@@ -69,7 +69,7 @@ P9 D6: canonical serving ON [AUTH, separate decision]   (needs P7; normally befo
 | Item | Phase | Owner / gate | Evidence today | Status |
 |---|---|---|---|---|
 | CI on the release commit (GR-208) | done | — | GitHub Actions run 51790162615, green | **CLOSED** |
-| Release PR and its own CI run (E-G96-03, tracked as GR-225) | P1.1 | owner opens the PR | frontend unit tests green locally (232/232) and in push runs 51790162615 and 51795156810 | **OPEN** until the PR run passes |
+| Release PR and its own CI run (E-G96-03, tracked as GR-225) | P1.1 | owner opens the PR | frontend unit tests green locally (232/232) and in push runs 51790162615, 51795156810 and 51799726068 | **OPEN** until the PR run passes |
 | Required checks on `main`; Render deploy trigger (GR-222) | P1.2–1.3 | owner (GitHub and Render settings) | none | OPEN |
 | Disabled production schedules (GR-224) | P1.4 | owner | public API: `disabled_inactivity` since 2026-12-01; maintenance and validation failed for a month before | OPEN |
 | Gemini old-key deletion and Render's new key | P1.5 | owner verification (rotation done 2026-12-12) | owner confirmation pending | OPEN |
@@ -112,7 +112,28 @@ No further paid Judge0 submission is authorised.
 
 The full text is in `register_qpg96.md`.
 
-## 5. Still unauthorised
+## 5. Neon rehearsal and recovery package (index)
+
+Everything is prepared and **NOT RUN** on Neon. The authoritative procedure is `SPARKLM_QPG96_NEON_REHEARSAL_PLAN.md`: §3–§5 set-up, §6 sequence, §7 rollback, §8 go/no-go. Verify the files first against the plan's §2 checksums. Since 2026-12-25 those are the git-stored (LF) checksums at `3cca57a`, the same on every platform, computed with `git show <commit>:<path> | sha256sum`.
+
+| Plan step | File or tool (`docs/release/qpg96_sql/` unless noted) | Kind | Go / stop | Recovery if it fails |
+|---|---|---|---|---|
+| 6.1 | `00_preflight_readonly.sql` | read-only transaction | P1–P10: production must be exactly at 0054, with a single owner | none needed (read-only) |
+| 6.1 (GR-214) | `05_census_membership_preflight_readonly.sql` | read-only transaction | census role memberships | none needed |
+| 6.2 | `qpg96_branch_migrate.py` (plan only) | writes nothing | any refusal (exit 2) is a STOP | none needed |
+| 6.3 | `qpg96_branch_migrate.py --apply` | schema DDL on the branch | every step OK; under 60 s each; no lock timeout | delete the branch and start a new one; never repair, never migrate backwards |
+| 6.4 | `40_trigger_function_inventory.sql` | read-only | I1–I8 (leaf 0069, 50 triggers, 21 functions) | — |
+| 6.5 | `backend/LearnLM/scripts/qpg96_neon_verify.py --stage migrations` | read-only | 6/6 | — |
+| 6.6 | `10_roles_and_grants.sql` | DDL/DCL, one transaction | COMMIT, no error | delete the branch |
+| 6.7 | `20_census_revokes.sql` (Part B needs B-1) | DCL, one transaction | COMMIT; a Part C exception is a STOP | delete the branch |
+| 6.8 | `30_post_grant_validation.sql` | read-only | V1–V9 | — |
+| 6.9 | `qpg96_neon_verify.py --stage grants` | read-only | 20/20; re-run 6.6 and 6.7 to prove idempotency | — |
+| 6.10 (optional) | `identity_00` → `01` → `02` → `02b` → `03` → `04` → `05` → `06` → `07` | identity set-up, only if authorised | per `SPARKLM_QPG96_OPERATOR_IDENTITY_PRODUCTION_PLAN.md` | `identity_90_rollback.sql`; R1 (`enforced = false`) |
+| P8 (later) | `reset_00_inventory_readonly.sql`, `reset_90_verify_readonly.sql` | read-only | the reset plan §8 expected values | no in-app rollback: PITR, preceded by the withholding soak (D-A4) |
+
+**Production recovery (P4).** Record a PITR timestamp, or create a branch at that point, immediately before migrating. Rollback means restoring or switching to it, then a revert PR. Never migrate backwards: the reverse guards refuse once evidence exists.
+
+## 6. Still unauthorised
 
 - Merging into `main` or pushing to it.
 - Triggering a Render deployment.

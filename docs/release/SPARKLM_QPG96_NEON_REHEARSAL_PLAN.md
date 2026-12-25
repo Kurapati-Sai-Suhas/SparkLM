@@ -135,19 +135,19 @@ Agent D's verdict is no production reseed (`SPARKLM_QPG96_PRODUCTION_RESEED_DECI
 
 `10_roles_and_grants.sql` was diffed against docs §4. They are identical except for three module-only lines: census CONNECT and USAGE (§4 says "add to its existing census grants"), and the Oracle column-level ledger SELECT (shown commented as redundant in §4). Regenerate the file whenever `_preimage_ops.py` changes.
 
-Before running, record the checksums (`sha256sum …`) and compare them with these values, taken at the time of writing. Recompute them if the files change in review.
+Before running, verify the files against these checksums. They are the SHA-256 of each file **as stored in git** (LF line endings), so they are the same on every platform. Compute them from the commit you are running, not from the working copy: `git show <commit>:<path> | sha256sum`. A Windows checkout with `core.autocrlf=true` holds CRLF copies whose `sha256sum` differs; the values first published here were taken from such a copy. Recomputed on 2026-12-25 at `3cca57a`, after a trailing blank line was removed from `10_roles_and_grants.sql` (whitespace only). Recompute them whenever a file changes in review.
 
 ```
-047b251ffcaff4af61359c938e2741ff88084d6b1db17d044f5b31a960667a92  docs/release/qpg96_sql/00_preflight_readonly.sql
-e3f3f22c3047707b493fbf2cbdcbe5a5a8defbd4280aa34b356f9481d66d9ac2  docs/release/qpg96_sql/05_census_membership_preflight_readonly.sql
-7c3ca3bd6d9794b71d63fd566d664047d151ed0f176f27cd465b01413bafcedb  docs/release/qpg96_sql/10_roles_and_grants.sql
-19eb150095cf61e46cdf25f090870679ef97aba1830b8985c610e8c85ac1099f  docs/release/qpg96_sql/20_census_revokes.sql
-fbcc341d44b0638dd65407ab86b4b021a5fa05f697edf459bdaabbc17b968457  docs/release/qpg96_sql/30_post_grant_validation.sql
-1bf0e2ccf77c28575bad204995026ecd4f54f66432ee3679509f11ea92acfb60  docs/release/qpg96_sql/40_trigger_function_inventory.sql
-d5ee18614e3e7221edf370675671f66ec78b66daac3d0aca4789079ec95fe855  docs/release/qpg96_sql/qpg96_branch_migrate.py
-e1e9e6f0096ac0750b28564a4101ff70c40f2f0ac8888ac1ab77ace430f19a16  backend/LearnLM/scripts/qpg96_neon_verify.py
-f967bf4bcab19c4ccce79095cb6fce3220d6a95802af504304be2d22426098c1  backend/LearnLM/groups/test_qpg96_neon_package.py
-89886f615d73588c06bc80b8623d050751f0c7aa808e870de8153bd6f1ef4a04  backend/LearnLM/groups/migrations/0069_qpg96_operator_identity_multi_login.py
+ac10bcafecb339d03f1119db343056da49eb6dfb69ceb5b65f3227d372231000  docs/release/qpg96_sql/00_preflight_readonly.sql
+52cf775f1b09f9283ec66ec90d8ca0669a8e210d15afe7a6616330975ef909b8  docs/release/qpg96_sql/05_census_membership_preflight_readonly.sql
+7e6c37150163d94a4d3651a9e76728d325f4d5e565427f10d065a40baa14710b  docs/release/qpg96_sql/10_roles_and_grants.sql
+59b8a5137d705ebd4d13ba364ebe30199b2de653d446650f98ea39ba453b2913  docs/release/qpg96_sql/20_census_revokes.sql
+1306353e83bced805924d977e2913f5a6140e2d9724210537376a6a50c8a51c3  docs/release/qpg96_sql/30_post_grant_validation.sql
+6e5595da9195656f2cdd4e71cf976511b38bc81e8c10f5ef07b07bcbfc8e3931  docs/release/qpg96_sql/40_trigger_function_inventory.sql
+dabc048e94a33d6f35e624ca59466325d03ad2e3edb53283c6dca36e0a77f7bc  docs/release/qpg96_sql/qpg96_branch_migrate.py
+38264a8502ca54dc6a6ffbe5f5d9603830083bae362ffb6f2d1d7836357a0bf0  backend/LearnLM/scripts/qpg96_neon_verify.py
+da2fbfef94650aeac35af1a6a0ff12ef998d224d52785046581b68d789ab54b8  backend/LearnLM/groups/test_qpg96_neon_package.py
+46f006eb03f2d4aed11cbc2b119965feb1fb1bd15179a9433a5042cd9757d7f1  backend/LearnLM/groups/migrations/0069_qpg96_operator_identity_multi_login.py
 ```
 
 ### 2.1 Review remediation (Agent F findings F-05, F-06, F-11; TESTED LOCALLY)

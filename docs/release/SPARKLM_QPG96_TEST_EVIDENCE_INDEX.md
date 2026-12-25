@@ -47,6 +47,7 @@ The 4 xfails are strict, documented blockers in `test_qpl1_serving_equivalence` 
 | frontend: production-config guard rejects a localhost API URL | same | guard fired (PASS) | TESTED LOCALLY |
 | **The same jobs on GitHub Actions** | Run 51790162615: the owner-authorised push of `9ea2795` to `qp/g96-real-certification-release` | Every gated job **succeeded**: backend 16 min 46 s, audit 44 s, frontend 37 s, every step successful. Deployment smoke **skipped** (main-push only). Read from the public API; job logs need a login | **GITHUB ACTIONS** |
 | **The same jobs on the evidence commit** | Run 51795156810: the owner-authorised push of `d841a0a` (documents only) | Every gated job **succeeded**: backend 23 min 23 s, audit 41 s, frontend 46 s, every step successful. Deployment smoke **skipped** (main-push only) | **GITHUB ACTIONS** |
+| **The same jobs on the documentation commits** | Run 51799726068: the owner-authorised push of `48abf00` and `3cca57a` together (head `3cca57a`) | Every gated job **succeeded**: backend 24 min 18 s, audit 25 s, frontend 40 s, every step successful. Deployment smoke **skipped** | **GITHUB ACTIONS** |
 
 The earlier "frontend unit tests not runnable in the worktree" (E-G96-03) is resolved. A clean snapshot with its own `npm ci` runs all 232. One earlier attempt exported only the frontend folder, and a cross-check test that reads the backend's `groups/urls.py` failed (231/232). That attempt is superseded and is not a code defect.
 
@@ -124,4 +125,6 @@ After the review rounds:
 - `rem3/gate_real_run.txt`;
 - `final/full3_15.txt`, `final/full3_1711.txt` and `final/full3_tested_tree.txt` (tree `79a1998`, the final suites);
 - `final/final_checks_9ea2795.txt` (the final checks on the release commit);
-- `final/gha_run_51790162615.json`, `final/gha_run_51790162615_steps.txt` and `final/gha_watch.txt` (the GitHub Actions run).
+- `final/gha_run_51790162615.json`, `final/gha_run_51790162615_steps.txt` and `final/gha_watch.txt` (the GitHub Actions run on the release commit);
+- `final/gha_run_51795156810*` and `final/gha_run_51799726068*` (the runs on the evidence and documentation commits);
+- `final/neon_lf_checksums.txt` (the Neon package checksums recomputed at `3cca57a`).

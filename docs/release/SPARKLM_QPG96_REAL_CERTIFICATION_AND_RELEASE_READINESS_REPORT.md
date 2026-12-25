@@ -119,6 +119,7 @@ Frontend files changed against `main`: **0**. **The frontend unit tests passed i
 | Render build | Python 3.12.7; every new pin supports it |
 | **GitHub Actions on the release commit** | **PASS.** Run [51790162615](https://github.com/Kurapati-Sai-Suhas/SparkLM/actions/runs/51790162615): owner-authorised push of `qp/g96-real-certification-release`, head `9ea2795`, 2026-12-25 13:10–13:27 UTC.<br>- Backend tests (pytest + Postgres): success, 16 min 46 s; flake8, compileall and the language registry passed too.<br>- Dependency audit through the gate: success, 44 s.<br>- Frontend (typecheck, Vitest, build, guard): success, 37 s.<br>- Deployment smoke: **skipped** (main-push only, as required).<br>Read from the public GitHub API. Job logs need a GitHub login and were not read |
 | **GitHub Actions on the evidence commit** | **PASS.** Run [51795156810](https://github.com/Kurapati-Sai-Suhas/SparkLM/actions/runs/51795156810): owner-authorised push of `d841a0a` (documents only), 2026-12-25 13:51–14:14 UTC. Backend tests: success, 23 min 23 s. Dependency audit: success, 41 s. Frontend, including Vitest: success, 46 s. Every step succeeded; deployment smoke skipped (main-push only) |
+| **GitHub Actions on the documentation commits** | **PASS.** Run [51799726068](https://github.com/Kurapati-Sai-Suhas/SparkLM/actions/runs/51799726068): owner-authorised push of `48abf00` and `3cca57a` together (head `3cca57a`, documents only), 2026-12-25 14:28–14:52 UTC. Backend tests: success, 24 min 18 s. Dependency audit: success, 25 s. Frontend: success, 40 s. Every step succeeded; deployment smoke skipped |
 
 **GR-208 status: CLOSED (2026-12-25).** CI ran on the pushed release commit, and every gated job passed (run 51790162615). The production smoke test was skipped: it stays main-push only. This run was also review round 3's only condition. Each job carries one platform annotation: `actions/checkout@v4`, `setup-python@v5` and `setup-node@v4` target the deprecated Node.js 20 runtime and are forced to run on Node 24. This is not a failure; it is recorded under GR-221.
 
@@ -330,7 +331,7 @@ From `SPARKLM_PRODUCTION_DEPLOYMENT_RUNBOOK.md` (current QP-G96 version). **Ever
 ## 15. Owner actions still required
 
 See `SPARKLM_QPG96_OWNER_ACTION_CHECKLIST.md`. In order:
-1. ~~Authorise the push of the QP-G96 branch~~: **done** 2026-12-25; CI green (run 51790162615). The documents-only evidence commit `d841a0a` was pushed with the owner's authorisation the same day (CI run 51795156810 green on it). Next: **open the PR to `main` (no merge)** with the prepared title and description. Its own CI run formally closes E-G96-03 (GR-225).
+1. ~~Authorise the push of the QP-G96 branch~~: **done** 2026-12-25; CI green (run 51790162615). The documents-only evidence commit `d841a0a` was pushed with the owner's authorisation the same day (CI run 51795156810 green on it). The documentation commits `48abf00` and `3cca57a` (the reset reconciliation, the roadmap, GR-225 and the owner's bank decision) followed in one push (CI run 51799726068 green). Next: **open the PR to `main` (no merge)** with the prepared title and description. Its own CI run formally closes E-G96-03 (GR-225).
 2. Gemini: confirm the old key is deleted and Render holds the new key (rotation done 2026-12-12; no new rotation).
 3. Accept migration 0069 and its trigger.
 4. Decide B-1 (Part B REVOKEs), B-2, B-4 and GR-210.
@@ -348,13 +349,14 @@ See `SPARKLM_QPG96_OWNER_ACTION_CHECKLIST.md`. In order:
 | QP-G96 release commit | `9ea2795` (`9ea279574a938eaf255790c2262952a49900ff9b`); tested by GitHub Actions run 51790162615 |
 | QP-G96 on GitHub | `9ea2795` on `qp/g96-real-certification-release`, pushed 2026-12-25 with the owner's authorisation (no force) |
 | Evidence commit | `d841a0a` (documents only, on top of `9ea2795`), pushed 2026-12-25 with the owner's authorisation; CI run 51795156810 green on it |
-| Documents commit | The commit that contains this version of the report: the reset reconciliation, the readiness roadmap and the GR-225 split. Local until the owner authorises its push |
+| Documentation commits | `48abf00` (reset reconciliation, readiness roadmap, GR-225 split) and `3cca57a` (the owner's question-bank decision), documents only, pushed together on 2026-12-25 with the owner's authorisation; CI run 51799726068 green |
+| Final evidence commit | The commit that contains this version of the report. It adds the CI evidence of that push, the Neon plan's corrected checksums and the Neon package index. Local until the owner authorises its push |
 | `main` | `b90f005`, unchanged (verified live, read-only `git ls-remote`) |
 | `qp/g95-production-path-closure` | `2189221` |
 | `qp/g94-activation-certification-readiness` | `53f1c6f` |
 | `backup/qp-g95-wip-2026-12-19` | `ada504f` |
 
-Two owner-authorised fast-forward pushes of the feature branch (`9ea2795`, then `d841a0a`). No force push, no history rewrite, no merge, no deploy, and `main` untouched (`b90f005`, verified with `git ls-remote` after each push). Vercel's GitHub integration built **preview** deployments of the frontend for the pushed commits, as it does for every branch push; there was no production deployment.
+Three owner-authorised fast-forward pushes of the feature branch: `9ea2795`; `d841a0a`; then `48abf00` with `3cca57a`. No force push, no history rewrite, no merge, no deploy, and `main` untouched (`b90f005`, verified with `git ls-remote` after each push). Vercel's GitHub integration built **preview** deployments of the frontend for the pushed commits, as it does for every branch push; there was no production deployment.
 
 ## 17. Next milestone (QP-G97)
 

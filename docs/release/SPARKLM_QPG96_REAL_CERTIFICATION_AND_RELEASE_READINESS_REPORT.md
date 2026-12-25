@@ -8,7 +8,7 @@
 
 | Area | Verdict | Evidence |
 |---|---|---|
-| **Engineering readiness** | **GO.** **GR-208 CLOSED:** GitHub Actions run 51790162615 passed on the pushed release commit `9ea2795`: backend tests, the dependency audit through the gate, and the frontend job. E-G96-03: the frontend unit tests passed in that run; it formally closes with the PR's own run | GITHUB ACTIONS (§4) and TESTED LOCALLY: full suites on PG 15 (CI image) and exact PG 17.11, 0 failures (§2); frontend CI job reproduced (§3); audit gate (§4); mutation testing |
+| **Engineering readiness** | **GO.** **GR-208 CLOSED:** GitHub Actions run 51790162615 passed on the pushed release commit `9ea2795`: backend tests, the dependency audit through the gate, and the frontend job. E-G96-03, now tracked as GR-225: **OPEN** until the release PR's own CI run passes; the frontend unit tests already passed in the push runs | GITHUB ACTIONS (§4) and TESTED LOCALLY: full suites on PG 15 (CI image) and exact PG 17.11, 0 failures (§2); frontend CI job reproduced (§3); audit gate (§4); mutation testing |
 | **Independent review (Agent F)** | QP-G96 workstreams: **CONDITIONAL PASS** (no Critical or Major finding; every condition met). GR-208 fix, rounds 1–3: **CONDITIONAL PASS**. The only remaining condition is a green GitHub Actions run on the pushed release commit | §5 |
 | **Real Judge0 certification** | **5/5 languages PASS for the canary question**, on a **local non-production** database. **Production certification: NOT RUN** | LIVE JUDGE0 (§7) |
 | **Production database readiness** | **NO-GO.** Migrations to 0069, roles, grants, REVOKEs and identity SQL are prepared and rehearsed locally on PG 17.11. **NEON BRANCH: NOT RUN** | §12 |
@@ -65,7 +65,7 @@ The frontend tested is the release's own. A full LF snapshot of the commit-to-be
 | The same on GitHub Actions | **PASS** in run 51790162615 (push of `9ea2795`): the install, typecheck, Vitest unit-test, build and production-guard steps all succeeded | GITHUB ACTIONS |
 | Lint | 141 errors, inherited from `main`; CI does not run lint | TESTED LOCALLY |
 
-Frontend files changed against `main`: **0**. **The frontend unit tests passed in CI on the release commit** (run 51790162615). As the owner specified, E-G96-03 formally closes when the release PR's own CI run passes; that run starts when the owner opens the PR.
+Frontend files changed against `main`: **0**. **The frontend unit tests passed in CI on the release commit** (run 51790162615). As the owner specified, E-G96-03 (tracked as GR-225) formally closes only when the release PR's own CI run passes; that run starts when the owner opens the PR.
 
 ## 4. GR-208: CI and dependency security
 
@@ -118,6 +118,7 @@ Frontend files changed against `main`: **0**. **The frontend unit tests passed i
 | Crafted PDF | PyPDF2 3.0.1 hangs; pypdf 7.4.2 finishes |
 | Render build | Python 3.12.7; every new pin supports it |
 | **GitHub Actions on the release commit** | **PASS.** Run [51790162615](https://github.com/Kurapati-Sai-Suhas/SparkLM/actions/runs/51790162615): owner-authorised push of `qp/g96-real-certification-release`, head `9ea2795`, 2026-12-25 13:10–13:27 UTC.<br>- Backend tests (pytest + Postgres): success, 16 min 46 s; flake8, compileall and the language registry passed too.<br>- Dependency audit through the gate: success, 44 s.<br>- Frontend (typecheck, Vitest, build, guard): success, 37 s.<br>- Deployment smoke: **skipped** (main-push only, as required).<br>Read from the public GitHub API. Job logs need a GitHub login and were not read |
+| **GitHub Actions on the evidence commit** | **PASS.** Run [51795156810](https://github.com/Kurapati-Sai-Suhas/SparkLM/actions/runs/51795156810): owner-authorised push of `d841a0a` (documents only), 2026-12-25 13:51–14:14 UTC. Backend tests: success, 23 min 23 s. Dependency audit: success, 41 s. Frontend, including Vitest: success, 46 s. Every step succeeded; deployment smoke skipped (main-push only) |
 
 **GR-208 status: CLOSED (2026-12-25).** CI ran on the pushed release commit, and every gated job passed (run 51790162615). The production smoke test was skipped: it stays main-push only. This run was also review round 3's only condition. Each job carries one platform annotation: `actions/checkout@v4`, `setup-python@v5` and `setup-node@v4` target the deprecated Node.js 20 runtime and are forced to run on Node 24. This is not a failure; it is recorded under GR-221.
 
@@ -232,7 +233,7 @@ Full detail: `SPARKLM_QPG96_FIVE_LANGUAGE_PIPELINE_MATRIX.md`.
 
 ## 10. Findings
 
-The full register is `register_qpg96.md`: GR-01..200 preserved; QP-G96 additions GR-201..224.
+The full register is `register_qpg96.md`: GR-01..200 preserved; QP-G96 additions GR-201..225.
 
 | ID | Severity | Finding | Final status |
 |---|---|---|---|
@@ -260,6 +261,7 @@ The full register is `register_qpg96.md`: GR-01..200 preserved; QP-G96 additions
 | GR-222 | Info | Required checks on `main` and Render's deploy trigger are outside the repo | **Owner action** |
 | GR-223 | Info | `requirements-ml.txt` not audited (not production) | Recorded scope decision |
 | GR-224 | Medium | On `main`, the warm-keeper, maintenance and bank-validation schedules have been disabled since 2026-12-01; maintenance and validation failed for a month before that (pre-existing) | **Owner action** |
+| GR-225 | Minor | E-G96-03, split from GR-208: the frontend unit tests on the actual release PR | **OPEN** until the PR's own CI run passes |
 | GR-182, 188, 190, 192, 199, 200 | — | QP-G95 carry-overs | RESOLVED or VERIFIED in QP-G96 |
 | GR-155, 156, 159, 160, 195 | — | QP-G95 protections | Re-verified (review and full suites) |
 
@@ -293,10 +295,12 @@ The full register is `register_qpg96.md`: GR-01..200 preserved; QP-G96 additions
 | Reseed decision | `SPARKLM_QPG96_PRODUCTION_RESEED_DECISION_REPORT.md` | **No production reseed** |
 | Question-bank reset (owner strategy) | `SPARKLM_QPG96_PRODUCTION_QUESTION_BANK_RESET_PLAN.md` | Retire, never delete; users, submissions, progress and audit history retained. Rehearsed locally with learner rows identical before and after. **NOT AUTHORISED**; owner decisions R1–R4 |
 | Fresh question bank | through the full chain (version → Oracle → gate → review → educational review → third-person approval → certification → activation → D6) | Not started; QP-G97 |
+| Reset reconciliation with the owner's Option A | `SPARKLM_QPG96_QUESTION_BANK_RESET_RECONCILIATION.md` | "Reseed not required" means no bulk rewrite of the old bank; a fresh canonical bank **is** still required. "Clear" is implemented as retirement. Owner decisions D-A1..D-A6 pending |
+| Production-readiness roadmap | `SPARKLM_QPG96_PRODUCTION_READINESS_ROADMAP.md` | Ordered phases P1–P9 with dependencies; Judge0 evidence classes kept separate |
 
 ## 13. Remaining production blockers
 
-- The PR to `main` and its own CI run, which formally closes E-G96-03; the owner opens it. CI on the release commit is green (GR-208 closed).
+- The PR to `main` and its own CI run, which formally closes E-G96-03 (GR-225); the owner opens it. CI on the release commit is green (GR-208 closed).
 - Neon behaviour unverified: `-c role=` on the direct endpoint; ADMIN option on the service roles; the real legacy grants.
 - Production role memberships of the census role (GR-214).
 - Lock waits on the submissions table during 0056/0057. Mitigated by the manual-first migration with `lock_timeout` (B-4).
@@ -326,7 +330,7 @@ From `SPARKLM_PRODUCTION_DEPLOYMENT_RUNBOOK.md` (current QP-G96 version). **Ever
 ## 15. Owner actions still required
 
 See `SPARKLM_QPG96_OWNER_ACTION_CHECKLIST.md`. In order:
-1. ~~Authorise the push of the QP-G96 branch~~: **done** 2026-12-25; CI green (run 51790162615). Next: **open the PR to `main` (no merge)** with the prepared title and description. Its CI run formally closes E-G96-03. Also authorise, or not, pushing the documents-only evidence commit that records this run.
+1. ~~Authorise the push of the QP-G96 branch~~: **done** 2026-12-25; CI green (run 51790162615). The documents-only evidence commit `d841a0a` was pushed with the owner's authorisation the same day (CI run 51795156810 green on it). Next: **open the PR to `main` (no merge)** with the prepared title and description. Its own CI run formally closes E-G96-03 (GR-225).
 2. Gemini: confirm the old key is deleted and Render holds the new key (rotation done 2026-12-12; no new rotation).
 3. Accept migration 0069 and its trigger.
 4. Decide B-1 (Part B REVOKEs), B-2, B-4 and GR-210.
@@ -334,7 +338,7 @@ See `SPARKLM_QPG96_OWNER_ACTION_CHECKLIST.md`. In order:
 6. Neon branch rehearsal.
 7. Production steps in the runbook's order.
 8. First production certification.
-9. Reset decisions R1–R4, then D6.
+9. Question-bank strategy D-A1..D-A6 (`SPARKLM_QPG96_QUESTION_BANK_RESET_RECONCILIATION.md` §7; they include R1–R4), then D6. The full ordered plan is `SPARKLM_QPG96_PRODUCTION_READINESS_ROADMAP.md`.
 10. Independent of this release: fix the failing maintenance and validation runs, then re-enable the three disabled schedules (GR-224).
 
 ## 16. Commits and GitHub state
@@ -343,13 +347,14 @@ See `SPARKLM_QPG96_OWNER_ACTION_CHECKLIST.md`. In order:
 |---|---|
 | QP-G96 release commit | `9ea2795` (`9ea279574a938eaf255790c2262952a49900ff9b`); tested by GitHub Actions run 51790162615 |
 | QP-G96 on GitHub | `9ea2795` on `qp/g96-real-certification-release`, pushed 2026-12-25 with the owner's authorisation (no force) |
-| Evidence commit | The documents-only commit on top of `9ea2795` that contains this version of the report. It stays local until the owner authorises its push |
+| Evidence commit | `d841a0a` (documents only, on top of `9ea2795`), pushed 2026-12-25 with the owner's authorisation; CI run 51795156810 green on it |
+| Documents commit | The commit that contains this version of the report: the reset reconciliation, the readiness roadmap and the GR-225 split. Local until the owner authorises its push |
 | `main` | `b90f005`, unchanged (verified live, read-only `git ls-remote`) |
 | `qp/g95-production-path-closure` | `2189221` |
 | `qp/g94-activation-certification-readiness` | `53f1c6f` |
 | `backup/qp-g95-wip-2026-12-19` | `ada504f` |
 
-One owner-authorised push of the feature branch. No force push, no history rewrite, no merge, no deploy, and `main` untouched (`b90f005`, verified with `git ls-remote` after the push).
+Two owner-authorised fast-forward pushes of the feature branch (`9ea2795`, then `d841a0a`). No force push, no history rewrite, no merge, no deploy, and `main` untouched (`b90f005`, verified with `git ls-remote` after each push). Vercel's GitHub integration built **preview** deployments of the frontend for the pushed commits, as it does for every branch push; there was no production deployment.
 
 ## 17. Next milestone (QP-G97)
 

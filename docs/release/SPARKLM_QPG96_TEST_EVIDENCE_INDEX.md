@@ -46,6 +46,7 @@ The 4 xfails are strict, documented blockers in `test_qpl1_serving_equivalence` 
 | frontend: build | same | OK | TESTED LOCALLY |
 | frontend: production-config guard rejects a localhost API URL | same | guard fired (PASS) | TESTED LOCALLY |
 | **The same jobs on GitHub Actions** | Run 51790162615: the owner-authorised push of `9ea2795` to `qp/g96-real-certification-release` | Every gated job **succeeded**: backend 16 min 46 s, audit 44 s, frontend 37 s, every step successful. Deployment smoke **skipped** (main-push only). Read from the public API; job logs need a login | **GITHUB ACTIONS** |
+| **The same jobs on the evidence commit** | Run 51795156810: the owner-authorised push of `d841a0a` (documents only) | Every gated job **succeeded**: backend 23 min 23 s, audit 41 s, frontend 46 s, every step successful. Deployment smoke **skipped** (main-push only) | **GITHUB ACTIONS** |
 
 The earlier "frontend unit tests not runnable in the worktree" (E-G96-03) is resolved. A clean snapshot with its own `npm ci` runs all 232. One earlier attempt exported only the frontend folder, and a cross-check test that reads the backend's `groups/urls.py` failed (231/232). That attempt is superseded and is not a code defect.
 
@@ -109,7 +110,7 @@ These match the full suites exactly. The 4 xfails are `test_qpl1_serving_equival
 
 - NEON BRANCH: no branch created (owner: prepare only).
 - PRODUCTION: no migration, grant, census, cutover, reseed, reset, certification or deploy.
-- The PR's own CI run: it needs the PR, which the owner opens, and it formally closes E-G96-03. CI on the release commit itself is green (§2).
+- The PR's own CI run: it needs the PR, which the owner opens, and it formally closes E-G96-03 (GR-225). CI on the release commit itself is green (§2).
 - Frontend lint: 141 errors inherited from `main`. CI does not run lint.
 
 ## 6. Raw output files (lead's scratch area, not in the repository)

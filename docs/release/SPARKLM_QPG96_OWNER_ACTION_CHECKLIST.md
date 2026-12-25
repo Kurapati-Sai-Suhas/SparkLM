@@ -25,7 +25,8 @@
 ## B. GitHub and CI
 
 - [x] **B1. Authorise pushing** `qp/g96-real-certification-release` (a feature branch, not `main`). **Done 2026-12-25:** `9ea2795` pushed; that push alone ran CI, and run 51790162615 was green (GR-208 closed).
-- [ ] **B2. Authorise opening a PR to `main`** (no merge). CI must be green on every job: backend, dependency audit through the gate, and frontend (GR-208). Merging waits for C and D.
+- [x] **B1b. Evidence commit.** `d841a0a` (documents only) was pushed with your authorisation on 2026-12-25; CI run 51795156810 green on it.
+- [ ] **B2. Open the PR to `main`** (no merge). The lead has prepared the title and description; `gh` is not logged in on the lead's machine, so you open it on GitHub. CI must be green on every job. **Its own CI run formally closes E-G96-03 (GR-225).** Merging waits for C and D.
 - [ ] **B3. Make the gates actually gate (GR-222).**
   - In GitHub branch protection for `main`, require exactly these check names: `Backend Tests (pytest + Postgres)`, `Dependency Audit (pip-audit)` and `Frontend Vite Build`. A required check whose name never reports blocks every PR.
   - Do **not** require `Dependency Audit (scheduled)`: it never runs on pull requests.
@@ -77,11 +78,12 @@
 - [ ] **E2. Production census,** run once (NOT PERFORMED so far).
 - [ ] **E3. Legacy cutover** per the plan (NOT PERFORMED so far).
 - [ ] **E4. First production certification:** the certify role, budgeted with a hard cap (NOT RUN so far).
-- [ ] **E5. Question-bank reset decisions R1–R4:**
-  - R1: retire, never delete;
-  - R2: sequencing against D6 and the new bank;
-  - R3: a reversible soak first?
-  - R4: demote the legacy-trusted questions?
+- [ ] **E5. Question-bank strategy, decisions D-A1..D-A6** (`SPARKLM_QPG96_QUESTION_BANK_RESET_RECONCILIATION.md` §7, which includes R1–R4):
+  - D-A1/D-A2: "clear" = retire, with pipeline records kept as inert history (not physical deletion);
+  - D-A3: the fresh canonical bank is servable before the old bank is retired;
+  - D-A4: a reversible withholding soak first?
+  - D-A5: demote the legacy-trusted questions?
+  - D-A6: minimum coverage of the fresh bank.
 - [ ] **E6. D6:** the canonical serving decision. `SPARKLM_CANONICAL_SERVING` stays OFF until then.
 
 ## Already done (no action needed)
@@ -89,3 +91,4 @@
 - Gemini rotation (2026-12-12).
 - Judge0 key rotation; live canary 5/5 PASS on a local non-production database; 220 of 298 possibly billed submissions used.
 - QP-G94 `53f1c6f` and QP-G95 `2189221` are on GitHub as feature branches; `main` is untouched.
+- QP-G96 release commit `9ea2795` and evidence commit `d841a0a` are on `qp/g96-real-certification-release`. GitHub Actions on `9ea2795` is green (run 51790162615; GR-208 closed).

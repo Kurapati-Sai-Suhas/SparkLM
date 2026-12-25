@@ -212,14 +212,24 @@ None of this has started. It is QP-G97 scope, and it depends on the release bein
 
 ## 7. Owner decisions (these differ materially from the literal Option A)
 
-| # | Decision | Recommended | Maps to |
-|---|---|---|---|
-| D-A1 | "Clear" the old bank means **retire** (rows kept, never served), not physical deletion | Accept | Reset plan R1 |
-| D-A2 | The associated pipeline records are **kept as inert audit history**, not cleared | Accept | R1 |
-| D-A3 | Sequencing: the fresh canonical bank is servable (D6) **before** the old bank is retired; otherwise accept an empty period and fix the message | New bank first | R2 |
-| D-A4 | Build the reversible withholding soak first | Yes (small, reviewed code change) | R3 |
-| D-A5 | Demote the six legacy-trusted questions when they are retired | Yes | R4 |
-| D-A6 | Minimum coverage of the fresh bank before the switch (questions per topic and language) | Owner sets it | new |
+**Decided by the owner on 2026-12-25: "Retire + fresh bank first".** In the owner's words: "Retire the old question bank only after the fresh canonical bank is ready and eligible for serving. Preserve historical records."
+
+This is a **planning decision, not approval to execute**. Production retirement and deletion remain unauthorised, and every step in the roadmap still needs its own authorisation.
+
+| # | Decision | Recommended | Owner decision (2026-12-25) | Maps to |
+|---|---|---|---|---|
+| D-A1 | "Clear" the old bank means **retire** (rows kept, never served), not physical deletion | Accept | **Accepted** | Reset plan R1 |
+| D-A2 | The associated pipeline records are **kept as inert audit history**, not cleared | Accept | **Accepted** | R1 |
+| D-A3 | Sequencing: the fresh canonical bank is servable (D6) **before** the old bank is retired; otherwise accept an empty period and fix the message | New bank first | **Accepted: the fresh bank first**; no empty period | R2 |
+| D-A4 | Build the reversible withholding soak first | Yes (small, reviewed code change) | **Accepted** (code change for a later milestone, with review) | R3 |
+| D-A5 | Demote the six legacy-trusted questions when they are retired | Yes | **Accepted** | R4 |
+| D-A6 | Minimum coverage of the fresh bank before the switch (questions per topic and language) | Owner sets it | **Open**: decided later | new |
+
+**Consequences for the plan:**
+- **Retirement waits for the fresh bank.** The old bank's retirement (roadmap P8) cannot start until the fresh canonical bank is certified, activated and eligible for serving (P7), and D6 is decided (P9).
+- **No empty-content period** is planned, so the empty-bank message fix is not on the critical path.
+- **The withholding switch is built first** (D-A4), as a reviewed code change, and soaks before any retirement.
+- **The six legacy-trusted questions** are demoted in the same batches as their retirement (D-A5).
 
 Physical deletion would need its own design: a new destructive migration (0070+), disabled append-only triggers, and accepted loss of history meaning. It conflicts with retaining submissions, progress and audit history, so it is not recommended.
 

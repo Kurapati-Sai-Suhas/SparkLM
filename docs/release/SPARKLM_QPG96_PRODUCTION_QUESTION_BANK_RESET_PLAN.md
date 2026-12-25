@@ -2,6 +2,14 @@
 
 **Author:** QP-G96 Agent D. **Date:** 2026-12-24. **Base:** `wt-qpg96` (after QP-G95 `2189221`, with migration 0069 present).
 **Status: PREPARATION ONLY. NOT AUTHORISED, NOT EXECUTED.**
+
+**Owner planning decision, 2026-12-25 (not approval to execute):** "Retire + fresh bank first".
+- R1 is accepted: retire, never delete; pipeline records stay as inert history.
+- R2: retire only after the fresh canonical bank is ready and eligible for serving.
+- R3 is accepted: build the reversible withholding switch first.
+- R4 is accepted: demote the six legacy-trusted questions.
+
+The minimum coverage of the fresh bank is still open. See `SPARKLM_QPG96_QUESTION_BANK_RESET_RECONCILIATION.md` §7.
 - Production reset: NOT PERFORMED.
 - Neon branch rehearsal: NOT RUN.
 - Local rehearsal: TESTED LOCALLY on disposable Docker databases (§9).

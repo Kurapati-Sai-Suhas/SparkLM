@@ -78,12 +78,12 @@
 - [ ] **E2. Production census,** run once (NOT PERFORMED so far).
 - [ ] **E3. Legacy cutover** per the plan (NOT PERFORMED so far).
 - [ ] **E4. First production certification:** the certify role, budgeted with a hard cap (NOT RUN so far).
-- [ ] **E5. Question-bank strategy, decisions D-A1..D-A6** (`SPARKLM_QPG96_QUESTION_BANK_RESET_RECONCILIATION.md` §7, which includes R1–R4):
-  - D-A1/D-A2: "clear" = retire, with pipeline records kept as inert history (not physical deletion);
-  - D-A3: the fresh canonical bank is servable before the old bank is retired;
-  - D-A4: a reversible withholding soak first?
-  - D-A5: demote the legacy-trusted questions?
-  - D-A6: minimum coverage of the fresh bank.
+- [x] **E5. Question-bank strategy: decided 2026-12-25, "Retire + fresh bank first"** (planning decision; execution still needs its own authorisation). See `SPARKLM_QPG96_QUESTION_BANK_RESET_RECONCILIATION.md` §7, which includes R1–R4.
+  - D-A1/D-A2 **accepted**: "clear" = retire, with pipeline records kept as inert history (no physical deletion).
+  - D-A3 **accepted**: retire only after the fresh canonical bank is ready and eligible for serving.
+  - D-A4 **accepted**: build the reversible withholding switch first.
+  - D-A5 **accepted**: demote the six legacy-trusted questions.
+- [ ] **E5b. D-A6:** set the minimum coverage of the fresh bank (questions per topic and language) before the switch-over.
 - [ ] **E6. D6:** the canonical serving decision. `SPARKLM_CANONICAL_SERVING` stays OFF until then.
 
 ## Already done (no action needed)

@@ -33,7 +33,7 @@ P2 Owner decisions (before any production database work)
    2.1 Accept migration 0069 + append-only identity trigger (GR-203)
    2.2 Decide B-1 (Part B REVOKEs), B-2, B-4 (manual-first migration with lock_timeout), GR-210
    2.3 Name three distinct staff identities: technical reviewer, educational reviewer, approver
-   2.4 Question-bank strategy D-A1..D-A6 (reset reconciliation doc §7)
+   2.4 Question-bank strategy: DECIDED 2026-12-25, retire + fresh bank first (D-A1..D-A5); D-A6 open
 
 P3 Neon branch rehearsal [AUTH]          (needs P2.1, P2.2)
    3.1 Branch of production; direct endpoint; check -c role= and ADMIN option (GR-204)
@@ -57,8 +57,9 @@ P6 First production question certification [AUTH, paid Judge0]   (needs P5, P2.3
 P7 Fresh canonical bank (QP-G97) [AUTH per Judge0 campaign]       (needs P6)
    Author and certify to the coverage agreed in D-A6
 
-P8 Old-bank retirement per D-A1..D-A5 [AUTH]   (needs P7 servable, or an accepted empty period)
-   Optional withholding soak -> branch rehearsal -> PITR -> retire -> verify -> census
+P8 Old-bank retirement per D-A1..D-A5 [AUTH]   (needs P7 ready and eligible for serving, plus P9: owner decision)
+   Withholding switch built and soaked (D-A4) -> branch rehearsal -> PITR -> retire + demote the 6 trusted
+   questions (D-A5) -> verify -> census
 
 P9 D6: canonical serving ON [AUTH, separate decision]   (needs P7; normally before or with P8)
 ```
@@ -75,7 +76,7 @@ P9 D6: canonical serving ON [AUTH, separate decision]   (needs P7; normally befo
 | Migration 0069 acceptance (GR-203) | P2.1 | owner | locally rehearsed; reviewed by Agent F | OPEN |
 | Decisions B-1, B-2, B-4; GR-210 | P2.2 | owner | options in the runbook and register | OPEN |
 | Three distinct staff identities | P2.3 | owner | none named | OPEN |
-| Question-bank strategy (D-A1..D-A6) | P2.4 | owner | `SPARKLM_QPG96_QUESTION_BANK_RESET_RECONCILIATION.md` | OPEN |
+| Question-bank strategy (D-A1..D-A6) | P2.4 | owner | Decided 2026-12-25: "Retire + fresh bank first" (reconciliation doc §7) | **DECIDED** (planning; D-A6 coverage open) |
 | Neon rehearsal; migration 0069 on a branch | P3 | [AUTH] | package prepared; local rehearsal on PG 17.11 | **NOT RUN** |
 | Grants, REVOKEs, census role memberships (GR-207, GR-214) | P3–P4 | [AUTH] | SQL prepared and rehearsed locally | NOT RUN |
 | Operator-identity switch-on | P3.3–P4 | [AUTH] | identity SQL rehearsed locally | NOT RUN |

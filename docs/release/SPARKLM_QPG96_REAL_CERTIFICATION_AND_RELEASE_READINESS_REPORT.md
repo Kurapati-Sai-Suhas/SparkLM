@@ -15,7 +15,7 @@
 | **Deployment readiness** | **NO-GO.** Open gates: the PR to `main` and its own CI run, the Neon rehearsal, owner decisions, and the manual-first migration. CI on the release commit is green (GR-208 closed) | §13, §14 |
 | **Canonical serving readiness** | **NO-GO; OFF by design.** Needs D6, an activation decision and production certification | §8 |
 | Legacy cutover / production census | **NOT PERFORMED** (plans prepared; census code hardened) | §12 |
-| Question-bank coverage | **Insufficient**: 0 production canonical questions certified. Reset = retire the old bank only after a new bank is servable | §12 |
+| Question-bank coverage | **Insufficient**: 0 production canonical questions certified. Owner decision 2026-12-25 (planning): retire the old bank only after the fresh canonical bank is ready and eligible for serving; preserve historical records | §12 |
 | Research readiness | **NOT VALIDATED.** Learner-data boundaries hardened (Elo); the event pipeline is QP-G97 | §9 |
 
 ## 2. Final full backend suites (release tree)
@@ -293,9 +293,9 @@ The full register is `register_qpg96.md`: GR-01..200 preserved; QP-G96 additions
 |---|---|---|
 | Neon rehearsal plan, SQL, verifier, driver | `SPARKLM_QPG96_NEON_REHEARSAL_PLAN.md`, `qpg96_sql/`, `scripts/qpg96_neon_verify.py` | Rehearsed locally on PG 17.11: 0054 → 0069, inventory 17/50/21, verifier 6/6 then 20/20. **NEON BRANCH: NOT RUN** (`SPARKLM_QPG96_NEON_REHEARSAL_REPORT.md`) |
 | Reseed decision | `SPARKLM_QPG96_PRODUCTION_RESEED_DECISION_REPORT.md` | **No production reseed** |
-| Question-bank reset (owner strategy) | `SPARKLM_QPG96_PRODUCTION_QUESTION_BANK_RESET_PLAN.md` | Retire, never delete; users, submissions, progress and audit history retained. Rehearsed locally with learner rows identical before and after. **NOT AUTHORISED**; owner decisions R1–R4 |
+| Question-bank reset (owner strategy) | `SPARKLM_QPG96_PRODUCTION_QUESTION_BANK_RESET_PLAN.md` | Retire, never delete; users, submissions, progress and audit history retained. Rehearsed locally with learner rows identical before and after. **NOT AUTHORISED** for execution. Owner planning decision 2026-12-25: R1–R4 accepted, with the fresh bank first |
 | Fresh question bank | through the full chain (version → Oracle → gate → review → educational review → third-person approval → certification → activation → D6) | Not started; QP-G97 |
-| Reset reconciliation with the owner's Option A | `SPARKLM_QPG96_QUESTION_BANK_RESET_RECONCILIATION.md` | "Reseed not required" means no bulk rewrite of the old bank; a fresh canonical bank **is** still required. "Clear" is implemented as retirement. Owner decisions D-A1..D-A6 pending |
+| Reset reconciliation with the owner's Option A | `SPARKLM_QPG96_QUESTION_BANK_RESET_RECONCILIATION.md` | "Reseed not required" means no bulk rewrite of the old bank; a fresh canonical bank **is** still required. "Clear" is implemented as retirement. **Owner decision 2026-12-25: "Retire + fresh bank first"** (D-A1..D-A5 accepted; D-A6 coverage open). A planning decision only |
 | Production-readiness roadmap | `SPARKLM_QPG96_PRODUCTION_READINESS_ROADMAP.md` | Ordered phases P1–P9 with dependencies; Judge0 evidence classes kept separate |
 
 ## 13. Remaining production blockers
@@ -338,7 +338,7 @@ See `SPARKLM_QPG96_OWNER_ACTION_CHECKLIST.md`. In order:
 6. Neon branch rehearsal.
 7. Production steps in the runbook's order.
 8. First production certification.
-9. Question-bank strategy D-A1..D-A6 (`SPARKLM_QPG96_QUESTION_BANK_RESET_RECONCILIATION.md` §7; they include R1–R4), then D6. The full ordered plan is `SPARKLM_QPG96_PRODUCTION_READINESS_ROADMAP.md`.
+9. Question-bank strategy: **decided 2026-12-25** (retire after the fresh bank is servable; D-A1..D-A5 accepted). Still to set: D-A6, the minimum fresh-bank coverage. Then D6. The full ordered plan is `SPARKLM_QPG96_PRODUCTION_READINESS_ROADMAP.md`.
 10. Independent of this release: fix the failing maintenance and validation runs, then re-enable the three disabled schedules (GR-224).
 
 ## 16. Commits and GitHub state

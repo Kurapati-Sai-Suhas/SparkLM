@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-25 · **Branch:** `qp/g96-real-certification-release` (local) · **Base:** `2189221` (QP-G95)
 
-**Evidence labels:** TESTED LOCALLY · MOCKED · LIVE JUDGE0 · NEON BRANCH · PRODUCTION · DOCUMENTED ONLY · OWNER APPROVAL REQUIRED · NOT RUN
+**Evidence labels:** TESTED LOCALLY · MOCKED · LIVE JUDGE0 · GITHUB ACTIONS · NEON BRANCH · PRODUCTION · DOCUMENTED ONLY · OWNER APPROVAL REQUIRED · NOT RUN
 
 The raw outputs are kept outside the repository, in the lead's scratch area, and listed by name in §6. Nothing here ran against Neon or production.
 
@@ -45,7 +45,7 @@ The 4 xfails are strict, documented blockers in `test_qpl1_serving_equivalence` 
 | frontend: unit tests (Vitest) | same | **232 / 232 passed** | TESTED LOCALLY |
 | frontend: build | same | OK | TESTED LOCALLY |
 | frontend: production-config guard rejects a localhost API URL | same | guard fired (PASS) | TESTED LOCALLY |
-| **The same jobs on GitHub Actions** | needs the branch pushed | — | **NOT RUN (owner authorisation)** |
+| **The same jobs on GitHub Actions** | Run 51790162615: the owner-authorised push of `9ea2795` to `qp/g96-real-certification-release` | Every gated job **succeeded**: backend 16 min 46 s, audit 44 s, frontend 37 s, every step successful. Deployment smoke **skipped** (main-push only). Read from the public API; job logs need a login | **GITHUB ACTIONS** |
 
 The earlier "frontend unit tests not runnable in the worktree" (E-G96-03) is resolved. A clean snapshot with its own `npm ci` runs all 232. One earlier attempt exported only the frontend folder, and a cross-check test that reads the backend's `groups/urls.py` failed (231/232). That attempt is superseded and is not a code defect.
 
@@ -109,7 +109,7 @@ These match the full suites exactly. The 4 xfails are `test_qpl1_serving_equival
 
 - NEON BRANCH: no branch created (owner: prepare only).
 - PRODUCTION: no migration, grant, census, cutover, reseed, reset, certification or deploy.
-- GitHub Actions on the release commit: needs the push.
+- The PR's own CI run: it needs the PR, which the owner opens, and it formally closes E-G96-03. CI on the release commit itself is green (§2).
 - Frontend lint: 141 errors inherited from `main`. CI does not run lint.
 
 ## 6. Raw output files (lead's scratch area, not in the repository)
@@ -122,4 +122,5 @@ After the review rounds:
 - `rem3/mutation_rem3.txt` (51/52) and `rem3/mutation_rem3b.txt` (52/52);
 - `rem3/gate_real_run.txt`;
 - `final/full3_15.txt`, `final/full3_1711.txt` and `final/full3_tested_tree.txt` (tree `79a1998`, the final suites);
-- `final/final_checks_<commit>.txt`.
+- `final/final_checks_9ea2795.txt` (the final checks on the release commit);
+- `final/gha_run_51790162615.json`, `final/gha_run_51790162615_steps.txt` and `final/gha_watch.txt` (the GitHub Actions run).

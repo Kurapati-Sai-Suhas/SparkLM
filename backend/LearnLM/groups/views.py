@@ -4,7 +4,7 @@ import io
 import logging
 import zipfile
 import fitz  # PyMuPDF
-import PyPDF2
+from pypdf import PdfReader
 
 logger = logging.getLogger(__name__)
 
@@ -1036,14 +1036,15 @@ class FriendsListView(APIView):
 def process_document(request):
     # Was the one endpoint that had already fallen through the missing
     # DEFAULT_PERMISSION_CLASSES (M4 WP0): unauthenticated callers could
-    # POST a PDF and have PyPDF2 parse it on a 512 MB / 0.1 vCPU instance.
+    # POST a PDF and have it parsed (then by PyPDF2, now pypdf) on a
+    # 512 MB / 0.1 vCPU instance.
     # Explicit even though the new default would cover it — this endpoint
     # is the reason the default exists.
     uploaded_file = request.FILES.get('document')
     if not uploaded_file:
         return Response({"error": "No document uploaded!"}, status=400)
     try:
-        reader   = PyPDF2.PdfReader(uploaded_file)
+        reader   = PdfReader(uploaded_file)
         raw_text = "".join(page.extract_text() for page in reader.pages)
         if not raw_text.strip():
             return Response({"error": "Could not extract text from this PDF."}, status=400)

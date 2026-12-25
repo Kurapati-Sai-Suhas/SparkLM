@@ -306,6 +306,17 @@ def _record_as_probe(question, reference):
     with transaction.atomic():
         with connection.cursor() as cursor:
             cursor.execute(f"SET LOCAL ROLE {PROBE_ROLE}")
+            # QP-G96 (Agent P): pin the CUSTOM plan this test documents.
+            # `DISCARD PLANS` alone is not enough: it invalidates cached
+            # plans but keeps the plan cache's custom-plan statistics, so
+            # after many Oracle inserts earlier in the session (e.g. the
+            # QP-G94 canary tests run first) the trigger expression was
+            # re-planned GENERIC and the privilege check fired — an
+            # order-dependent failure, reproduced on the QP-G95 code too.
+            # The GENERIC case is proved separately:
+            # test_qpg96_pipeline_versions::
+            # test_gr200_generic_plan_needs_exactly_the_select.
+            cursor.execute("SET LOCAL plan_cache_mode = force_custom_plan")
         provenance.record_execution(
             question=question, reference=reference, stdin="1\n",
             produced_output="2", status=OracleExecution.STATUS_SUCCESS,

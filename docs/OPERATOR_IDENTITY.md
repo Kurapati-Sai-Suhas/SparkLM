@@ -5,6 +5,7 @@ Activating it needs per-person database roles, a settings change and explicit ow
 GR-106 is therefore *partially resolved*: the mechanism exists, but production still trusts `--operator`.
 QP-G94 (GR-134): the production arrangement (person logins with `NOINHERIT` and `-c role=<service role>`) is now proved on local PG 15 and on the exact production version 17.11 (§4.1). Neon's pooler is still unverified (§4.2).
 QP-G95 (GR-156): the per-person alias settings are implemented (§7): thirteen operator aliases, personal mode with `<ALIAS>_ROLE`, the pooled endpoint refused, and fail-closed validation. Nothing is configured or enabled in production.
+QP-G96 (finding C-01, lead decision option A, **pending owner review**): migration `0069_qpg96_operator_identity_multi_login` lets one staff account hold **several active logins, one per function**, and makes the mapping append-only in the database (§8). The production procedure and SQL are in `docs/release/SPARKLM_QPG96_OPERATOR_IDENTITY_PRODUCTION_PLAN.md` and `docs/release/qpg96_sql/identity_*.sql`.
 
 ## 1. The problem
 
@@ -25,7 +26,7 @@ Operator commands write through per-function aliases (`preimage`, `remediate`, `
 
 | Piece | What it does |
 |---|---|
-| `groups_operatoridentity` | Maps a personal login (`db_role`) to a staff account. `db_role` is unique for all time, and each account has at most one active login. A row is revoked by setting `revoked_at`; it is never re-pointed. |
+| `groups_operatoridentity` | Maps a personal login (`db_role`) to a staff account. `db_role` is unique for all time. Since 0069 (QP-G96) an account may hold several active logins, one per function (before 0069: at most one). A row is revoked by setting `revoked_at`; it is never re-pointed. Since 0069 the database enforces this: DELETE, re-pointing, renaming and re-activation are refused, and only the one-time revocation and extending the note are allowed. |
 | `groups_operatoridentitypolicy` | One owner-written row (`id = 1`). `enforced = true` turns enforcement on. |
 | `groups_operator_identity_enforced()` / `groups_operator_identity_session_user_id()` | SECURITY DEFINER lookups. Operator roles need **no** privilege on the mapping, the policy or the user table (production grants on the user table read only `id`). |
 | Trigger `…_identity_trg` on the evidence tables | **Server-side enforcement:** while enforced, refuses any row whose actor is not the staff account mapped to the authenticated login (see the table below). Editing the Python client cannot bypass it. |
@@ -88,7 +89,9 @@ On PG 15 and 17.11, with a person login created `NOINHERIT`, holding no privileg
 
 ### 4.3 Exact SQL — per person, per function
 
-Run as the database owner, on the Neon **branch** first. `<person>` is a short lowercase name, for example `op_alice`. A person who performs two functions (for example the technical reviewer who also authors) gets **one login per function**. Then each login maps to exactly one staff account, and the three-person rule holds between logins.
+Run as the database owner, on the Neon **branch** first. `<person>` is a short lowercase name, for example `op_alice`. A person who performs two functions (for example the technical reviewer who also authors) gets **one login per function**. Each login maps to exactly one staff account: the person's own. Since 0069, several logins may map to the same account. The three-person rule compares **staff accounts**, so a person's several logins still count as one person.
+
+> **QP-G96:** the reviewed, idempotent form of the SQL below is `docs/release/qpg96_sql/identity_02_person_logins.sql`. It derives the service role from the login name, sets no password in SQL (use `\password`), and grants `WITH INHERIT FALSE, SET TRUE` (PG 16+). Prefer it to the sketch below.
 
 ```sql
 -- 1. The service role exists (docs/PRODUCTION_ROLES_AND_GRANTS.md). It is NOLOGIN.
@@ -127,7 +130,7 @@ VALUES ('op_alice_approve', (SELECT id FROM groups_user WHERE username = 'alice'
                              AND is_staff AND is_active), now(), 'GR-134 ticket …');
 ```
 
-One row per person login. `db_role` is unique for all time, and each staff account has at most one **active** login per row. Check after inserting:
+One row per person login. `db_role` is unique for all time. Since 0069 (QP-G96) a staff account may have several **active** logins, one per function. Before 0069 the constraint `operator_identity_one_active_login_per_user` allowed only one. The reviewed form, which looks up the staff id and refuses superuser accounts and re-pointing, is `docs/release/qpg96_sql/identity_03_mapping_rows.sql`. Check after inserting:
 
 ```sql
 SELECT i.db_role, u.username, i.revoked_at FROM groups_operatoridentity i
@@ -174,7 +177,7 @@ if os.getenv("APPROVE_USER"):
 - **Enforcement off** (owner, one statement, takes effect at the next command):
   `UPDATE groups_operatoridentitypolicy SET enforced = false, changed_at = now(), note = 'rollback: …' WHERE id = 1;`
   Evidence recorded while enforced stays valid. Nothing is rewritten.
-- **One person.** `UPDATE groups_operatoridentity SET revoked_at = now() WHERE db_role = 'op_x';` then `ALTER ROLE op_x NOLOGIN;`. Never DELETE a mapping row; the 0062 reverse guard refuses to drop the mechanism while rows exist.
+- **One person.** `UPDATE groups_operatoridentity SET revoked_at = now() WHERE db_role = 'op_x';` then `ALTER ROLE op_x NOLOGIN;`. Never DELETE a mapping row; the 0062 reverse guard refuses to drop the mechanism while rows exist. Since 0069 the database refuses the DELETE itself, and refuses clearing `revoked_at` again. The reverse of 0069 is refused while any account holds several active logins.
 - **Settings.** Reverting §4.5 to the shared login works only while enforcement is off, because a shared login is always refused while enforced.
 - Do **not** migrate backwards. Do not disable the trigger.
 
@@ -326,3 +329,33 @@ CANARY_USER=<local login>  CANARY_PASSWORD=<local password>  [CANARY_ROLE=<servi
 ```
 
 Tests: the canary is built, refused for each production signal, and absent without a user. The preflight passes for one local database and refuses production names or hosts, an empty host, a missing alias and a split target. The real settings in a child process: same target passes the preflight; a `default` pointing elsewhere is refused. Real PostgreSQL (PG 15 and 17.11): a helper-built canary connects as `(person, service role)` to the test database and passes the preflight.
+
+## 8. Several logins per staff account (QP-G96, migration 0069)
+
+**Status:** implemented and tested locally (PG 15 and exact 17.11). **Pending owner review. Not applied to Neon or production.** Enforcement stays **OFF**.
+
+**Why.** The operator aliases need one login per function (§7; `build_operator_aliases` refuses one login on two aliases). The approver therefore needs `op_<p>_approve`, `_activate`, `_promote` and `_status`, and the author needs `_version`, `_oracle` and `_certify`. 0062's `operator_identity_one_active_login_per_user` allowed one active login per account, so every other login would have been refused once enforced. This was finding C-01 of QP-G96 Agent C, confirmed by a local SQL rehearsal.
+
+**What 0069 does:**
+1. It drops `operator_identity_one_active_login_per_user`. `db_role` stays unique for all time: a name is mapped once, and a revoked name is never reused.
+2. It adds a new compensating trigger, `groups_operatoridentity_append_only_trg`. The trigger refuses DELETE and every UPDATE except two: the one-time revocation (`revoked_at` NULL → set, never changed or cleared) and extending `note`. `db_role`, `user_id`, `created_at` and any later column are compared as a whole row. Before 0069, "never re-pointed" was a rule on paper only.
+3. Its reverse is refused while any account holds more than one active login. Otherwise the reverse drops the trigger and re-adds the constraint.
+
+**Unchanged:**
+- Only the table owner writes the mapping, and every technical deny-list names it.
+- The SECURITY DEFINER lookups key on `session_user`, and each login maps to one account.
+- The 0062/0065/0068 actor triggers.
+- The three-person rule compares staff accounts. One person with two `approve` logins mapped to their account cannot record the technical review and then approve the same content.
+
+**Residual (GR-113):** TRUNCATE bypasses row triggers, and the table owner can disable the trigger.
+
+**Tests** (`groups/test_qpg96_operator_multi_login.py`, real non-superuser logins):
+- two active logins of one account both verify as that account, and neither as another;
+- revoking one login leaves the other working;
+- `db_role` stays unique, and a revoked name is not reused;
+- re-pointing, renaming, re-dating, rewriting the note, re-activating and deleting are refused, while revoking and extending the note are allowed;
+- one person with two logins cannot review and approve through the real `question_review_record` / `question_approve`;
+- the 0062 trigger binds the actor through each login, and a revoked login is refused;
+- the 0069 structure and its reverse guard.
+
+RED before 0069: 8 of 9 failed, including on the unique violation `operator_identity_one_active_login_per_user`.

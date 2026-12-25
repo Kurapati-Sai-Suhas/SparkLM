@@ -17,6 +17,7 @@ keeps new writers from appearing unreviewed, and the census.
 import ast
 import json
 import pathlib
+import uuid
 from io import StringIO
 
 import pytest
@@ -314,19 +315,69 @@ def census_bank(topic, staff):
     return rows
 
 
-def _census(tmp_path, *argv):
+#: The tables the census reads (HISTORICAL_CENSUS_RUNBOOK.md §3).
+CENSUS_READS = ("groups_question", "groups_referencesolution",
+                "groups_oracleexecution", "groups_questionapproval",
+                "groups_remediationaction")
+
+
+def _census(tmp_path, *argv, as_superuser=False):
+    """
+    Run the census. Since QP-G96 (D96-01) its role gates run on EVERY
+    target, so by default it runs as a SELECT-only role for the duration.
+    `SET LOCAL SESSION AUTHORIZATION`, not `SET ROLE`: since Agent F's F-03
+    the gate also checks session_user, and a superuser session that merely
+    SET ROLE could return to the superuser. CREATE ROLE is transactional,
+    so nothing survives the test. `as_superuser` keeps the test database's
+    owner, for the tests that need a writable connection.
+    """
     out = tmp_path / "census.json"
-    call_command("historical_content_census", "--json-out", str(out), *argv,
-                 stdout=StringIO())
+    if not as_superuser:
+        role = f"g88census_{uuid.uuid4().hex[:8]}"
+        with connection.cursor() as cursor:
+            cursor.execute(f'CREATE ROLE "{role}" NOLOGIN')
+            for table in CENSUS_READS:
+                cursor.execute(f'GRANT SELECT ON {table} TO "{role}"')
+            cursor.execute(f'SET LOCAL SESSION AUTHORIZATION "{role}"')
+    try:
+        call_command("historical_content_census", "--json-out", str(out),
+                     *argv, stdout=StringIO())
+    finally:
+        if not as_superuser:
+            with connection.cursor() as cursor:
+                cursor.execute("RESET SESSION AUTHORIZATION")
     return json.loads(out.read_text(encoding="utf-8"))
+
+
+#: Transaction control the census may send around its reads (QP-G96,
+#: D96-04): a READ ONLY savepoint inside the test's transaction, rolled
+#: back. None of these writes anything.
+TRANSACTION_CONTROL = {"SAVEPOINT", "RELEASE", "ROLLBACK", "SET", "RESET",
+                       "CREATE", "GRANT"}
 
 
 @pytest.mark.django_db
 def test_the_census_reads_and_never_writes(census_bank, tmp_path):
     with CaptureQueriesContext(connection) as queries:
         _census(tmp_path)
-    statements = [q["sql"].lstrip().split()[0].upper() for q in queries]
-    assert statements and set(statements) <= {"SELECT"}, set(statements)
+    sql = [q["sql"].strip() for q in queries]
+    statements = [s.split()[0].upper() for s in sql]
+    data = [s for s in statements if s not in TRANSACTION_CONTROL]
+    assert data and set(data) == {"SELECT"}, set(statements)
+    # The only CREATE/GRANT/SET are the helper's own throwaway read-only
+    # role and the census's READ ONLY transaction; never a data write.
+    for statement in sql:
+        head = statement.split()[0].upper()
+        if head in ("CREATE", "GRANT"):
+            assert "g88census_" in statement, statement
+            assert head == "CREATE" or statement.upper().startswith(
+                "GRANT SELECT ON "), statement
+        if head == "SET":
+            assert statement.upper() in (
+                "SET TRANSACTION READ ONLY",
+                "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY",
+            ) or statement.upper().startswith(
+                "SET LOCAL SESSION AUTHORIZATION "), statement
 
 
 @pytest.mark.django_db
@@ -394,7 +445,7 @@ def test_the_census_refuses_a_writable_production_connection(
         lambda alias: {"database": "neondb", "role": "postgres",
                        "server_version": "17", "is_production": True})
     with pytest.raises(CommandError, match="no write privilege"):
-        _census(tmp_path, "--production-read-authorized")
+        _census(tmp_path, "--production-read-authorized", as_superuser=True)
 
 
 def test_the_evidence_schema_file_matches_the_validator():

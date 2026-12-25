@@ -1,10 +1,29 @@
 name: SparkLM Continuous Integration
 
+# Every pushed branch runs CI, not only main and pull requests to it.
+# QP-G94 and QP-G95 were pushed as feature branches with no PR, so CI never
+# ran on either release candidate (QP-G96, GR-208). The first fix listed
+# only qp/**; the independent review (FR-05) showed release branches named
+# qp1-..., qp-... and rc/... in this repository's own history, so the
+# filter is now "everything except backup/**" (unverified work-in-progress
+# snapshots). The repository is public, so Actions minutes are free.
+# workflow_dispatch allows a manual re-run once this file is on main.
+# deployment-smoke below stays limited to pushes to main.
+#
+# Do not add `paths` filters here, and do not give the gated jobs an `if:`
+# or `continue-on-error`: each would quietly bring GR-208 back.
+# common/test_qpg96_ci_gate.py fails if any of them appears.
 on:
   push:
-    branches: [ "main" ]
+    branches-ignore: [ "backup/**" ]
   pull_request:
     branches: [ "main" ]
+  workflow_dispatch:
+
+# Least privilege for the workflow token: no job here writes to the
+# repository (QP-G96 FR-14).
+permissions:
+  contents: read
 
 jobs:
   backend-tests:
@@ -75,6 +94,10 @@ jobs:
   dependency-audit:
     name: Dependency Audit (pip-audit)
     runs-on: ubuntu-latest
+    # The gate resolves the requirements twice over the network. A stalled
+    # request must not hold the check for GitHub's six-hour default
+    # (QP-G96 review N-08).
+    timeout-minutes: 20
     # Separate job, not a step in backend-tests: a vulnerability advisory is
     # not a test failure, and folding it in would make an unrelated CVE look
     # like broken code. It also runs in parallel rather than adding to the
@@ -87,8 +110,10 @@ jobs:
       with:
         python-version: "3.12"
 
+    # Pinned: the gate checks the JSON layout of this release
+    # (PIP_AUDIT_VERSION in scripts/pip_audit_gate.py; a test ties the two).
     - name: Install pip-audit
-      run: pip install pip-audit
+      run: pip install pip-audit==2.10.1
 
     # Audits the pinned requirement file directly rather than an installed
     # environment, so the result describes what production will actually
@@ -96,31 +121,31 @@ jobs:
     #
     # Its first run found 43 advisories across five packages. Django,
     # daphne and pillow were patch-level fixes on the same minor line and
-    # were taken immediately (M4 Phase A). The two below need a real
-    # upgrade with its own verification, so they are deferred EXPLICITLY —
-    # each with an ID, a reason and an expiry — rather than by dropping
-    # --strict, which would silence every future finding too.
+    # were taken immediately (M4 Phase A). Advisories that cannot be fixed
+    # at once are deferred EXPLICITLY, each with an id, a reason and an
+    # expiry. Keep --strict: it makes a dependency that cannot be audited
+    # fail the job instead of being skipped. (Any vulnerability fails the
+    # audit with or without it.)
     #
-    #   PYSEC-2026-2192  langchain 1.2.17 -> 1.3.9
-    #       Minor-version bump. langchain 1.x moved the text splitters into
-    #       a separate package and this repo already pins
-    #       langchain-text-splitters separately; the upgrade needs the RAG
-    #       chunking path re-verified, which is Phase C work.
-    #       EXPIRES: 2026-10-01
-    #
-    #   PYSEC-2026-1835  PyPDF2 3.0.1 -> 3.9.0
-    #       PyPDF2 is deprecated upstream and requirements.txt already
-    #       carries a note to migrate to `pypdf`. Jumping nine minor
-    #       versions on a dead package is worse than the migration; do the
-    #       migration.
-    #       EXPIRES: 2026-10-01
-    #
-    # At expiry: fix it, or re-justify it in review. Do not silently extend.
+    # Those exceptions used to be --ignore-vuln flags on this step, with
+    # "EXPIRES: 2026-10-01" in a comment. Nothing enforced the date, and
+    # both stayed in force after it passed (found by the QP-G96 release
+    # audit, GR-208). They now live in backend/pip-audit-exceptions.json.
+    # scripts/pip_audit_gate.py refuses to audit if any entry is expired,
+    # undocumented, dated in the future or longer than 120 days. After a
+    # clean audit it inspects the same requirements again (strict JSON, no
+    # ignores) and fails when an exception's premise is false (a fix was
+    # published, or none exists for a "fix-deferred" entry), when an
+    # exception's advisory is no longer reported, when a listed sunset (for
+    # example the temporary meteorjson fork, 2027-05-31) has passed while
+    # the package is still resolved, or when the inspection proves nothing.
+    # Renewing anything takes a reviewed commit. dependency-audit.yml
+    # re-runs the same gate weekly, so a date passing on a quiet repository
+    # is still reported.
+    # QP-G96 also FIXED both old exceptions: langchain was removed (never
+    # imported) and PyPDF2 was replaced by pypdf.
     - name: Audit backend dependencies
-      run: |
-        pip-audit --strict --requirement backend/requirements.txt \
-          --ignore-vuln PYSEC-2026-2192 \
-          --ignore-vuln PYSEC-2026-1835
+      run: python scripts/pip_audit_gate.py
 
   frontend-build:
     name: Frontend Vite Build

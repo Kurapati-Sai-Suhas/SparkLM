@@ -388,7 +388,7 @@ Grouped Epic → Phase → Feature → Task. `[ ]` open, `[x]` done.
 ### Continuous
 - [ ] Archive `10_INTERVIEW_HANDBOOK_PART_*` to `docs/archive/`
 - [ ] Mark `ROADMAP_V2.md` superseded
-- [ ] Replace `google-generativeai` (EOL) and `PyPDF2` (deprecated)
+- [ ] Replace `google-generativeai` (EOL). (`PyPDF2` was replaced by `pypdf` in QP-G96, GR-217.)
 - [ ] Update `DAILY_PROGRESS.md` every session
 
 ---

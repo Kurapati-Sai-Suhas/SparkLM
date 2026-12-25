@@ -3414,10 +3414,14 @@ class OperatorIdentity(models.Model):
     A row may only ever be created for a login exactly one human holds.
     `db_role` is unique for all time: a login name, once mapped, is never
     re-pointed at another person (revoke it and create a new login instead),
-    so an old record can always be attributed. At most one ACTIVE login per
-    staff account. No technical role may write this table (deny-lists in
-    `_preimage_ops`): a role that could map its own login to another account
-    would defeat the check.
+    so an old record can always be attributed. A staff account may hold
+    SEVERAL active logins, one per function (QP-G96, migration 0069; the
+    operator aliases require one login per function). Rows are append-only
+    in the database (0069 trigger): never re-pointed, renamed or deleted;
+    only the one-time revocation and extending the note are allowed. No
+    technical role may write this table (deny-lists in `_preimage_ops`): a
+    role that could map its own login to another account would defeat the
+    check.
     """
 
     db_role = models.CharField(max_length=63, unique=True)
@@ -3430,9 +3434,8 @@ class OperatorIdentity(models.Model):
 
     class Meta:
         constraints = [
-            models.UniqueConstraint(
-                fields=["user"], condition=models.Q(revoked_at__isnull=True),
-                name="operator_identity_one_active_login_per_user"),
+            # QP-G96 (0069): the one-active-login-per-user constraint is
+            # gone; `db_role` (unique=True) stays unique for all time.
             models.CheckConstraint(
                 condition=~models.Q(db_role__regex=r"^\s*$"),
                 name="operator_identity_role_is_named"),

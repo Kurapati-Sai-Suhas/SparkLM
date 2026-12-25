@@ -972,12 +972,14 @@ class ProgressionService:
                     "insight": "✅ Solved again! Repeat solves keep your memory fresh but don't change your rating.",
                 }
             else:
+                # QP-G96 (GR-190): correctness and difficulty only. The
+                # first case's Judge0 time/memory (`exec_time`, `mem_used`)
+                # is stored on the row above as provenance and is never
+                # passed to the rating — runtime is not learner evidence.
                 elo_result = EloEngine.calculate_new_rating(
                     user_rating=profile.elo_rating,
                     question_difficulty=difficulty,
                     is_correct=all_passed,
-                    execution_time_ms=exec_time,
-                    memory_used_kb=mem_used
                 )
 
             profile.elo_rating = elo_result["new_rating"]

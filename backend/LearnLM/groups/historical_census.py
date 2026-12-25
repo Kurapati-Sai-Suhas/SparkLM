@@ -15,7 +15,15 @@ ad-hoc query written against a live database under time pressure.
     ORIGIN_UNKNOWN (cases nothing can trace — the untagged legacy suites of
     the writers active 2026-06-03 → 2026-08-11);
   * whether it is SERVABLE (the recommender's own rule, reproduced on the
-    census connection) and whether it is TRUSTED;
+    census connection: deliverable content, not structurally undeliverable,
+    and NOT RETIRED or BLOCKED — `coding_views.NOT_SERVABLE_STATUSES`, pinned
+    by a test; QP-G96 D96-06 added the status half, which the census had
+    missed since D-core Phase 0 / GR-124) and whether it is TRUSTED. It does
+    not apply the canonical-serving restriction (S10): a question whose
+    activated canonical version is withheld while SPARKLM_CANONICAL_SERVING
+    is off still reads `servable: true`. Production holds no activation until
+    `activate_version` runs, and the census role is not granted
+    `groups_versionactivation`;
   * statements that carry an Examples block (GR-99 candidates);
   * starters per language — present, never "certified" (the census certifies
     nothing in any language);
@@ -51,6 +59,12 @@ SCHEMA_PATH = (pathlib.Path(__file__).parent / "census_schemas"
 
 #: The tag the retired legacy generator wrote (one definition: `pre_image`).
 from groups.pre_image import SOURCE_LLM_UNVERIFIED_TAG  # noqa: E402
+
+#: Statuses never served, recommended, run or graded. Restated, not imported:
+#: `coding_views` pulls in the whole serving stack, and the census must stay a
+#: small read-only program. A test pins it to `coding_views.
+#: NOT_SERVABLE_STATUSES` (D96-06).
+NOT_SERVABLE_STATUSES = (Question.STATUS_RETIRED, Question.STATUS_BLOCKED)
 
 SUITE_ORIGINS = ("EMPTY", "LLM_UNVERIFIED", "ORACLE_BACKED",
                  "PARTLY_ORACLE_BACKED", "ORIGIN_UNKNOWN")
@@ -129,7 +143,8 @@ def collect(using, *, target):
 
     deliverable = Question.objects.using(using).exclude(
         content__icontains=Question.PLACEHOLDER_MARKER).exclude(
-        hidden_test_cases=[]).exclude(hidden_test_cases__isnull=True)
+        hidden_test_cases=[]).exclude(hidden_test_cases__isnull=True).exclude(
+        status__in=NOT_SERVABLE_STATUSES)
     undeliverable = set(deliverability.undeliverable_ids(deliverable))
     servable = set(deliverable.values_list("pk", flat=True)) - undeliverable
 

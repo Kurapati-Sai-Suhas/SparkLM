@@ -13,7 +13,11 @@ in the manifest).
 
 Refuses: an invalid spec; a question with a legacy hidden suite or legacy
 trust (converting an EXISTING question is the S11 route,
-`canonicalize_question`, with TypeConfirmation — runbook section 7).
+`canonicalize_question`, with TypeConfirmation — runbook section 7); a
+question trusted through its canonical versions (demote it first). The trust
+refusal is worded by origin and re-checked under the question lock before
+the version commits, so a promotion that lands while this command runs is
+seen and nothing is written (GR-182, QP-G96).
 
 On production `--apply` passes the version writer's gate (GR-155, QP-G95):
 the connected role must be `learnlm_version_rw` (`ALLOWED_VERSION_ROLES`),
@@ -30,7 +34,6 @@ from groups.canonical import bindings
 from groups.canonical.kinds import CANONICAL_WIRE_CONTRACT
 from groups.management.commands import _preimage_ops as ops
 from groups.management.commands import _question_trust as trust
-from groups.models import Question
 
 
 class Command(BaseCommand):
@@ -67,16 +70,12 @@ class Command(BaseCommand):
         spec, problem = question_versions.parse_recorded_spec(content)
         if spec is None:
             raise CommandError(f"refusing: the spec is invalid: {problem}")
-        if question.hidden_test_cases:
-            raise CommandError(
-                f"refusing: question {question.pk} has a legacy hidden suite. "
-                f"Converting an EXISTING question is the S11 route "
-                f"(canonicalize_question, with TypeConfirmation; runbook "
-                f"section 7), not this command.")
-        if question.trust_state == Question.TRUST_ORACLE_VERIFIED:
-            raise CommandError(
-                f"refusing: question {question.pk} is ORACLE_VERIFIED as a "
-                f"legacy question; it converts only through S11")
+        # The unlocked preflight (also what a dry run reports). The same
+        # refusal is re-derived inside `record_canonical`, once when its
+        # transaction starts and again under the question lock (GR-182).
+        refusal = question_versions.canonical_record_refusal(question, alias)
+        if refusal:
+            raise CommandError(refusal)
         if options["reference_language"] not in [
                 language for language, (ok, _r) in
                 spec.language_support().items() if ok]:
@@ -98,10 +97,14 @@ class Command(BaseCommand):
         if not options["apply"]:
             write("DRY RUN — nothing written. Re-run with --apply.")
             return
-        version, created = question_versions.record_canonical(
-            question, spec, label="version_record_canonical",
-            created_by=operator,
-            reference_language=options["reference_language"], using=alias)
+        try:
+            version, created = question_versions.record_canonical(
+                question, spec, label="version_record_canonical",
+                created_by=operator,
+                reference_language=options["reference_language"],
+                using=alias)
+        except question_versions.RecordRefused as exc:
+            raise CommandError(str(exc)) from exc
         write(self.style.SUCCESS(
             f"{'Recorded' if created else 'Already recorded'} version "
             f"{version.number} (id {version.pk}) "

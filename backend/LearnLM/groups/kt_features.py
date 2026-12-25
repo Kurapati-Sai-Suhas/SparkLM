@@ -49,8 +49,13 @@ FEATURES = (
             "exists to fit."),
 
     Feature("topic_id", AVAILABLE, "Question.topic_id", "include",
-            "The concept axis. Coarser than the per-skill tagging most KT "
-            "datasets carry, which argues for topic-level tracing first."),
+            "The only concept axis available, and NOT a validated set of "
+            "knowledge components (GR-193): one single-assignment LeetCode-"
+            "style topic tag per question, with no Q-matrix, no CS1 KCs and "
+            "no per-language realization. Coarser than the per-skill tagging "
+            "most KT datasets carry, which argues for topic-level tracing "
+            "first; any KC claim needs expert tagging and reliability "
+            "measurement first."),
 
     Feature("prerequisite_relationships", AVAILABLE,
             "TopicPrerequisite (NetworkX DAG, cycle-checked in clean())",
@@ -96,7 +101,9 @@ FEATURES = (
             "the model a measure of algorithmic efficiency labelled as "
             "cognitive effort — so a fast O(n) solution and a slow O(n^2) one "
             "would read as different learner states for identical knowledge. "
-            "It is also confounded by Judge0 queue load."),
+            "It is also confounded by Judge0 queue load. Stored as provenance "
+            "only; since QP-G96 (GR-190) the production Elo does not read it "
+            "either."),
 
     Feature("session_id", DERIVABLE,
             "gap-thresholding on submitted_at", "later",
@@ -203,8 +210,11 @@ FEATURES = (
     Feature("partial_credit", DEFERRED,
             "-- P2.8 mentions it; grading is still pass/fail --", "later",
             "Per-test-case pass counts would give a graded outcome instead of "
-            "a boolean, which is strictly more information. Blocked on the "
-            "grading pipeline, not on KT."),
+            "a boolean, which is strictly more information. Since D-core "
+            "Phase 1, `CodeSubmission.case_results` persists per-case "
+            "outcomes (E-F11), so the data exists going forward; no learner "
+            "model reads it, and using it needs the learner-event pipeline "
+            "(QP-G97) and a decision on what a partial pass means."),
 )
 
 

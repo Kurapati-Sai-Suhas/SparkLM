@@ -95,8 +95,10 @@ def compute_routing_telemetry(user, window: int = 20):
     GR-83). Compile, runtime and time-limit verdicts and ineligible attempts
     are not read at all: they are neither successes nor failures and do not
     occupy window slots. Correctness is binary per row (accepted or
-    wrong_answer) — per-test-case pass fractions aren't persisted on
-    CodeSubmission, so binary outcomes are the available signal. The math
+    wrong_answer). Per-case outcomes are persisted in
+    `CodeSubmission.case_results` since D-core Phase 1 (E-F11), but only for
+    newer rows and with no agreed partial-credit meaning, so the router
+    deliberately reads the binary outcome. The math
     lives in learning.router; this function owns only the DB fetch.
 
     The window is fetched OLDEST-FIRST once sliced, because the runs test

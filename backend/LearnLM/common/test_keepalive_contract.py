@@ -17,9 +17,10 @@ assertions still passed. Text assertions verify that a file mentions the right
 words, not that the program behaves correctly. test_cold_after_warm_fails
 below is the test that kills that mutant.
 
-Plain-text parsing is used for the YAML rather than PyYAML, which is not
-pinned in backend/requirements.txt and has previously broken CI here as an
-unpinned transitive import.
+Plain-text parsing is used for the YAML rather than PyYAML. PyYAML once
+broke CI here as an unpinned transitive import; QP-G96 (review FR-12) now
+pins it in backend/requirements.txt, but this test still keeps to plain
+text so it does not depend on that.
 """
 
 import re

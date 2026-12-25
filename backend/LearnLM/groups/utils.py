@@ -32,7 +32,7 @@ def extract_text_from_file(file_path):
     views.py still imports it for document processing.)
     """
     import os
-    import PyPDF2
+    from pypdf import PdfReader
     import docx
 
     print(f"🔍 Attempting to read file at: {file_path}")
@@ -42,7 +42,7 @@ def extract_text_from_file(file_path):
     try:
         if ext == '.pdf':
             with open(file_path, 'rb') as file:
-                reader = PyPDF2.PdfReader(file)
+                reader = PdfReader(file)
                 for page in reader.pages:
                     extracted = page.extract_text()
                     if extracted:

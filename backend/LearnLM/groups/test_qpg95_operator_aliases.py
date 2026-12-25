@@ -105,12 +105,15 @@ def test_the_catalogue_names_every_alias_and_its_production_role():
 
 
 def test_every_variable_is_declared_for_the_register():
-    expected = {f"{a.upper()}_{s}" for a in oa.OPERATOR_ALIASES + ("canary",)
+    # QP-G96 (D96-01): plus the read-only `census` alias, which is not a
+    # writer alias (groups/test_qpg96_census_hardening.py).
+    expected = {f"{a.upper()}_{s}"
+                for a in oa.OPERATOR_ALIASES + ("census", "canary")
                 for s in ("USER", "PASSWORD", "HOST", "PORT", "DB", "ROLE",
                           "SSLMODE")}
     assert set(oa.ENVIRONMENT_VARIABLES) == expected
-    assert len(oa.ENVIRONMENT_VARIABLES) == len(expected) == 14 * 7
-    assert oa.ALL_ALIASES == oa.OPERATOR_ALIASES + ("canary",)
+    assert len(oa.ENVIRONMENT_VARIABLES) == len(expected) == 15 * 7
+    assert oa.ALL_ALIASES == oa.OPERATOR_ALIASES + ("census", "canary")
 
 
 @pytest.mark.parametrize("alias", oa.OPERATOR_ALIASES)

@@ -548,6 +548,7 @@ variables only.
 | `CERTIFY_{USER,PASSWORD,HOST,PORT,DB,ROLE,SSLMODE}` | The `certify` alias (`certify_language --runner judge0 --record`, `judge0_ledger`). Personal mode only. | As above. |
 | `EDUCATE_{USER,PASSWORD,HOST,PORT,DB,ROLE,SSLMODE}` | The `educate` alias (`educational_review_record`). Personal mode only. | As above. |
 | `ACTIVATE_{USER,PASSWORD,HOST,PORT,DB,ROLE,SSLMODE}` | The `activate` alias (`activate_version`). Personal mode only. | As above. |
+| `CENSUS_{USER,PASSWORD,HOST,PORT,DB,ROLE,SSLMODE}` | The READ-ONLY `census` alias (QP-G96, D96-01) for `historical_content_census --alias census`. Service role `learnlm_census_ro`; the same rules as the operator aliases (personal mode with `CENSUS_ROLE=learnlm_census_ro`, or the legacy shared login). Not a writer alias: it is not in the writer catalogue or the identity tooling. | Absent, `--alias census` fails ("connection doesn't exist"). The census refuses `--alias default` on production, and on every target refuses a role holding any write in `public` or any read of the Judge0 ledger. The census login must not be the web application's login. |
 
 | `CANARY_{USER,PASSWORD,HOST,PORT,DB,ROLE,SSLMODE}` | The NON-PRODUCTION `canary` alias for the Judge0 canary. USER, PASSWORD, HOST and DB are required (DB has no default); ROLE is optional. | It refuses to exist for the database `neondb`, any `neon.tech` host or an empty host. The canary shell must also point `POSTGRES_*` at the same database: operator lookup reads through `default` (`OPERATOR_IDENTITY.md` §7.7). |
 

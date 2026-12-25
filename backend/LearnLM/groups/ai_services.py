@@ -2,7 +2,6 @@ import json
 import io
 import logging
 import re
-import PyPDF2
 import numpy as np
 import requests
 from django.conf import settings

@@ -3,7 +3,7 @@
 [![CI](https://github.com/Kurapati-Sai-Suhas/SparkLM/actions/workflows/ci.yml/badge.svg)](https://github.com/Kurapati-Sai-Suhas/SparkLM/actions)
 [![Live Demo](https://img.shields.io/badge/demo-live-brightgreen)](https://spark-lm-3y3e.vercel.app)
 
-SparkLM is an adaptive coding-practice platform: it models a student's skill (Elo, weighted by runtime/memory efficiency) and memory (a spaced-repetition half-life curve), then routes them through a prerequisite curriculum DAG using a hybrid statistical/ML engine — a Wald–Wolfowitz runs-test streakiness check backing a RandomForest classifier — rather than a static problem list. Code runs in a sandboxed Judge0 pipeline across 5 languages; every recommendation ships with an explainability payload — a four-axis breakdown, the dominant factor, and a coaching line. Built on Django REST Framework + Channels, React/TypeScript, and PostgreSQL with pgvector, covered by a ~3,400-test suite that mocks every third party (Judge0, Groq, Gemini) for a fully offline CI run.
+SparkLM is an adaptive coding-practice platform: it models a student's skill (Elo on correctness only — Judge0 runtime and memory are stored as provenance and never move the rating; the explainability radar still displays runtime-derived Time/Space scores, GR-206) and memory (a spaced-repetition half-life curve), then routes them through a prerequisite curriculum DAG using a hybrid statistical/ML engine — a Wald–Wolfowitz runs-test streakiness check backing a RandomForest classifier — rather than a static problem list. Code runs in a sandboxed Judge0 pipeline across 5 languages; every recommendation ships with an explainability payload — a four-axis breakdown, the dominant factor, and a coaching line. Built on Django REST Framework + Channels, React/TypeScript, and PostgreSQL with pgvector, covered by a ~3,400-test suite that mocks every third party (Judge0, Groq, Gemini) for a fully offline CI run.
 
 **The current engineering focus is not the adaptive engine — it is the evidence the engine learns from.** Milestone 2 / P2.7 exists because an adaptive system trained on unverified answer keys learns confidently wrong things. So the platform now carries an explicit **content-trust architecture**: a question lifecycle, a trust lifecycle, an approved-reference oracle, a mutation-tested hidden-test quality gate, and column-scoped database roles so that no single credential can both change a question and declare it verified. Today **6 of 2,926 questions are `ORACLE_VERIFIED`**, and only verified questions may teach the learner model. Everything else is served, graded, and deliberately ignored by the adaptive layer.
 
@@ -14,7 +14,7 @@ SparkLM is an adaptive coding-practice platform: it models a student's skill (El
 Platforms like LeetCode treat every user identically. SparkLM makes three bets:
 
 1. **Routing should be earned by data.** A probabilistic *Traffic Cop* inspects the mean and the streakiness (Wald–Wolfowitz runs test) of your last 20 submissions. Oscillating pass/fail or struggling? You get Elo-matched flat practice to rebuild confidence. Consistent — or breaking through after a failure streak? You advance through a prerequisite curriculum graph. Every decision is logged with its predicted success probability and closed out with the real outcome — and a retraining pipeline learns which engine actually works for which students.
-2. **Grades should reflect engineering quality, not just correctness.** The Elo engine reads Judge0's execution telemetry: an O(n) solution under 60 ms earns a 1.5× rating multiplier; a memory-hungry brute force gets penalized. Re-solving an old problem earns exactly zero (anti-farming), while still refreshing your spaced-repetition schedule.
+2. **The rating measures correctness, not the machine.** The Elo update uses only the verdict and the expected score (rating vs difficulty). Judge0 execution time and memory are recorded with each submission as provenance but never move the rating: one first-case timing confounds runtime, language and provider queue load with knowledge (QP-G96, GR-190; earlier versions applied 0.5×–1.5× time and 0.8×–1.2× memory multipliers). Re-solving an old problem earns exactly zero (anti-farming), while still refreshing your spaced-repetition schedule.
 3. **Recommendations should explain themselves.** Every served problem ships with an explainability payload — a four-axis radar (time, space, logic, recency), the dominant factor, and a concrete coaching line: *"Your weakest area is Hash Table (55%) — practice hash-map lookups that replace nested loops."* This is a deterministic heuristic over the learner's own feature tensor. A SHAP-over-GCN branch used to sit in front of it and was removed in M1/P1.1 — see feature 7.
 
 ## Feature highlights
@@ -22,7 +22,7 @@ Platforms like LeetCode treat every user identically. SparkLM makes three bets:
 | Area | What's inside |
 |---|---|
 | **Adaptive routing** | Hybrid Traffic Cop (heuristic + trained outcome model), curriculum DAG over 22 topics with DB-enforced acyclicity (17 topics carry edges, 19 edges total), Elo-nearest problem selection, placeholder-content quarantine |
-| **Skill modeling** | Elo with efficiency multipliers and anti-farming clamps, per-topic mastery (accuracy ≥ 80% over ≥ 3 reviews), inactivity decay with double-charge protection |
+| **Skill modeling** | Correctness-only Elo with anti-farming clamps, per-topic mastery (accuracy ≥ 80% over ≥ 3 reviews), inactivity decay with double-charge protection |
 | **Memory modeling** | SM-2 style half-life regression `P(t) = 2^(−t/h)`, graph-decay cross-pollination (failing a foundation penalizes dependent topics), **Review Queue**: practiced topics ranked by predicted recall with due-for-review flags and effective mastery (skill × retention) |
 | **Explainability** | Deterministic four-axis attribution over the learner feature tensor, dominant-factor selection, weak-topic coach recommendations. Torch-free and always on — the SHAP/GCN branch was deleted in M1/P1.1 |
 | **Grading pipeline** | Judge0 sandbox, per-language harnesses (Python/Java/JavaScript generic + per-question wrappers), normalized output comparison, honest status mapping (TLE/compile/runtime) |
@@ -375,7 +375,7 @@ Stated plainly, because it is easy to over-read the roadmap:
 
 | Component | Status | Notes |
 |---|---|---|
-| **Elo skill rating** | **CURRENT — live** | Still the rating the UI shows and the selector matches on. Efficiency multipliers, anti-farming clamp, inactivity decay. |
+| **Elo skill rating** | **CURRENT — live** | Still the rating the UI shows and the selector matches on. Correctness and expected score only (runtime/memory multipliers removed in QP-G96, GR-190), anti-farming clamp, inactivity decay. |
 | **Half-life regression (memory)** | **CURRENT — live** | `P(t) = 2^(−t/h)`, review queue, graph decay. |
 | **Hybrid Traffic Cop router** | **CURRENT — live** | Runs-test streakiness + RandomForest over logged outcomes. |
 | **Explainability payload** | **CURRENT — live, single path** | A deterministic heuristic over the learner feature tensor. **The SHAP-over-GCN branch was deleted in M1/P1.1** and is not feature-flagged — it is gone. It could never have run in production anyway: `render.yaml` installs `requirements.txt` only, so torch, shap and the GCN artifacts were absent from the web tier and the flag shipped `false`. Every response the frontend has ever rendered came from the heuristic. The response schema is unchanged, including a key still named `shap_values` — renaming it would break the SPA's radar chart for no gain. |
@@ -627,11 +627,11 @@ The original router fed `np.var()` of the same 20-outcome window into this decis
 
 #### Problem Statement
 
-A single "difficulty" number per problem and a single "correct/incorrect" signal per submission can't capture *how well* a student solved something — a brute-force O(n²) accepted solution and an optimal O(n log n) one both read as "success," and repeatedly re-solving an already-mastered problem shouldn't move a skill estimate at all.
+A learner rating has to move on evidence about what the learner knows, and repeatedly re-solving an already-solved problem shouldn't move it at all.
 
 #### Solution
 
-A modified Elo rating system where the outcome fed into the update isn't just pass/fail — it's pass/fail *weighted by runtime and memory efficiency* — with explicit anti-farming guards.
+A one-sided Elo rating of the learner, updated from pass/fail and the expected score only, with explicit anti-farming guards. It does not update item difficulty (GR-194, E-F2).
 
 #### Methodology & Architecture
 
@@ -640,16 +640,9 @@ Standard Elo expected-score formula:
 expected    = 1 / (1 + 10^((problem_difficulty - rating) / 400))
 new_rating  = rating + K * (actual_score - expected)
 ```
-`K = 32`. Two efficiency multipliers scale the raw update before it's applied, both read directly from Judge0's execution telemetry (not estimated):
+`K = 32`. Nothing else scales the update. Until QP-G96 two "efficiency" multipliers (execution time < 60 ms 1.5×, > 250 ms 0.5×; memory < 30,000 KB 1.2×, > 55,000 KB 0.8×, all from the **first** case's Judge0 reading) scaled correct-answer gains. They were removed (GR-190): one timing confounds the learner's knowledge with runtime, language and provider queue load, which `kt_features` already ruled UNSAFE as a learner signal. Time and memory are still stored on each submission as provenance.
 
-| Signal | Multiplier |
-|---|---|
-| Execution time < 60 ms | 1.5× |
-| Execution time > 250 ms | 0.5× |
-| Memory < 30,000 KB | 1.2× |
-| Memory > 55,000 KB | 0.8× |
-
-The final per-submission gain is clamped to **[0, 50]**. Re-solving an already-accepted problem is detected under the same row lock that persists the submission and forces the Elo delta to exactly zero (it still refreshes the spaced-repetition schedule — being reminded of something you know is still useful, just not rating-worthy). Inactivity decay runs on schedule via a separate checkpoint timestamp (`last_decay_applied_at`) distinct from `last_practiced`, specifically so the decay sweep can never charge the same idle window twice if it runs more than once before the user's next real submission.
+The final per-submission gain is clamped to **[0, 50]** (with K = 32 a gain can no longer exceed 32). Re-solving an already-accepted problem is detected under the same row lock that persists the submission and forces the Elo delta to exactly zero (it still refreshes the spaced-repetition schedule — being reminded of something you know is still useful, just not rating-worthy). Inactivity decay runs on schedule via a separate checkpoint timestamp (`last_decay_applied_at`) distinct from `last_practiced`, specifically so the decay sweep can never charge the same idle window twice if it runs more than once before the user's next real submission.
 
 #### Tech Stack & Why
 
@@ -661,7 +654,7 @@ The final per-submission gain is clamped to **[0, 50]**. Re-solving an already-a
 
 1. Elo, A. E. (1978). *The Rating of Chessplayers, Past and Present.* Arco Publishing.
 
-The rating system itself is unmodified from its original chess formulation (expected score via the logistic curve, K-factor update); the efficiency multipliers and anti-farming clamp are this project's own addition on top of it, not from the source material — Elo's original system has no concept of "how" a game was won, only who won.
+The rating system itself is unmodified from its original chess formulation (expected score via the logistic curve, K-factor update); the anti-farming clamp is this project's own addition on top of it, not from the source material. (The former efficiency multipliers were also a local addition with no source; they were removed in QP-G96.)
 
 #### Observations
 
@@ -855,7 +848,7 @@ Every new student starting at the same default skill rating wastes their first s
 
 #### Solution
 
-A short self-report onboarding step ("which of these topics do you already know?") calibrates a starting rating via a multidimensional item-response model, instead of starting everyone flat.
+A short self-report onboarding step ("which of these topics do you already know?") records a starting ability guess. **Current behaviour (QP-G96 correction):** the guess is stored in `irt_latent_*` and read by nothing; it does **not** change the Elo rating (removed in M2 P2.8a), and the synthetic "known topic" rows it writes are `adaptive_eligible=False`, so they teach no estimator. It is a self-report, not a measurement or a calibration against outcomes.
 
 #### Methodology & Architecture
 
@@ -864,9 +857,9 @@ A 3-parameter-logistic-style probability model, but across **three separate late
 b = (difficulty - 1200) / 400
 P(success) = 1 / (1 + exp(-(theta_logic + theta_syntax + theta_optimization - b)))
 ```
-Each submission outcome nudges the relevant latent(s), not just an undifferentiated "ability":
+**Not implemented (design only):** no submission updates any `irt_latent_*` value today (`ProgressionService.apply_onboarding` is the only writer). The intended per-outcome mapping was:
 
-| Outcome | Latent(s) affected |
+| Outcome | Latent(s) that would be affected |
 |---|---|
 | Accepted | logic +, syntax +, optimization + (all raised) |
 | Compile error | syntax − (2× base rate) |
@@ -1176,7 +1169,7 @@ Groq's structured-JSON generation mode for quizzes, with strict schema validatio
 #### Methodology & Architecture
 
 ```
-uploaded PDF/DOCX ──▶ text extraction (PyPDF2 / PyMuPDF)
+uploaded PDF/DOCX ──▶ text extraction (pypdf / PyMuPDF)
                               │
                 ┌─────────────┴─────────────┐
                 ▼                             ▼

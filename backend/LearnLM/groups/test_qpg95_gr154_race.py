@@ -19,9 +19,10 @@ connection (one thread each, committed data, `transaction=True`):
      withdrawal, owner decision / GR-137).
   c2 the REJECT holds -> publication waits on 47033, then refuses.
   d  a same-content SIBLING version (A -> B -> A) cannot be created under a
-     held promotion: its commit waits on the question row lock, so the
-     sibling set promotion locked cannot grow behind its back; a REJECT of
-     the sibling afterwards blocks publication.
+     held promotion: its foreign key waits on the question row lock, and
+     since QP-G96 (GR-182) the re-check under that lock refuses it, so the
+     sibling set promotion locked cannot grow at all (the sibling-REJECT
+     case moved to test_qpg96_pipeline_versions, test d2).
 
 Every wait is asserted from pg_locks (advisory lock classid 47033, objid =
 the version id; or the COMMIT-time FK wait), never assumed. The Judge0
@@ -30,7 +31,6 @@ Judge0, used only to build the configured-runtime chain. No network call.
 """
 
 import json
-import re
 import threading
 import time
 from io import StringIO
@@ -399,11 +399,15 @@ def test_c2_canonical_publication_during_a_reject_waits_then_is_refused(
 # ═════════════════════════════════════════════════════════════
 
 def at_commit_fk_wait(rows):
-    """The sibling's transaction waits at COMMIT (Django FKs are DEFERRABLE
-    INITIALLY DEFERRED: the FOR KEY SHARE on the question row is taken at
-    commit and conflicts with the act's FOR UPDATE)."""
-    return any(row == ("transactionid", "COMMIT", "transactionid",
-                       "ShareLock") for row in rows)
+    """The sibling's transaction waits on the question row where its
+    foreign key fires (Django FKs are DEFERRABLE INITIALLY DEFERRED: the FOR
+    KEY SHARE on the question row conflicts with the act's FOR UPDATE).
+    Since QP-G96 (GR-182) `record_canonical` fires it at its under-lock
+    re-check (`SET CONSTRAINTS ALL IMMEDIATE`) instead of at COMMIT."""
+    return any(row in (("transactionid", "COMMIT", "transactionid",
+                        "ShareLock"),
+                       ("transactionid", "SET", "transactionid",
+                        "ShareLock")) for row in rows)
 
 
 @pytest.mark.django_db(transaction=True)
@@ -427,23 +431,28 @@ def test_d_a_same_content_sibling_waits_for_promotion_then_its_reject_blocks(
         holding, release, "d promotion holds the question row",
         commit_waits, at_commit_fk_wait)
     assert promoter.error is None, promoter.error
-    assert sibling_writer.error is None, sibling_writer.error
     assert sibling_writer.finished_at >= promoter.finished_at
-    sibling = QuestionVersion.objects.filter(question=question).latest(
-        "number")
-    assert sibling.pk not in (version.pk, other.pk)
-    assert sibling.digest == version.digest
     question.refresh_from_db()
     assert question.trust_state == Question.TRUST_ORACLE_VERIFIED
-    # Side observation (Agent D finding D-03, Nit): version_record_canonical
-    # refuses an ORACLE_VERIFIED question only in an UNLOCKED pre-check, so
-    # this version was recorded on a question that is ORACLE_VERIFIED now.
-    # The sibling exists only now; a REJECT of it judges the same CONTENT
-    # and blocks publication of the promoted version (review D-02).
-    reject(sibling, educator)
+    # QP-G96 (GR-182, closing Agent D finding D-03): QP-G95 recorded this
+    # sibling on a question that had become ORACLE_VERIFIED, because the
+    # trust refusal was an UNLOCKED pre-check. `record_canonical` now
+    # re-checks under the question lock after the wait observed above, so
+    # the sibling is refused and nothing is written: the sibling set
+    # promotion locked cannot grow at all.
+    assert isinstance(sibling_writer.error, CommandError), \
+        sibling_writer.error
+    assert "re-checked under the question lock" in str(sibling_writer.error)
+    assert QuestionVersion.objects.filter(question=question).latest(
+        "number").pk == other.pk
+    # The REJECT-of-a-sibling half (review D-02) needs a sibling recorded
+    # BEFORE promotion now: test_qpg96_pipeline_versions::
+    # test_gr154_d2_a_sibling_recorded_before_promotion_is_still_judged.
+    # The promoted version's own REJECT still blocks publication.
+    reject(version, educator)
     batch, digest = publication_batch(question, people, "g95-d")
     before = counts()
-    with pytest.raises(CommandError, match=re.escape("(identical content)")):
+    with pytest.raises(CommandError, match="decided REJECT"):
         publish(question, people, batch, digest)
     assert counts() == before
     assert_not_eligible_for_the_reject(version)

@@ -1,8 +1,8 @@
 # QP-G95 common rules (every agent reads this first)
 
 ## Where
-- **Worktree.** The ONLY place you edit is `C:/Users/Suhas/OneDrive/Documents/Notes/Project1683/wt-qpg95`, on branch `qp/g95-production-path-closure`. Its base is `53f1c6f` (QP-G94). The backend is `wt-qpg95/backend/LearnLM`. Never touch `wt-qpg94` or any other worktree; they are protected.
-- **Python:** `C:/Users/Suhas/OneDrive/Documents/Notes/Project1683/LearnLM/backend/.venv/Scripts/python.exe`
+- **Worktree.** The ONLY place you edit is `<Project1683>/wt-qpg95`, on branch `qp/g95-production-path-closure`. Its base is `53f1c6f` (QP-G94). The backend is `wt-qpg95/backend/LearnLM`. Never touch `wt-qpg94` or any other worktree; they are protected.
+- **Python:** `<Project1683>/LearnLM/backend/.venv/Scripts/python.exe`
 - **Tests.** Run them in Git Bash from `wt-qpg95/backend/LearnLM`:
   `TEST_POSTGRES_DB=<your db> "<python>" -m pytest -q -p no:cacheprovider --create-db <targets>`
   - Use `--create-db` first, then `--reuse-db`. Use `--create-db` again after ANY migration change.

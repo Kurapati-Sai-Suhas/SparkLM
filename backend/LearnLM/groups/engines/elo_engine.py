@@ -32,6 +32,23 @@ class EloEngine:
     @staticmethod
     def calculate_new_rating(user_rating: float, question_difficulty: float, is_correct: bool,
                               execution_time_ms=None, memory_used_kb=None) -> dict:
+        """
+        One-sided Elo update of the learner's rating from ONE graded outcome.
+
+        The update depends on correctness and the expected-score term
+        (learner rating vs question difficulty) ONLY.
+
+        QP-G96 (GR-190): `execution_time_ms` and `memory_used_kb` are accepted
+        for backward compatibility and deliberately IGNORED. They used to
+        multiply a correct answer's gain (x0.5..x1.5 on the first case's Judge0
+        time, x0.8..x1.2 on its memory), which put runtime, language and
+        provider-queue load into the learner's rating — the confound
+        `kt_features` rules UNSAFE as a learner signal. Execution time and
+        memory are still stored on the submission as provenance; they are not
+        learner evidence. Do not reintroduce them here.
+        """
+        del execution_time_ms, memory_used_kb  # provenance only, never evidence
+
         expected_score = 1 / (1 + math.pow(10, (question_difficulty - user_rating) / 400))
         actual_score = 1.0 if is_correct else 0.0
         raw_change = EloEngine.K_FACTOR * (actual_score - expected_score)
@@ -44,26 +61,9 @@ class EloEngine:
                 "insight": "❌ Failed hidden test cases. Focus on logical correctness before optimizing."
             }
 
-        time_multiplier = 1.0
-        space_multiplier = 1.0
-        insight = "✅ Solution Accepted! Solid algorithmic logic."
+        insight = "✅ Solution Accepted! All hidden test cases passed."
 
-        if execution_time_ms is not None and memory_used_kb is not None:
-            if execution_time_ms < 60:
-                time_multiplier = 1.5  # Highly optimal
-                insight = "🚀 Blazing fast! Your Time Complexity is highly optimal."
-            elif execution_time_ms > 250:
-                time_multiplier = 0.5  # Brute-force penalty
-                insight = "⚠️ Correct, but slow. You might be using an O(n²) brute-force approach. Try to optimize!"
-
-            if memory_used_kb < 30000:
-                space_multiplier = 1.2  # Highly optimal memory management
-            elif memory_used_kb > 55000:
-                space_multiplier = 0.8  # Memory leak penalty
-                if time_multiplier >= 1.0:
-                    insight = "⚠️ Fast, but heavy memory usage. Can you solve this without creating extra arrays?"
-
-        final_change = raw_change * time_multiplier * space_multiplier
+        final_change = raw_change
         # Clamp gains to [0, 50]. The old floor of +2 guaranteed rating
         # points for ANY accepted solution, letting users inflate Elo by
         # grinding problems far below their level — the expected-score

@@ -3,19 +3,22 @@ Record legacy snapshot versions of questions (D-core Phase 3).
 
     python manage.py question_versions --question 42           # dry run
     python manage.py question_versions --all --limit 50        # dry run
-    python manage.py question_versions --question 42 --apply   # record
+    python manage.py question_versions --question 42 --apply \\
+        --operator alice                                       # record
 
 DRY-RUN by default: it computes each question's legacy manifest and reports
 whether a new version would be created and with which change classes. With
 `--apply` it writes VERSION TABLES ONLY — `QuestionVersion`, `Artifact`,
 `QuestionVersionArtifact` — and never a question row.
 
-On production `--apply` passes the version writer's gate (GR-155, QP-G95):
-the connected role must be `learnlm_version_rw` (`ALLOWED_VERSION_ROLES`),
-hold every grant of `CANONICAL_COMMAND_GRANTS['question_versions']` and none
-of `VERSION_RECORD_FORBIDDEN`, and the write is attributed: `--operator`
-(a staff account, verified against the connection's login when operator
-identity is enforced) is required there. Recording versions on production
+`--apply` always requires `--operator` (a staff account, verified against
+the connection's login when operator identity is enforced): every recorded
+version is attributed, on any database (GR-199, QP-G96; before, only
+production required it). On production `--apply` also passes the version
+writer's gate (GR-155, QP-G95): the connected role must be
+`learnlm_version_rw` (`ALLOWED_VERSION_ROLES`), hold every grant of
+`CANONICAL_COMMAND_GRANTS['question_versions']` and none of
+`VERSION_RECORD_FORBIDDEN`. Recording versions on production
 remains an owner-authorized step (the GR-130 cutover); the gate makes it
 possible only through the least-privilege role, never through the owner.
 """
@@ -42,7 +45,7 @@ class Command(BaseCommand):
         parser.add_argument("--operator", metavar="USERNAME", default=None,
                             help="The staff operator the versions are "
                                  "attributed to; required with --apply on "
-                                 "production.")
+                                 "every database (GR-199).")
         parser.add_argument("--alias", default="default")
 
     def handle(self, *args, **options):
@@ -52,13 +55,16 @@ class Command(BaseCommand):
         target = ops.describe_target(alias)
         operator = None
         if options["apply"]:
-            if target["is_production"] and not options["operator"]:
+            # GR-199 (QP-G96): every recorded version is attributed, on any
+            # database — the same rule as version_record_canonical, whose
+            # --operator is always required. Refused before anything is
+            # read or written.
+            if not options["operator"]:
                 raise CommandError(
-                    "refusing to record versions on production without "
-                    "--operator: a production write is attributed to a "
+                    "refusing to record versions without --operator: every "
+                    "version write (production included) is attributed to a "
                     "staff operator")
-            if options["operator"]:
-                operator = trust.resolve_operator(options["operator"], alias)
+            operator = trust.resolve_operator(options["operator"], alias)
             # GR-155 (QP-G95): the version role, its complete proved list
             # and none of its deny-list — before anything is read or written.
             ops.gate_canonical_writer(

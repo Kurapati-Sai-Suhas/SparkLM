@@ -260,7 +260,7 @@ superseded by `MASTER_ENGINEERING_ROADMAP.md`.
 | D26 | `Topic.objects.first()` fallback serves an arbitrary topic when the requested one is missing | `coding_views.py:333` | 0.3 ed |
 | D27 | No submit idempotency — a double click grades and rates twice | `CodeSubmitView.post` | 1 ed |
 | D28 | `CodeSubmission.question` nullable; submissions can orphan | `models.py:387` | 0.5 ed |
-| D29 | `google-generativeai` EOL, `PyPDF2` deprecated | `requirements.txt:33,44` | 2 ed |
+| D29 | `google-generativeai` EOL (open). `PyPDF2` half **resolved in QP-G96**: replaced by `pypdf` (GR-217) | `backend/requirements.txt` | 1 ed |
 | D30 | `ACCESS_TOKEN_LIFETIME` 60 min is long for an in-memory token | `settings.py:508` | 0.2 ed |
 | D31 | `ALLOWED_HOSTS` defaults to `*` | `settings.py:38` | 0.1 ed |
 | D32 | Email hardcoded to Gmail SMTP; creds unset in `render.yaml` ⇒ every send fails in production | `settings.py:599-604` | 0.5 ed |

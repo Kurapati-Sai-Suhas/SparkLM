@@ -309,10 +309,15 @@ def test_the_version_command_is_a_dry_run_by_default(question, capsys):
 
 
 @pytest.mark.django_db
-def test_the_version_command_records_with_apply(question):
+def test_the_version_command_records_with_apply(question, django_user_model):
+    # GR-199 (QP-G96): --apply is attributed on every database.
+    operator = django_user_model.objects.create_user(
+        username="qv-operator", password="pw", is_staff=True)
     call_command("question_versions", "--question", str(question.pk),
-                 "--apply")
+                 "--apply", "--operator", operator.username)
     assert QuestionVersion.objects.filter(question=question).count() == 1
+    assert QuestionVersion.objects.get(
+        question=question).created_by_id == operator.pk
 
 
 @pytest.mark.django_db

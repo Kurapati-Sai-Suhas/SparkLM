@@ -39,7 +39,7 @@ def learnlm_capabilities():
         name="learnlm",
         version="live",
         has_wall_clock_time=True,          # CodeSubmission.submitted_at
-        has_concepts=True,                 # Question.topic
+        has_concepts=True,                 # Question.topic: topic tags, NOT validated KCs (GR-193)
         has_attempt_counts=True,           # derivable
         has_response_time=False,
         has_point_in_time_rating=False,

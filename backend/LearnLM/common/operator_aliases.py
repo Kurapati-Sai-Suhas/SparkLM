@@ -26,6 +26,10 @@ Each operator alias `<a>` (e.g. `approve`) reads `<A>_USER`, `<A>_PASSWORD`,
     QP-G95 aliases (`version`, `certify`, `educate`, `activate`): their service
     roles are created NOLOGIN, so they exist only in personal mode.
 
+  * `census` (CENSUS_*, QP-G96 D96-01): the explicit READ-ONLY alias for
+    the GR-97 historical census, built with the operator-alias rules above
+    and the service role `learnlm_census_ro`. Not a writer alias.
+
   * `canary` (CANARY_*): an explicit NON-PRODUCTION alias for the Judge0
     canary. It refuses to exist if it could point at production (database
     `neondb`, any neon.tech host, empty host). `assert_non_production()` is
@@ -75,8 +79,19 @@ SUFFIXES = ("USER", "PASSWORD", "HOST", "PORT", "DB", "ROLE", "SSLMODE")
 #: production (see build_canary_alias / assert_non_production).
 CANARY_ALIAS = "canary"
 
+#: The explicit READ-ONLY alias for the GR-97 historical census (QP-G96,
+#: D96-01). Built from CENSUS_* with exactly the operator-alias rules
+#: (personal NOINHERIT login assuming the service role, or the legacy shared
+#: login; fail closed; names only in errors). It is NOT a writer alias: it is
+#: kept out of SERVICE_ROLES/OPERATOR_ALIASES, whose production allow-lists
+#: and identity tooling cover the thirteen writer functions. The census
+#: command refuses `--alias default` on production and checks the role's
+#: privileges itself (groups/census_gates.py).
+CENSUS_ALIAS = "census"
+CENSUS_SERVICE_ROLE = "learnlm_census_ro"
+
 #: Every alias this module can add to DATABASES.
-ALL_ALIASES = OPERATOR_ALIASES + (CANARY_ALIAS,)
+ALL_ALIASES = OPERATOR_ALIASES + (CENSUS_ALIAS, CANARY_ALIAS)
 
 #: Declared for the configuration register (docs/FEATURE_FLAGS.md), as
 #: common.execution_config does: the mapping read IS the read.
@@ -281,6 +296,29 @@ def _production_reasons(label, host, database):
     return reasons
 
 
+def looks_like_production(host, database):
+    """True when (host, database) could be production: the production
+    database name or a Neon host. Unlike `_production_reasons` an empty host
+    is NOT treated as production here (a local socket is not Neon). Used by
+    the census to refuse `--alias default` before connecting (F-04)."""
+    return ((database or "").strip().lower() == PRODUCTION_DATABASE
+            or PRODUCTION_HOST_MARKER in (host or "").lower())
+
+
+def build_census_alias(env, *, forbidden_logins=frozenset()):
+    """
+    The read-only `census` entry from CENSUS_*, or None when CENSUS_USER is
+    empty/unset. Same construction and refusals as an operator alias
+    (`build_operator_alias`), with the service role `learnlm_census_ro`:
+    personal mode (CENSUS_ROLE set) needs the person's own login, a
+    password and the direct endpoint; legacy mode is the shared census
+    login. The web application's own login is refused (`forbidden_logins`).
+    """
+    return build_operator_alias(CENSUS_ALIAS, env,
+                                service_role=CENSUS_SERVICE_ROLE,
+                                forbidden_logins=forbidden_logins)
+
+
 def build_canary_alias(env):
     """
     The NON-PRODUCTION `canary` entry from CANARY_*, or None when CANARY_USER
@@ -376,8 +414,9 @@ def build_operator_aliases(env, *, default_user=None, service_roles=None):
     SERVICE_ROLES (tests only). Every problem across all aliases is reported
     in one OperatorAliasError, so an operator fixes the whole file at once.
     One personal login may serve only one alias (one login per person per
-    function, OPERATOR_IDENTITY.md §4.3). The NON-PRODUCTION `canary` alias
-    (CANARY_*) is built too, unless `service_roles` is overridden.
+    function, OPERATOR_IDENTITY.md §4.3). The read-only `census` alias
+    (CENSUS_*, QP-G96) and the NON-PRODUCTION `canary` alias (CANARY_*) are
+    built too, unless `service_roles` is overridden.
     """
     roles = SERVICE_ROLES if service_roles is None else service_roles
     built, problems = {}, []
@@ -392,6 +431,13 @@ def build_operator_aliases(env, *, default_user=None, service_roles=None):
         if entry is not None:
             built[alias] = entry
     if service_roles is None:
+        try:
+            census = build_census_alias(env, forbidden_logins=forbidden)
+        except OperatorAliasError as error:
+            problems.append(str(error))
+        else:
+            if census is not None:
+                built[CENSUS_ALIAS] = census
         try:
             canary = build_canary_alias(env)
         except OperatorAliasError as error:

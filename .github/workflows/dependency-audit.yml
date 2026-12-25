@@ -1,0 +1,43 @@
+name: Scheduled Dependency Audit
+
+# The CI dependency audit runs only when someone pushes. On a quiet
+# repository, an expiring exception, a passed sunset, a newly published
+# advisory or a fix for an excepted advisory would go unreported: the same
+# "a date passed and nobody was told" failure as GR-208 (QP-G96 review
+# FR-02). This workflow runs the same gate weekly against the default branch.
+#
+# Mondays 04:23 UTC (09:53 IST): clear of the maintenance sweep (03:17 UTC)
+# and the question-bank validation (17:15 UTC). A failed scheduled run is
+# emailed to whoever last changed the cron line. GitHub disables schedules
+# after 60 days with no repository activity on public repositories;
+# workflow_dispatch re-runs it by hand.
+on:
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  dependency-audit:
+    name: Dependency Audit (scheduled)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Set up Python 3.12
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+
+    # Same pin as ci.yml: the gate checks the JSON layout of this release.
+    - name: Install pip-audit
+      run: pip install pip-audit==2.10.1
+
+    # Same gate, same file Render installs, same exceptions and sunsets as
+    # the ci.yml job. No --check-only here: that would skip the audit.
+    - name: Audit backend dependencies
+      run: python scripts/pip_audit_gate.py

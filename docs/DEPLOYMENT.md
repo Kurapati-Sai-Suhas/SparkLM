@@ -607,12 +607,42 @@ CVE look like broken code.
 
 Its first run found **43 advisories across five packages**. Django, daphne and
 pillow were patch-level fixes on the same minor line and were taken
-immediately (5.2.8→5.2.16, 4.2.1→4.2.2, 12.2.0→12.3.0; suite green). Two are
-deferred with IDs, reasons and **expiry dates** in `ci.yml` — langchain and
+immediately (5.2.8→5.2.16, 4.2.1→4.2.2, 12.2.0→12.3.0; suite green). Two were
+deferred with IDs, reasons and **expiry dates** in `ci.yml`: langchain and
 the deprecated PyPDF2, both needing a real upgrade with its own verification.
 
-At expiry, fix or re-justify in review. Do not extend silently, and do not
-drop `--strict` — that silences every future finding too.
+**QP-G96 (2026-12-25, GR-208 / GR-217 / GR-218).** Those expiry dates were
+comments, so nothing enforced them. Both exceptions passed 2026-10-01 and stayed
+in force. Audited exactly as CI runs it, the release branch carried 70 advisory
+rows: 66 unique advisories, because orjson's four are each listed twice. All but
+one are fixed (Django 5.2.20, DRF 3.18.3, Pillow 13.0.0, the unused `langchain`
+umbrella removed, PyPDF2 replaced by pypdf). The remaining one is **excepted, not
+fixed**: a Pillow advisory with no fixed release, in ImageMath, which SparkLM
+does not use. That exception expires 2027-03-31.
+
+Exceptions and sunsets now live in `backend/pip-audit-exceptions.json`. CI runs
+the audit through `scripts/pip_audit_gate.py`, which:
+- refuses to audit at all if any entry is expired, undocumented, dated in the
+  future or longer than 120 days;
+- after a clean audit, inspects the same requirements again (`--strict`, JSON
+  with aliases, no ignores) and fails when:
+  - an exception's premise is false: a `no-fixed-release` advisory now has a
+    fixed release, or a `fix-deferred` one has none;
+  - an exception's advisory is not reported for its package at all (it no
+    longer applies, or the output is incomplete);
+  - a listed sunset has passed while the package is still resolved. meteorjson,
+    the temporary orjson fork that langsmith pulls in, is listed with its end
+    of maintenance, 2027-05-31;
+  - the inspection proves nothing: no JSON, an empty dependency list, a package
+    pip-audit could not audit, or a JSON layout it does not recognise.
+
+Both workflows pin pip-audit (2.10.1) because the gate reads its JSON layout;
+change the pin and `PIP_AUDIT_VERSION` in the gate together (a test ties them).
+Renewing an exception or a sunset takes a reviewed commit.
+`.github/workflows/dependency-audit.yml` runs the same gate every Monday, so a
+date passing on a quiet repository is still reported. Keep `--strict`: it makes
+a dependency that cannot be audited fail the job instead of being skipped.
+Vulnerabilities fail the audit with or without it.
 
 ## Maintenance sweep (M4 Phase B)
 

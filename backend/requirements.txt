@@ -15,8 +15,19 @@
 #                   where an unbounded body is a cheap way to exhaust it.
 #   CVE-2026-73229  DRF 3.17.1 -> 3.17.2. AdminRenderer can disclose
 #                   GET-protected data when rendering an invalid write.
-Django==5.2.17
-djangorestframework==3.17.2
+#
+# QP-G96 (2026-12-25, GR-208 / GR-217): auditing the release branch exactly
+# as CI does found 70 advisory rows (66 unique advisories: orjson's 4 are
+# each listed twice) in five packages.
+#   Django 5.2.17 -> 5.2.20  15 advisories; patch releases on the 5.2 LTS line.
+#   DRF 3.17.2 -> 3.18.3     3 advisories. 3.18's breaking changes are
+#                            dropping Django < 5.2 and the error shape of
+#                            many=True input serializers. Every many=True use
+#                            in SparkLM is output-only, so neither applies.
+#                            (3.18.1 also rejects NaN/Infinity in FloatField
+#                            input; harmless for HybridRouterSerializer.)
+Django==5.2.20
+djangorestframework==3.18.3
 djangorestframework-simplejwt==5.5.1
 argon2-cffi==25.1.0          # Argon2id password hashing (M3). Ships abi3 manylinux
                              # wheels, so Render needs no compiler. Required by
@@ -49,17 +60,31 @@ google-generativeai==0.8.6   # EOL — migrate to google-genai (tracked backlog)
 google-auth==2.51.0          # Google Sign-In ID token verification (pinned explicitly —
                              # previously only a transitive dep of google-generativeai,
                              # which is itself scheduled for removal)
-langchain==1.2.17
-langchain-text-splitters==1.1.2  # NOT a dependency of langchain 1.x —
-                                 # imported directly (groups/views.py)
+# `langchain` (the umbrella package) used to be pinned here but was never
+# imported. It pulled in langgraph, langgraph-sdk (PYSEC-2026-4240) and
+# orjson, and carried the expired CI exception PYSEC-2026-2192. Removed in
+# QP-G96: the only LangChain code SparkLM runs is the text splitter below.
+langchain-text-splitters==1.1.2  # imported directly (groups/views.py)
+langsmith>=0.16.12               # a floor, not a pin; arrives via langchain-core.
+                                 # langsmith 0.16.11 replaced orjson (four
+                                 # advisories, no fixed release) with
+                                 # meteorjson; 0.16.10 and below need orjson.
+                                 # 0.16.12 is langchain-core 1.9's own floor.
+                                 # meteorjson is a temporary fork maintained
+                                 # until 2027-05-31: pip-audit-exceptions.json
+                                 # lists that as a sunset the gate enforces.
 
 # ── Document / media processing ──────────────────────────────
-PyPDF2==3.0.1                # deprecated — migrate to pypdf (tracked backlog)
+pypdf==7.4.2                 # replaces PyPDF2, which is dead upstream
+                             # (PYSEC-2026-1835: infinite loop on a crafted
+                             # PDF). Same PdfReader / pages / extract_text API.
 PyMuPDF==1.27.2.3            # imported as 'fitz' (groups/views.py) — package
                              # name differs from import name; missing pin
                              # broke every CI collection until 2026-07-16
 python-docx==1.2.0
-pillow==12.3.0
+pillow==13.0.0               # fixes 42 advisories. One more (CVE-2026-137940,
+                             # ImageMath) has no fixed release; SparkLM never
+                             # calls ImageMath. See pip-audit-exceptions.json.
 
 # ── Heavy ML extras ──────────────────────────────────────────
 # Moved to requirements-ml.txt (M6): the web tier ships torch-free
@@ -69,6 +94,10 @@ pillow==12.3.0
 # ── Testing ──────────────────────────────────────────────────
 pytest==9.1.1
 pytest-django==4.12.0
+PyYAML==6.0.5                # common/test_qpg96_ci_gate.py parses the workflows;
+                             # declared rather than inherited via langchain-core
+packaging==26.4              # version specifiers in the same test (also needed
+                             # by pytest); declared explicitly (QP-G96 FR-12)
 
 # ── Object storage (M5 Phase 3) ──────────────────────────────
 # S3-compatible durable storage. Render's filesystem is ephemeral, so

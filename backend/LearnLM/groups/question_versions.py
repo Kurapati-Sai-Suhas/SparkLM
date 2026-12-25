@@ -346,19 +346,90 @@ def canonical_change(parent, parent_spec, manifest, spec):
     return classes, detail
 
 
+class RecordRefused(Exception):
+    """`record_canonical` refuses: the question needs another route. The
+    message is the operator's sentence; nothing was written."""
+
+
+def canonical_record_refusal(question, using="default"):
+    """
+    None, or why no canonical version may be recorded for `question` AS
+    READ. One wording for the command's preflight and for the re-check
+    `record_canonical` makes under the question lock (GR-182).
+
+    The trusted-question sentence is worded by origin: a question trusted
+    through a canonical version is not "a legacy question" (QP-G95 D-03).
+    """
+    if question.hidden_test_cases:
+        return (f"refusing: question {question.pk} has a legacy hidden "
+                f"suite. Converting an EXISTING question is the S11 route "
+                f"(canonicalize_question, with TypeConfirmation; runbook "
+                f"section 7), not this command.")
+    if question.trust_state != Question.TRUST_ORACLE_VERIFIED:
+        return None
+    canonical = (QuestionVersion.objects.using(using)
+                 .filter(question_id=question.pk,
+                         origin=QuestionVersion.ORIGIN_PIPELINE)
+                 .order_by("-number").first())
+    if canonical is not None:
+        return (f"refusing: question {question.pk} is ORACLE_VERIFIED "
+                f"through its canonical versions (latest canonical version "
+                f"v{canonical.number}, id {canonical.pk}); a new version of "
+                f"a trusted question is recorded only after question_demote "
+                f"(then certify, review, approve, activate and promote it "
+                f"again)")
+    return (f"refusing: question {question.pk} is ORACLE_VERIFIED as a "
+            f"legacy question; it converts only through S11 "
+            f"(canonicalize_question), and a new version is recorded only "
+            f"after question_demote")
+
+
+def _recheck_under_the_question_lock(question_id, using):
+    """
+    GR-182: re-read the question AFTER waiting for any writer that holds its
+    row lock, and refuse if it can no longer take a canonical version.
+
+    The version role holds no UPDATE on groups_question, so it can take no
+    row lock itself (test_qpg94_grants_locking, fact 1). The foreign key of
+    the version just inserted can: its RI check takes KEY SHARE on the
+    question row, which waits for the FOR UPDATE that `question_promote`
+    and `question_demote` hold until they commit. Django's foreign keys are
+    DEFERRABLE INITIALLY DEFERRED, so the check is made IMMEDIATE here (and
+    deferred again: every deferrable constraint in this schema is initially
+    deferred, so that restores the caller's state). The re-read is a new
+    statement, so under READ COMMITTED it sees the promotion that commit
+    released. A refusal raises inside the caller's atomic block: the
+    version, its links and any snapshot made with it roll back.
+    """
+    with connections[using].cursor() as cursor:
+        cursor.execute("SET CONSTRAINTS ALL IMMEDIATE")
+        cursor.execute("SET CONSTRAINTS ALL DEFERRED")
+    locked = Question.objects.using(using).get(pk=question_id)
+    refusal = canonical_record_refusal(locked, using)
+    if refusal:
+        raise RecordRefused(
+            f"{refusal} [re-checked under the question lock; nothing "
+            f"written]")
+
+
 def record_canonical(question, spec, *, label, created_by=None,
                      reference_language="python", using="default"):
     """
     (version, created): a PIPELINE version whose manifest names the spec and
     a generated starter + harness per supported language. Idempotent on the
-    manifest digest. The caller has validated the spec and refused
-    questions that need the S11 conversion route.
+    manifest digest. The caller has validated the spec. A question that
+    needs another route (a legacy suite, or trusted: ORACLE_VERIFIED) is
+    refused with `RecordRefused` — checked when the transaction starts and
+    again under the question lock before it commits (GR-182).
     """
     with transaction.atomic(using=using):
         with connections[using].cursor() as cursor:
             cursor.execute("SELECT pg_advisory_xact_lock(%s, %s)",
                            [_LOCK_NAMESPACE, question.pk])
         current = Question.objects.using(using).get(pk=question.pk)
+        refusal = canonical_record_refusal(current, using)
+        if refusal:
+            raise RecordRefused(refusal)
         latest = latest_version(current, using)
         if latest is None:
             # The legacy row is photographed first: a canonical version
@@ -391,6 +462,7 @@ def record_canonical(question, spec, *, label, created_by=None,
             QuestionVersionArtifact(version=version, role=p.role,
                                     language=p.language, artifact_id=p.digest)
             for p in parts])
+        _recheck_under_the_question_lock(current.pk, using)
         return version, True
 
 

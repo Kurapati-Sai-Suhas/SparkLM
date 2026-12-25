@@ -138,7 +138,8 @@ ANSWER_SENTINEL = "QPG86B-HIDDEN-ANSWER-e07c"
 #: below). Under pytest none of them exists.
 ROLE_ALIASES = ("remediate", "preimage", "hiddentest", "contract",
                 "boilerplate", "oracle", "approve", "promote", "status",
-                "version", "certify", "educate", "activate", "canary")
+                "version", "certify", "educate", "activate", "census",
+                "canary")
 
 
 def stored_suite(tag=None):

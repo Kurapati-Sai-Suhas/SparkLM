@@ -39,6 +39,12 @@ Subcommands
             `--resume RUN_ID` command; it never starts a new run in place
             of an unfinished one, and never reconciles or abandons on its
             own.
+  metadata  (LIVE but UNBILLED: only for the owner, QP-G96) the GR-158
+            check `runtime_identity --check --json` (7 GETs, no submission,
+            never --record: nothing written to any database). Refused
+            unless `--owner-authorized-metadata "QP-G96 unbilled metadata
+            check"` AND SPARKLM_CANARY_LIVE=1; same network allow-list and
+            Judge0 pinning as `execute` (CE host, default limits).
   status    (no network) ledger summary (no token) and certification state
             per language, labelled LIVE / INJECTED-HTTP (test) / LOCAL
             STAND-IN / UNATTRIBUTED.
@@ -108,6 +114,17 @@ PEOPLE = {"author": "canary-author",
 #: The owner's two authorisations for `execute` (both required).
 AUTHORIZATION_PHRASE = "QP-G95 canary 298"
 LIVE_FLAG = "SPARKLM_CANARY_LIVE"
+#: QP-G96: the owner's authorisation of the UNBILLED metadata check
+#: (`metadata`: 7 GETs, no submission, nothing recorded), plus LIVE_FLAG.
+METADATA_PHRASE = "QP-G96 unbilled metadata check"
+METADATA_FILE = "runtime_identity_check.json"
+#: Subcommands that reach the Judge0 host (everything else: loopback only).
+LIVE_COMMANDS = ("execute", "metadata")
+#: QP-G96 A-1: the Judge0 CE ids learner grading uses (EXPECTED_RUNTIMES:
+#: Python 3.11.2, Java OpenJDK 13.0.1, C++/C GCC 9.2.0, Node.js 12.14.0).
+#: JUDGE0_PYTHON_LANGUAGE_ID=71 (Python 3.8.1, also pinned) is refused.
+CANARY_LANGUAGE_IDS = {"python": 92, "java": 62, "cpp": 54, "c": 50,
+                       "javascript": 63}
 
 #: Budget (docs/JUDGE0_RUNNER.md, QP-G94 task 5). Caps are the exact
 #: `--max-submissions` of each stage; the ceiling is their sum.
@@ -129,7 +146,7 @@ _LEGACY_ALIAS_USERS = ("REMEDIATE_USER", "PREIMAGE_USER", "HIDDENTEST_USER",
                        "CONTRACT_USER", "BOILERPLATE_USER", "ORACLE_USER",
                        "APPROVE_USER", "PROMOTE_USER", "STATUS_USER",
                        "VERSION_USER", "CERTIFY_USER", "EDUCATE_USER",
-                       "ACTIVATE_USER")
+                       "ACTIVATE_USER", "CENSUS_USER")
 _PRODUCTION_MARKERS = ("RENDER", "RENDER_SERVICE_ID", "RENDER_EXTERNAL_URL",
                        "DATABASE_URL")
 
@@ -146,6 +163,22 @@ class Refused(Exception):
 
 class Incomplete(Exception):
     """A live stage stopped without recording evidence (resume / decide)."""
+
+
+class MetadataNoGo(Refused):
+    """QP-G96 review F-01: the metadata check CONTACTED Judge0 (up to 7
+    unbilled GETs) and the answer is NO-GO. Still a refusal (exit 2), but
+    never reported as "nothing happened"."""
+
+
+def refusal_result(exc):
+    """The `result` line for a refusal: a metadata NO-GO is distinguished
+    from a guard that refused before any request (F-01)."""
+    if isinstance(exc, MetadataNoGo):
+        return ("METADATA NO-GO - Judge0 was contacted (at most 7 unbilled "
+                "metadata GETs, 0 submissions); nothing recorded in any "
+                "database; do not start the canary")
+    return "REFUSED by a guard - nothing written past this point"
 
 
 def _is_local(host):
@@ -204,7 +237,7 @@ def check_arguments(args, environ=None):
     if (env.get("DJANGO_DEBUG") or "").strip().lower() == "false":
         raise Refused("DJANGO_DEBUG=false: this shell is configured for a "
                       "production deployment")
-    if args.command == "execute":
+    if args.command in LIVE_COMMANDS:
         check_live_authorisation(args, env)
 
 
@@ -212,7 +245,13 @@ def check_live_authorisation(args, environ=None):
     """Both owner authorisations, before anything else happens."""
     env = os.environ if environ is None else environ
     problems = []
-    if getattr(args, "owner_authorized_campaign", None) != \
+    if getattr(args, "command", None) == "metadata":
+        if getattr(args, "owner_authorized_metadata", None) != \
+                METADATA_PHRASE:
+            problems.append(f'--owner-authorized-metadata "{METADATA_PHRASE}"'
+                            f" is required (the owner's authorisation of the "
+                            f"unbilled metadata check: 7 GETs, no submission)")
+    elif getattr(args, "owner_authorized_campaign", None) != \
             AUTHORIZATION_PHRASE:
         problems.append(f'--owner-authorized-campaign "{AUTHORIZATION_PHRASE}"'
                         f" is required (the owner's written authorisation of "
@@ -222,6 +261,53 @@ def check_live_authorisation(args, environ=None):
                         f"separate switch)")
     if problems:
         raise Refused("live execution refused: " + "; ".join(problems))
+
+
+def live_judge0_config():
+    """
+    QP-G96 (A-1). The Judge0 configuration a live subcommand may use, or
+    Refused before any request. Beyond `host_problems` (which also allows a
+    self-hosted JUDGE0_URL), the canary measures exactly what learner
+    grading uses: Judge0 CE on RapidAPI, under the DEFAULT limits
+    (5.0 s / 256000 KB). A stray JUDGE0_URL, JUDGE0_API_HOST,
+    JUDGE0_CPU_TIME_LIMIT or JUDGE0_MEMORY_LIMIT in the shell is refused,
+    never silently certified as "LIVE Judge0".
+    """
+    from common import execution_config as ec
+    from groups import judge0_certification as j0
+
+    try:
+        config = ec.judge0_config()
+        limits = ec.judge0_limits()
+    except ec.ExecutionConfigError as exc:
+        raise Refused(f"Judge0 configuration refused (nothing sent): "
+                      f"{exc}") from None
+    problems = list(j0.host_problems(config))
+    if config.provider != ec.PROVIDER_JUDGE0_RAPIDAPI:
+        problems.append(f"provider {config.provider!r} is not "
+                        f"{ec.PROVIDER_JUDGE0_RAPIDAPI!r} (unset JUDGE0_URL)")
+    if (config.host or "").strip().lower() != ec.DEFAULT_JUDGE0_HOST:
+        problems.append(f"X-RapidAPI-Host is not {ec.DEFAULT_JUDGE0_HOST!r} "
+                        f"(unset JUDGE0_API_HOST)")
+    if config.result_mode != ec.RESULT_MODE_POLL:
+        # QP-G96 review F-02: the canary measures the POLL path learner
+        # grading uses; refuse before any request instead of a NO-GO after.
+        problems.append(f"result mode {config.result_mode!r} is not "
+                        f"{ec.RESULT_MODE_POLL!r} (unset JUDGE0_RESULT_MODE)")
+    if limits != ec.default_judge0_limits():
+        problems.append(f"limits {limits} are not the defaults "
+                        f"{ec.default_judge0_limits()} (unset "
+                        f"JUDGE0_CPU_TIME_LIMIT and JUDGE0_MEMORY_LIMIT)")
+    from common import languages
+    ids = {lang.key: lang.judge0_id for lang in languages.REGISTRY}
+    if ids != CANARY_LANGUAGE_IDS:
+        problems.append(f"Judge0 language ids {ids} are not the grading "
+                        f"ids {CANARY_LANGUAGE_IDS} (unset "
+                        f"JUDGE0_PYTHON_LANGUAGE_ID)")
+    if problems:
+        raise Refused("Judge0 configuration refused (nothing sent): "
+                      + "; ".join(problems))
+    return config
 
 
 def _db_password():
@@ -1013,9 +1099,6 @@ def cmd_execute(args, alias=CAMPAIGN_ALIAS):
     network allow-list; this re-verifies the target and the campaign."""
     from django.core.management.base import CommandError
 
-    from common import execution_config
-    from groups import judge0_certification as j0
-
     check_live_authorisation(args)
     verify_campaign_target(args, alias=alias)
     stage = args.stage
@@ -1023,11 +1106,7 @@ def cmd_execute(args, alias=CAMPAIGN_ALIAS):
     question, version = find_canary(alias)
     who = people()
     operator = who["author"].username
-    config = execution_config.judge0_config()
-    problems = j0.host_problems(config)
-    if problems:
-        raise Refused("Judge0 configuration refused (nothing sent): "
-                      + "; ".join(problems))
+    live_judge0_config()                       # QP-G96 A-1, before any request
     runs = ledger_runs(alias)
     before = check_stage_admissible(args, stage, language, version, runs)
     run_dir = run_dir_for(args)
@@ -1054,6 +1133,13 @@ def cmd_execute(args, alias=CAMPAIGN_ALIAS):
     run = next((r for r in reversed(mine)
                 if r["run_id"] in new_ids or
                 r["run_id"] == str(args.resume or "")), None)
+    if outcome == "REFUSED" and run is not None and \
+            run["terminal"] == "UNFINISHED":
+        # QP-G96 A-2: the command refused AFTER this stage's ledger run was
+        # opened (e.g. "refusing to record ... the ledger keeps the
+        # results"). Submissions may have been billed and the run holds its
+        # reserve: never report "nothing written"; print the resume line.
+        outcome = "INCOMPLETE"
     result.update({"outcome": outcome, "detail": detail,
                    "ledger_run": run, "exposure_after":
                    exposure(after_runs)})
@@ -1077,6 +1163,45 @@ def cmd_execute(args, alias=CAMPAIGN_ALIAS):
         raise Incomplete(json.dumps(result, indent=2, default=str))
     if outcome == "REFUSED":
         raise Refused(json.dumps(result, indent=2, default=str))
+    return result
+
+
+def cmd_metadata(args, alias=CAMPAIGN_ALIAS):
+    """
+    QP-G96: the owner-authorised UNBILLED metadata check (GR-158), with the
+    same guards as `execute`: `runtime_identity --check --json` = GET
+    /about, /config_info and /languages/{id} x 5 (7 GETs, no submission),
+    NEVER `--record`, so nothing is written to any database. The only file
+    written is the observed-identity JSON in the run directory (no key, no
+    token). NO-GO (any policy, maxima or D-02 problem) is a refusal.
+    """
+    from django.core.management.base import CommandError
+
+    check_live_authorisation(args)
+    verify_campaign_target(args, alias=alias)
+    config = live_judge0_config()
+    path = run_dir_for(args) / METADATA_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    out = StringIO()
+    try:
+        _call("runtime_identity", "--check", "--json", path, stdout=out)
+        verdict, error = "GO", None
+    except CommandError as exc:
+        verdict, error = "NO-GO", _first_lines(exc, 4)
+    from urllib.parse import urlparse
+    result = {"verdict": verdict, "error": error,
+              "host": urlparse(config.base_url).hostname,
+              "output": [line.rstrip() for line in out.getvalue().splitlines()
+                         if line.strip()],
+              "json": str(path) if path.exists() else None,
+              "provenance": provenance(),
+              "requests": "at most 7 metadata GETs; 0 submissions (unbilled)",
+              "recorded": "nothing (runtime_identity without --record)"}
+    append_journal(args, {"metadata_check": verdict,
+                          "provenance": result["provenance"]})
+    if verdict != "GO":
+        raise MetadataNoGo("metadata check NO-GO: "
+                      + json.dumps(result, indent=2, default=str))
     return result
 
 
@@ -1173,6 +1298,8 @@ def run(args, alias=CAMPAIGN_ALIAS):
         return cmd_plan(args, alias)
     if args.command == "execute":
         return cmd_execute(args, alias)
+    if args.command == "metadata":
+        return cmd_metadata(args, alias)
     if args.command == "status":
         return cmd_status(args, alias)
     if args.command == "decide":
@@ -1208,6 +1335,10 @@ def parse_args(argv=None):
     ex.add_argument("--resume", metavar="RUN_ID", default=None)
     ex.add_argument("--owner-authorized-campaign",
                     dest="owner_authorized_campaign", default=None)
+    me = common(sub.add_parser(
+        "metadata", help="Unbilled runtime_identity --check (owner)."))
+    me.add_argument("--owner-authorized-metadata",
+                    dest="owner_authorized_metadata", default=None)
     common(sub.add_parser("status", help="Ledger + certification state."))
     de = common(sub.add_parser("decide", help="Owner's ledger decision."))
     de.add_argument("--run", required=True, metavar="RUN_ID")
@@ -1227,7 +1358,7 @@ def main(argv=None):
                "database": args.db, "host": args.host, "port": args.port,
                "scope": "NON-PRODUCTION canary; not production "
                         "certification"}
-    live = args.command == "execute"
+    live = args.command in LIVE_COMMANDS
     try:
         check_arguments(args)
         summary["blanked_environment"] = isolate_environment(args, live=live)
@@ -1242,13 +1373,7 @@ def main(argv=None):
                 call_command("migrate", interactive=False, verbosity=0,
                              stdout=StringIO())
             if live:
-                from common import execution_config
-                from groups import judge0_certification as j0
-                config = execution_config.judge0_config()
-                problems = j0.host_problems(config)
-                if problems:
-                    raise Refused("Judge0 configuration refused: "
-                                  + "; ".join(problems))
+                config = live_judge0_config()          # QP-G96 A-1
                 from urllib.parse import urlparse
                 guard.allow_host(urlparse(config.base_url).hostname)
                 summary["network_allowed"] = sorted(guard.hosts)
@@ -1257,8 +1382,7 @@ def main(argv=None):
         return EXIT_OK
     except Refused as exc:
         summary["refused"] = str(exc)
-        summary["result"] = "REFUSED by a guard - nothing written past this " \
-                            "point"
+        summary["result"] = refusal_result(exc)
         print(json.dumps(summary, indent=2, ensure_ascii=False))
         return EXIT_REFUSED
     except Incomplete as exc:

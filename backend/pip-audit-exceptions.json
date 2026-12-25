@@ -1,0 +1,25 @@
+{
+  "_about": "Read by scripts/pip_audit_gate.py. 'exceptions' are advisories CI's dependency audit may ignore: the gate refuses the file if any entry is expired, undocumented, dated in the future or spans more than 120 days. After a clean audit it inspects the same requirements again and fails when an exception's advisory is no longer reported for its package (remove the entry), when a 'no-fixed-release' advisory gets a fix, when a 'fix-deferred' advisory lists none, or when the inspection proves nothing. 'sunsets' are packages that may stay in the resolved dependency set only until a date; after it the gate fails while the package is still resolved. Renewing either means a reviewed commit that says why; do not silently extend.",
+  "exceptions": [
+    {
+      "id": "CVE-2026-137940",
+      "aliases": ["GHSA-rr9w-vmjp-9cg9"],
+      "package": "pillow",
+      "premise": "no-fixed-release",
+      "affected": "13.0.0, the latest release; no fixed version has been published",
+      "reason": "Overflow in PIL.ImageMath's integer divide and modulo (INT32_MIN / -1) that can crash a process evaluating ImageMath on a crafted TIFF. SparkLM never calls ImageMath: it only opens uploaded images and converts them to RGB (groups/ai_services.py, groups/utils.py). Guarded by common/test_qpg96_ci_gate.py::test_backend_never_uses_pil_imagemath.",
+      "added": "2026-12-25",
+      "expires": "2027-03-31",
+      "on_expiry": "upgrade pillow to the first release that fixes it"
+    }
+  ],
+  "sunsets": [
+    {
+      "package": "meteorjson",
+      "reason": "Trail of Bits' temporary fork of orjson, pulled in by langsmith >= 0.16.11 (via langchain-core, via langchain-text-splitters). Its maintainers commit to fixes only until 2027-05-31 and ask users to migrate off before then. SparkLM never imports it at runtime.",
+      "added": "2026-12-25",
+      "sunset": "2027-05-31",
+      "on_sunset": "replace the LangChain text splitter in groups/views.py and drop langchain-text-splitters and langsmith, or move to whatever langsmith then depends on"
+    }
+  ]
+}

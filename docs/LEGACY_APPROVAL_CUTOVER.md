@@ -17,7 +17,7 @@ So a legacy approval is kept as **history**, but it cannot carry a question furt
 | P1 | Migrations through the release leaf are applied (0055–0068 at QP-G94). | deployment runbook §4 |
 | P2 | Roles and grants from `docs/PRODUCTION_ROLES_AND_GRANTS.md` exist and pass the post-grant validation (§6 of that document). | [AUTH] |
 | P3 | `question_versions --apply`, `version_record_canonical` and `educational_review_record` have a production role gate instead of the current blanket production refusal. **Done (QP-G95, GR-155):** all three, and `certify_language`, pass `ops.gate_canonical_writer`; `question_versions --apply` needs `--operator` on production. Production still needs the roles (PRODUCTION_ROLES_AND_GRANTS §4) and owner authorization. | done locally; roles + authorization |
-| P4 | The version writer assigns its actor by id (patch P1, finding D-F1). Without it, writing a version through any alias other than `default` fails. | code change + review |
+| P4 | The version writer assigns its actor by id (patch P1, finding D-F1). Without it, writing a version through any alias other than `default` fails. **Done** (verified QP-G96, D96-07): `groups/question_versions.py` writes `created_by_id=getattr(created_by, "pk", None)` in both `snapshot_legacy` and `record_canonical`. | done in code |
 | P5 | Three distinct people with their own logins: technical reviewer, educational reviewer, approver (owner policy QP-G94, GR-153). Per-person logins per `docs/OPERATOR_IDENTITY.md`. | owner |
 | P6 | A Neon branch rehearsal of this whole plan on a copy of production (deployment runbook §2). | [AUTH] |
 
@@ -51,8 +51,8 @@ Run one question at a time. Run every command first **without** its write flag (
 
 | Step | Command (production form) | Alias / role | Person |
 |---|---|---|---|
-| 0 | `question_trust_report --version <V>` (after step 1) and the §6 SELECTs for this `<Q>` | census, `learnlm_census_ro` | anyone |
-| 1 | **Snapshot:** `question_versions --question <Q> --alias version` then `--apply` | `learnlm_version_rw` | author |
+| 0 | `question_trust_report --version <V>` (after step 1) and the §6 SELECTs for this `<Q>` | the read-only `census` alias (CENSUS_*, QP-G96), `learnlm_census_ro`; never `default` | anyone |
+| 1 | **Snapshot:** `question_versions --question <Q> --alias version` then `--apply --operator <author>` (`--operator` is required with `--apply` on every database since QP-G96, GR-199) | `learnlm_version_rw` | author |
 | 2 | **Quality gate v3:** `quality_gate --question <Q> --runner judge0 --max-submissions <N> --alias oracle` (preview), then `--record --confirm` | `learnlm_oracle_rw` | author |
 | 3 | **Technical review:** `question_review --question <Q> --quality-run <R> --alias approve` (prints the digest), then `question_review_record --question <Q> --quality-run <R> --digest <D> --decision accept --confirm --alias approve` | `learnlm_approve_rw` | **technical reviewer** |
 | 4 | **Educational review:** `educational_review_record --version <V> --decision accept --rubric <file> --confirm --alias educate` | `learnlm_educate_rw` | **educational reviewer** (≠ step 3) |
@@ -70,7 +70,7 @@ Notes:
 
 ## 6. Read-only sizing SELECTs
 
-Run on the Neon **branch** first, then (if authorized) on production, as the read-only census role (`docs/HISTORICAL_CENSUS_RUNBOOK.md`: `SET default_transaction_read_only = on; SET statement_timeout = '60s'`). Every statement is a plain SELECT (ACCESS SHARE only).
+Run on the Neon **branch** first, then (if authorized) on production, as the read-only census login through the `census` alias (`docs/HISTORICAL_CENSUS_RUNBOOK.md` §5: `default_transaction_read_only = on`, `statement_timeout`), after the release migration. A wider read-only sizing set (categories with stale-evidence, wrapper and per-language certification columns) is in `docs/release/SPARKLM_QPG96_LEGACY_CENSUS_AND_CUTOVER_PLAN.md` §3. Every statement is a plain SELECT (ACCESS SHARE only).
 
 ```sql
 -- 6.1 Overview: questions by status and trust

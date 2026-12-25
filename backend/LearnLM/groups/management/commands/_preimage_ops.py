@@ -1331,6 +1331,12 @@ ORACLE_LEGACY_ROLE_GRANTS = (
     "GRANT SELECT ON groups_question TO {role}",
     "GRANT SELECT, INSERT, UPDATE ON groups_referencesolution TO {role}",
     "GRANT SELECT, INSERT ON groups_oracleexecution TO {role}",
+    # GR-200 (QP-G96): the D-core trigger on groups_oracleexecution reads
+    # groups_questionversion, and a GENERIC plan checks that privilege on
+    # every insert. Read only; stated where the INSERT is granted (the role
+    # already held it through QUALITY_RUN_ROLE_GRANTS and the canonical
+    # lists, so the production union is unchanged).
+    "GRANT SELECT ON groups_questionversion TO {role}",
 )
 LEGACY_ROLE_GRANTS = {
     "learnlm_oracle_rw": ORACLE_LEGACY_ROLE_GRANTS + QUALITY_RUN_ROLE_GRANTS,

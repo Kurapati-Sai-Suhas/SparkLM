@@ -249,4 +249,4 @@ works in production.** P1.1 is closed.
 - [ ] Archive `10_INTERVIEW_HANDBOOK_PART_*` to `docs/archive/`
 - [ ] Mark `ROADMAP_V2.md` superseded
 - [ ] Correct the `RAGService` docstring claiming retrieval it does not perform
-- [ ] Replace `google-generativeai` (EOL) and `PyPDF2` (deprecated)
+- [ ] Replace `google-generativeai` (EOL). (`PyPDF2` was replaced by `pypdf` in QP-G96, GR-217.)
